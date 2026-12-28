@@ -1,20 +1,20 @@
 //==============================================================================
-// 2D 물리 초안의 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
+// 2D 물리의 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
 // - 실행: node tools/physics2dcompare.mjs                     장면을 돌려 덤프를 찍는다.
-//         node tools/physics2dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/experimental/physics2d/comparison.txt)
+//         node tools/physics2dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/physics2d/comparison.txt)
 //         node tools/physics2dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
-// - 장면: 땅 선분과 사슬, 상자 피라미드, 튀는 공, 캡슐, 둥근 육각형, 회전 관절 사슬, 바퀴 관절 수레, 거리 용수철, 용접, 센서, 운동학 발판,
+// - 장면: 땅 선분과 사슬, 상자 피라미드, 튀는 공, 캡슐, 둥근 육각형, 경첩 사슬, 바퀴 이음매 수레, 거리 용수철, 고정 이음매, 센서, 운동학 발판,
 //   충격과 순간 이동. 600 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 100 걸음마다 질의(가장 가까운 광선, 모든 광선, 상자, 점, 모양 겹침)를 적고,
 //   끝에 몸마다 자리, 회전, 속도를 f64 비트(16 진수)로 적는다.
-//   마지막에 구름 저항이 다른 원과 캡슐과 둥근 다각형이 평지와 비탈과 사슬을 구르는 작은 장면을 하나 더 돌린다.
-// - 러스트 쪽은 src/experimental/physics2d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
+//   이어서 작은 장면 넷을 더 돌린다. 구름 저항(평지, 비탈, 사슬), 기능(미닫이, 용수철 목표, 한쪽만 막는 발판, 벨트, 총알, 세게 부딪힌 사건, 축 잠금, 질의),
+//   캐릭터(계단, 비탈, 발판, 벨트), 깨진 값.
+// - 러스트 쪽은 src/physics2d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
+import * as E from "../import.js";
 import { Vector2 } from "../import.js";
-import * as Experimental from "../src/experimental/experimental.js";
 import * as fs from "node:fs";
 
 const System = globalThis;
-const E = Experimental;
 
 //==============================================================================
 // f64 를 16 진수 비트로.
@@ -86,13 +86,13 @@ export function runComparisonScene() {
 	const hexagonId = createDynamicBody(world, -9, -4, 0.1);
 	world.createShape(hexagonId, shapeDefinition, hexagon);
 
-	// 회전 관절 사슬.
+	// 경첩 사슬.
 	const anchorId = world.createBody(new E.BodyDefinition2D());
 	let previousId = anchorId;
 	for (let index = 0; index < 6; ++index) {
 		const linkId = createDynamicBody(world, -14 + index * 0.8 + 0.4, -8, 0);
 		world.createShape(linkId, shapeDefinition, E.Capsule2D.create(Vector2.create(-0.4, 0), Vector2.create(0.4, 0), 0.1));
-		const jointDefinition = new E.RevoluteJointDefinition2D();
+		const jointDefinition = new E.HingeJointDefinition2D();
 		jointDefinition.bodyIdA = previousId;
 		jointDefinition.bodyIdB = linkId;
 		jointDefinition.localAnchorA = previousId === anchorId ? Vector2.create(-14, -8) : Vector2.create(0.4, 0);
@@ -102,7 +102,7 @@ export function runComparisonScene() {
 			jointDefinition.lowerAngle = -0.5;
 			jointDefinition.upperAngle = 1.2;
 		}
-		world.createRevoluteJoint(jointDefinition);
+		world.createHingeJoint(jointDefinition);
 		previousId = linkId;
 	}
 
@@ -128,7 +128,7 @@ export function runComparisonScene() {
 		world.createWheelJoint(wheelDefinition);
 	}
 
-	// 거리 용수철과 용접.
+	// 거리 용수철과 고정 이음매.
 	const bobId = createDynamicBody(world, -18, -6, 0);
 	world.createShape(bobId, shapeDefinition, E.Circle2D.create(Vector2.zero(), 0.25));
 	const distanceDefinition = new E.DistanceJointDefinition2D();
@@ -249,6 +249,9 @@ export function runComparisonScene() {
 	const tree = world.getBroadPhaseTree();
 	lineList.push("tree " + tree.getProxyCount() + " " + tree.getHeight() + " " + toBits(tree.getAreaRatio()));
 	runRollingScene(lineList);
+	runFeatureScene(lineList);
+	runCharacterScene(lineList);
+	runBrokenScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 
@@ -302,6 +305,335 @@ function runRollingScene(lineList) {
 			const rotation = body.getRotation();
 			const velocity = body.getLinearVelocity();
 			lineList.push("roll " + stepIndex + " " + bodyId.getIndex() + " " + toBits(position.x) + " " + toBits(position.y) + " " + toBits(rotation.cosine) + " " + toBits(rotation.sine) + " " + toBits(velocity.x) + " " + toBits(velocity.y) + " " + toBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
+		}
+	}
+}
+
+//==============================================================================
+// 몸의 상태 한 줄.
+//==============================================================================
+function describeBody(world, bodyId) {
+	const body = world.getBody(bodyId);
+	const position = body.getPosition();
+	const rotation = body.getRotation();
+	const velocity = body.getLinearVelocity();
+	return [position.x, position.y, rotation.cosine, rotation.sine, velocity.x, velocity.y, body.getAngularVelocity()].map(toBits).join(" ") + " " + (body.isAwake() ? 1 : 0);
+}
+
+//==============================================================================
+// 모양 하나를 단 몸 만들기.
+//==============================================================================
+function createSimpleBody(world, type, x, y, shapeDefinition, geometry) {
+	const bodyDefinition = new E.BodyDefinition2D();
+	bodyDefinition.type = type;
+	bodyDefinition.position = Vector2.create(x, y);
+	const bodyId = world.createBody(bodyDefinition);
+	world.createShape(bodyId, shapeDefinition, geometry);
+	return bodyId;
+}
+
+//==============================================================================
+// 기능 장면. (미닫이와 용수철 목표, 한쪽만 막는 발판과 사슬, 벨트, 총알, 세게 부딪힌 사건, 축 잠금, 사슬 이음매, 모양 쓸기와 가장 가까운 점)
+//==============================================================================
+function runFeatureScene(lineList) {
+	const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+	const plain = new E.ShapeDefinition2D();
+	const groundId = world.createBody(new E.BodyDefinition2D());
+	world.createShape(groundId, plain, E.Segment2D.create(Vector2.create(-60, 0), Vector2.create(0, 0)));
+	const chainDefinition = new E.ChainDefinition2D();
+	chainDefinition.friction = 0.1;
+	for (let index = 0; index <= 60; ++index) {
+		chainDefinition.points.push(Vector2.create(index, index < 30 ? 0 : 0.3 * E.PhysicsMath2D.computeRotation(index * 0.7).sine));
+	}
+	world.createChain(groundId, chainDefinition);
+	const roofDefinition = new E.ChainDefinition2D();
+	roofDefinition.isOneSided = true;
+	roofDefinition.surfaceSpeed = 0.5;
+	roofDefinition.points = [Vector2.create(5, -6), Vector2.create(8, -6.2), Vector2.create(11, -6), Vector2.create(14, -6)];
+	world.createChain(groundId, roofDefinition);
+	const roomDefinition = new E.ChainDefinition2D();
+	roomDefinition.isLoop = true;
+	roomDefinition.points = [Vector2.create(-60, -20), Vector2.create(-60, -30), Vector2.create(-60, -30), Vector2.create(-50, -30), Vector2.create(-50, -20)];
+	world.createChain(groundId, roomDefinition);
+	const oneWayDefinition = new E.ShapeDefinition2D();
+	oneWayDefinition.isOneWay = true;
+	world.createShape(groundId, oneWayDefinition, E.Polygon2D.makeOffsetBox(6, 0.1, Vector2.create(-10, -2), 0));
+	const beltDefinition = new E.ShapeDefinition2D();
+	beltDefinition.surfaceSpeed = 3;
+	const beltId = createSimpleBody(world, E.BodyType2D.static, -30, -1, beltDefinition, E.Polygon2D.makeRoundedBox(4, 0.2, 0.1));
+
+	const bodyIdList = [];
+	const hitDefinition = new E.ShapeDefinition2D();
+	hitDefinition.enableHitEvents = true;
+	hitDefinition.restitution = 0.2;
+	const geometryAt = (index) => [E.Polygon2D.makeBox(0.3, 0.2), E.Circle2D.create(Vector2.create(0.02, 0), 0.25), E.Capsule2D.create(Vector2.create(-0.2, 0), Vector2.create(0.2, 0.05), 0.2), E.Polygon2D.makeRoundedBox(0.2, 0.2, 0.05)][index % 4];
+	for (let index = 0; index < 32; ++index) {
+		const x = [-15 + 0.3 * index, -33 + 0.2 * index, 2 + 0.4 * index, 5.5 + 0.25 * index][index % 4];
+		const bodyId = createSimpleBody(world, E.BodyType2D.dynamic, x, [-0.5, -3, -1, -5][index % 4] - 0.1 * index, hitDefinition, geometryAt(Math.floor(index / 4)));
+		const body = world.getBody(bodyId);
+		body.setLinearVelocity(Vector2.create([0.5, 0, 6, 0][index % 4], [-9, 0, 0, -6][index % 4]));
+		body.setAngularVelocity(0.3 * (index % 5) - 0.6);
+		body.setMotionLocks(index % 11 === 5 ? E.MotionLock2D.rotation : (index % 11 === 9 ? E.MotionLock2D.positionX : 0));
+		bodyIdList.push(bodyId);
+	}
+	for (let index = 0; index < 6; ++index) {
+		const bulletDefinition = new E.BodyDefinition2D();
+		bulletDefinition.type = E.BodyType2D.dynamic;
+		bulletDefinition.position = Vector2.create(-55, -25 + 0.5 * index);
+		bulletDefinition.linearVelocity = Vector2.create(280 - 30 * index, 90 * index - 200);
+		bulletDefinition.angularVelocity = 7 * index;
+		bulletDefinition.isBullet = index % 2 === 0;
+		bulletDefinition.gravityScale = 0;
+		const bulletId = world.createBody(bulletDefinition);
+		world.createShape(bulletId, hitDefinition, geometryAt(index));
+		bodyIdList.push(bulletId);
+	}
+
+	// 이음매.
+	const sliderId = createSimpleBody(world, E.BodyType2D.dynamic, 40, -10, plain, E.Polygon2D.makeBox(0.5, 0.5));
+	const sliderDefinition = new E.SliderJointDefinition2D();
+	sliderDefinition.bodyIdA = groundId;
+	sliderDefinition.bodyIdB = sliderId;
+	sliderDefinition.setWorldFrame(world, Vector2.create(40, -10), Vector2.create(1, -0.5));
+	sliderDefinition.enableMotor = true;
+	sliderDefinition.motorSpeed = 2;
+	sliderDefinition.maxMotorForce = 60;
+	sliderDefinition.enableLimit = true;
+	sliderDefinition.lowerTranslation = -1;
+	sliderDefinition.upperTranslation = 3;
+	const sliderJointId = world.createSliderJoint(sliderDefinition);
+	const swingId = createSimpleBody(world, E.BodyType2D.dynamic, 41, -11, plain, E.Capsule2D.create(Vector2.create(-0.5, 0), Vector2.create(0.5, 0), 0.1));
+	const swingDefinition = new E.HingeJointDefinition2D();
+	swingDefinition.bodyIdA = sliderId;
+	swingDefinition.bodyIdB = swingId;
+	swingDefinition.setWorldFrame(world, Vector2.create(40.5, -11));
+	swingDefinition.enableSpring = true;
+	swingDefinition.hertz = 2;
+	swingDefinition.dampingRatio = 0.3;
+	swingDefinition.targetAngle = -0.8;
+	const swingJointId = world.createHingeJoint(swingDefinition);
+	const springId = createSimpleBody(world, E.BodyType2D.dynamic, 45, -10, plain, E.Circle2D.create(Vector2.zero(), 0.4));
+	const springDefinition = new E.SliderJointDefinition2D();
+	springDefinition.bodyIdA = groundId;
+	springDefinition.bodyIdB = springId;
+	springDefinition.setWorldFrame(world, Vector2.create(45, -10), Vector2.create(0, 1));
+	springDefinition.enableSpring = true;
+	springDefinition.hertz = 1.5;
+	springDefinition.dampingRatio = 0.1;
+	springDefinition.targetTranslation = -1;
+	const springJointId = world.createSliderJoint(springDefinition);
+	bodyIdList.push(sliderId, swingId, springId);
+
+	const queryFilter = new E.QueryFilter2D();
+	for (let stepIndex = 0; stepIndex < 360; ++stepIndex) {
+		if (stepIndex === 120) {
+			world.getJoint(sliderJointId).setMotorSpeed(-3);
+			world.getJoint(swingJointId).setSpringTarget(0.9);
+			world.getJoint(springJointId).setLimits(-0.5, 0.5);
+			world.getJoint(springJointId).setLimitEnabled(true);
+			world.getShape(world.getBody(beltId).getShapeIds()[0]).setSurfaceSpeed(-2);
+		}
+		if (stepIndex === 200) {
+			world.destroyBody(bodyIdList[0]);
+			world.destroyBody(beltId);
+			bodyIdList.splice(0, 1);
+		}
+		world.step(1 / 60, 4);
+		const hitText = world.getContactHitEvents().map((event) => " " + event.shapeIdA.getIndex() + "-" + event.shapeIdB.getIndex() + ":" + toBits(event.approachSpeed) + ":" + toBits(event.impulse) + ":" + toBits(event.point.x)).join("");
+		const eventCount = world.getContactBeginEvents().length + world.getContactEndEvents().length;
+		if (eventCount > 0 || hitText !== "") {
+			lineList.push("feature " + stepIndex + " events " + world.getContactBeginEvents().length + " " + world.getContactEndEvents().length + hitText);
+		}
+		if (stepIndex % 40 !== 39) {
+			continue;
+		}
+		lineList.push("feature " + stepIndex + " joints " + [world.getJointTranslation(sliderJointId), world.getJointAngle(swingJointId), world.getJointTranslation(springJointId), world.getJoint(sliderJointId).getMotorTorque(240)].map(toBits).join(" "));
+		for (const bodyId of bodyIdList) {
+			lineList.push("feature " + stepIndex + " body " + bodyId.getIndex() + " " + describeBody(world, bodyId));
+		}
+		for (let index = 0; index < 4; ++index) {
+			const origin = Vector2.create(-20 + 7 * index, -4 + 0.3 * index);
+			const describeHit = (hit) => hit.shapeId.getIndex() + ":" + [hit.fraction, hit.point.x, hit.point.y, hit.normal.x, hit.normal.y].map(toBits).join(":");
+			const castList = world.castShapeAll(geometryAt(index), origin, 0.4 * index, Vector2.create(12, 3.5), queryFilter);
+			lineList.push("feature " + stepIndex + " casts " + castList.map(describeHit).join(" "));
+			const castResult = world.castShapeClosest(geometryAt(index + 1), origin, 0.2, Vector2.create(0.5, 6), queryFilter);
+			lineList.push("feature " + stepIndex + " cast " + (castResult === null ? "none" : describeHit(castResult)));
+			const rayList = world.castRayAll(origin, Vector2.create(9, 3.8), queryFilter);
+			lineList.push("feature " + stepIndex + " rays " + rayList.map(describeHit).join(" "));
+			const closest = world.findClosestPoint(origin, 5, queryFilter);
+			lineList.push("feature " + stepIndex + " closest " + (closest === null ? "none" : closest.shapeId.getIndex() + ":" + [closest.distance, closest.point.x, closest.point.y].map(toBits).join(":")));
+			const overlapList = [];
+			world.overlapShape(E.Polygon2D.makeBox(3, 1), Vector2.create(origin.x, -1), 0.1 * index, queryFilter, (shapeId) => {
+				overlapList.push(shapeId.getIndex());
+				return true;
+			});
+			lineList.push("feature " + stepIndex + " overlap " + overlapList.join(" "));
+		}
+	}
+}
+
+//==============================================================================
+// 캐릭터 장면. (사슬 땅, 계단, 비탈, 천장, 한쪽만 막는 발판, 움직이고 도는 발판, 벨트, 동적 상자)
+//==============================================================================
+function runCharacterScene(lineList) {
+	const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+	const plain = new E.ShapeDefinition2D();
+	const groundId = world.createBody(new E.BodyDefinition2D());
+	const chainDefinition = new E.ChainDefinition2D();
+	for (let index = 0; index <= 40; ++index) {
+		chainDefinition.points.push(Vector2.create(index - 20, 0.2 * E.PhysicsMath2D.computeRotation(index).sine));
+	}
+	world.createChain(groundId, chainDefinition);
+	for (let index = 0; index < 5; ++index) {
+		world.createShape(groundId, plain, E.Polygon2D.makeOffsetBox(3, 0.25, Vector2.create(6 + index * 0.6, -0.2 - 0.25 * index), 0));
+	}
+	world.createShape(groundId, plain, E.Polygon2D.makeOffsetBox(4, 0.3, Vector2.create(-14, -1), 0.6));
+	world.createShape(groundId, plain, E.Polygon2D.makeOffsetBox(3, 0.3, Vector2.create(0, -4), 0));
+	const oneWayDefinition = new E.ShapeDefinition2D();
+	oneWayDefinition.isOneWay = true;
+	world.createShape(groundId, oneWayDefinition, E.Polygon2D.makeOffsetBox(2, 0.1, Vector2.create(-6, -1.6), 0));
+	const beltDefinition = new E.ShapeDefinition2D();
+	beltDefinition.surfaceSpeed = 1.5;
+	world.createShape(groundId, beltDefinition, E.Polygon2D.makeOffsetBox(2, 0.2, Vector2.create(-2, -0.2), 0));
+	const platformId = createSimpleBody(world, E.BodyType2D.kinematic, 14, -1, plain, E.Polygon2D.makeBox(2, 0.2));
+	world.getBody(platformId).setLinearVelocity(Vector2.create(0.3, -0.4));
+	world.getBody(platformId).setAngularVelocity(0.15);
+	createSimpleBody(world, E.BodyType2D.dynamic, 3, -2, plain, E.Polygon2D.makeBox(0.4, 0.4));
+
+	const walkerList = [];
+	for (let index = 0; index < 8; ++index) {
+		const controller = new E.CharacterController2D(0.3 + 0.02 * index, 1.4);
+		controller.setFootPosition(Vector2.create([-12, -7, -5, -1, 2, 5, 13, 14.5][index], -3));
+		walkerList.push({ controller, fallSpeed: 0 });
+	}
+	for (let stepIndex = 0; stepIndex < 300; ++stepIndex) {
+		world.step(1 / 60, 4);
+		walkerList.forEach((walker, index) => {
+			const { controller } = walker;
+			controller.followGround(world, 1 / 60);
+			walker.fallSpeed = controller.isGrounded() ? 0 : walker.fallSpeed + 10 / 60;
+			if (stepIndex % 70 === 10 + index && controller.isGrounded()) {
+				walker.fallSpeed = -7;
+			}
+			controller.setOneWayIgnored(stepIndex > 200 && stepIndex < 210);
+			const speed = index >= 6 ? 0 : (Math.floor((stepIndex + index * 20) / 90) % 2 === 0 ? 2.5 : -3);
+			controller.moveBy(world, Vector2.create(speed / 60, walker.fallSpeed / 60));
+			if ((controller.getCollisions() & E.CharacterCollision2D.above) !== 0) {
+				walker.fallSpeed = 0;
+			}
+			if (stepIndex % 10 === 9) {
+				const position = controller.getPosition();
+				const normal = controller.getGroundNormal();
+				const velocity = controller.getGroundVelocity(world);
+				lineList.push("walker " + stepIndex + " " + index + " " + [position.x, position.y, normal.x, normal.y, velocity.x, velocity.y].map(toBits).join(" ") + " " + controller.getCollisions() + " " + controller.getHits().map((hit) => hit.shapeId.getIndex()).join(","));
+			}
+		});
+	}
+}
+
+//==============================================================================
+// 깨진 값 장면. (NaN, 무한, 아주 큰 값을 넣어도 두 엔진이 같은 것을 받고 같은 것을 버리는지)
+//==============================================================================
+function runBrokenScene(lineList) {
+	const queryFilter = new E.QueryFilter2D();
+	for (const value of [System.Number.NaN, System.Number.POSITIVE_INFINITY, System.Number.NEGATIVE_INFINITY, 1e300]) {
+		const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+		const groundId = world.createBody(new E.BodyDefinition2D());
+		const plain = new E.ShapeDefinition2D();
+		world.createShape(groundId, plain, E.Polygon2D.makeOffsetBox(20, 0.5, Vector2.create(0, 0.5), 0));
+		const bodyIdList = [];
+		for (let index = 0; index < 5; ++index) {
+			bodyIdList.push(createSimpleBody(world, E.BodyType2D.dynamic, index * 2 - 4, -1, plain, E.Polygon2D.makeBox(0.5, 0.5)));
+		}
+		const brokenDefinition = new E.BodyDefinition2D();
+		brokenDefinition.type = E.BodyType2D.dynamic;
+		brokenDefinition.position = Vector2.create(value, 1);
+		brokenDefinition.angle = value;
+		brokenDefinition.linearVelocity = Vector2.create(0, value);
+		brokenDefinition.angularVelocity = value;
+		brokenDefinition.linearDamping = value;
+		brokenDefinition.gravityScale = value;
+		const brokenId = world.createBody(brokenDefinition);
+		const brokenShapeDefinition = new E.ShapeDefinition2D();
+		brokenShapeDefinition.density = value;
+		brokenShapeDefinition.friction = value;
+		brokenShapeDefinition.surfaceSpeed = value;
+		brokenShapeDefinition.isOneWay = true;
+		brokenShapeDefinition.oneWayDirection = Vector2.create(value, 0);
+		const geometryList = [
+			E.Circle2D.create(Vector2.zero(), value),
+			E.Circle2D.create(Vector2.create(value, 0), 1),
+			E.Capsule2D.create(Vector2.create(0, value), Vector2.create(0, 1), 0.5),
+			E.Polygon2D.makeBox(value, 1),
+			E.Polygon2D.makeRoundedBox(1, 1, value),
+			E.Polygon2D.makeOffsetBox(1, 1, Vector2.zero(), value),
+			E.Segment2D.create(Vector2.zero(), Vector2.create(0, value)),
+			E.Polygon2D.makePolygon([Vector2.zero(), Vector2.create(value, 0), Vector2.create(0, 1)], 0),
+			E.Circle2D.create(Vector2.zero(), 0),
+			E.Capsule2D.create(Vector2.zero(), Vector2.zero(), 0.5),
+		];
+		lineList.push("broken shapes " + geometryList.map((geometry) => geometry === null ? "-" : world.createShape(brokenId, brokenShapeDefinition, geometry) === null ? 0 : 1).join(" "));
+		const chainDefinition = new E.ChainDefinition2D();
+		chainDefinition.points = [Vector2.zero(), Vector2.create(value, 0), Vector2.create(3, 0)];
+		lineList.push("broken chain " + world.createChain(groundId, chainDefinition).length);
+		const [first, second, third, fourth] = bodyIdList.map((bodyId) => world.getBody(bodyId));
+		first.setLinearVelocity(Vector2.create(value, 0));
+		first.setAngularVelocity(value);
+		second.applyForce(Vector2.create(0, value), Vector2.create(1, 1), true);
+		second.applyLinearImpulse(Vector2.create(0, 1), Vector2.create(value, 1), true);
+		second.applyTorque(value, true);
+		third.setTransform(Vector2.create(0, value), 0);
+		third.setTransform(Vector2.create(0, -3), value);
+		third.setTargetTransform(Vector2.create(0, value), 0, 1 / 60);
+		fourth.setGravityScale(value);
+		fourth.setLinearDamping(value);
+		const shape = world.getShape(fourth.getShapeIds()[0]);
+		shape.setFriction(value);
+		shape.setRestitution(value);
+		shape.setRollingResistance(value);
+		shape.setSurfaceSpeed(value);
+		const jointDefinition = new E.HingeJointDefinition2D();
+		jointDefinition.bodyIdA = bodyIdList[3];
+		jointDefinition.bodyIdB = bodyIdList[4];
+		jointDefinition.localAnchorA = Vector2.create(1, 0);
+		jointDefinition.localAnchorB = Vector2.create(value, 0);
+		const brokenJointId = world.createHingeJoint(jointDefinition);
+		jointDefinition.localAnchorB = Vector2.create(-1, 0);
+		jointDefinition.motorSpeed = value;
+		jointDefinition.enableMotor = true;
+		jointDefinition.maxMotorTorque = 5;
+		jointDefinition.enableLimit = true;
+		jointDefinition.lowerAngle = -1;
+		jointDefinition.upperAngle = value;
+		const jointId = world.createHingeJoint(jointDefinition);
+		world.getJoint(jointId).setMotorSpeed(value);
+		world.getJoint(jointId).setSpringTarget(value);
+		const sliderDefinition = new E.SliderJointDefinition2D();
+		sliderDefinition.bodyIdA = bodyIdList[3];
+		sliderDefinition.bodyIdB = bodyIdList[4];
+		sliderDefinition.localAxisA = Vector2.create(value, 0);
+		lineList.push("broken joints " + (brokenJointId === null ? 0 : 1) + " " + (jointId === null ? 0 : 1) + " " + (world.createSliderJoint(sliderDefinition) === null ? 0 : 1));
+		world.setGravity(Vector2.create(0, value));
+		const controller = new E.CharacterController2D(value, value);
+		controller.setSkinWidth(value);
+		controller.setStepHeight(value);
+		controller.setSlopeLimit(value);
+		controller.setGroundSnapDistance(value);
+		controller.setUpDirection(Vector2.create(0, value));
+		controller.setFootPosition(Vector2.create(6, -0.1));
+		controller.setFootPosition(Vector2.create(value, -0.1));
+		for (let stepIndex = 0; stepIndex < 90; ++stepIndex) {
+			world.step(stepIndex === 10 ? value : 1 / 60, stepIndex === 20 ? value : 4);
+			controller.moveBy(world, Vector2.create(stepIndex === 30 ? value : 0.01, 0.05));
+		}
+		const isRayNone = world.castRayClosest(Vector2.create(value, 0), Vector2.create(1, 0), queryFilter) === null;
+		const isCastNone = world.castShapeClosest(E.Circle2D.create(Vector2.zero(), 1), Vector2.zero(), value, Vector2.create(1, 0), queryFilter) === null;
+		const isClosestNone = world.findClosestPoint(Vector2.create(value, 0), 1, queryFilter) === null;
+		lineList.push("broken queries " + [isRayNone, isCastNone, isClosestNone].map((isNone) => isNone ? 1 : 0).join(" "));
+		const position = controller.getPosition();
+		lineList.push("broken walker " + toBits(position.x) + " " + toBits(position.y));
+		for (const bodyId of [...bodyIdList, brokenId]) {
+			lineList.push("broken body " + bodyId.getIndex() + " " + describeBody(world, bodyId));
 		}
 	}
 }

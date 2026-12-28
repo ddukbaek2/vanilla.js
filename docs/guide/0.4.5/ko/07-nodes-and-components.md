@@ -284,6 +284,201 @@ const enemyCount = enemies.getChildCount();
 console.log(foundWeapon === weapon, paintedName, removedCount, enemyCount);
 ```
 
+## 2D 물리
+
+`PhysicsWorld2D` 가 몸과 모양을 들고 부딪힘을 셈하고, `RigidBody2D` 컴포넌트가 몸의 자리를 노드로 옮깁니다. 셈은 그리기와 상관이 없어 서버나 도구에서도 돕니다.
+
+![physics2d 예제: 캐릭터가 움직이는 발판에서 다이빙대로 뛰고, 다리와 풍차와 수레와 승강기가 이음매로 움직인다](../images/physics2d.webp)
+
+### 방향과 단위
+
+- 자리는 노드와 같은 화면 좌표입니다. x 는 오른쪽, **y 는 아래로** 큽니다. 처음 중력은 `(0, 10)` 미터/초² 이고 화면 아래로 떨어집니다. 뛰어오르는 속도는 y 가 음수입니다.
+- 각도는 라디안이고 **양수가 화면에서 시계 방향**입니다. 노드의 각도와 같습니다. 표면 속도와 모터의 양수도 시계 방향입니다.
+- `new WorldDefinition2D(50)` 의 50 은 1 미터의 길이입니다. 화소를 그대로 쓰려면 1 미터가 몇 화소인지 넘깁니다. 중력, 가장 빠른 속력, 겹침 여유, 잠드는 속력이 모두 이 값에 맞춰집니다. 적지 않으면 1 이라 화소를 넣으면 몸이 아주 느리게 떨어지는 것처럼 보입니다.
+- 3D 물리는 y 가 위입니다. 나머지 이름과 짜임은 같고 끝의 `2D` 와 `3D` 만 다릅니다.
+
+### 노드를 몸에 맡기기
+
+```javascript
+import { BodyDefinition2D, BodyType2D, Engine, EngineConfiguration, Paint, PhysicsWorld2D, Pivot, Polygon2D, RigidBody2D, Scene, Segment2D, ShapeDefinition2D, Vector2, WorldDefinition2D, WorldNode } from "./build/vanilla.js";
+
+class MainScene extends Scene {
+	initialize(engine) {
+		super.initialize(engine);
+		// 50 pixels are 1 meter, so gravity is 500 pixels per second squared, down the screen.
+		this.world = new PhysicsWorld2D(new WorldDefinition2D(50));
+		const groundId = this.world.createBody(new BodyDefinition2D());
+		this.world.createShape(groundId, new ShapeDefinition2D(), Segment2D.create(Vector2.create(0, 600), Vector2.create(1280, 600)));
+
+		const bodyDefinition = new BodyDefinition2D();
+		bodyDefinition.type = BodyType2D.dynamic;
+		bodyDefinition.position = Vector2.create(640, 100);
+		bodyDefinition.angle = 0.4;
+		const bodyId = this.world.createBody(bodyDefinition);
+		this.world.createShape(bodyId, new ShapeDefinition2D(), Polygon2D.makeBox(40, 40));
+
+		const boxNode = new WorldNode();
+		boxNode.setPivot(Pivot.middleCenter);
+		boxNode.setContentSize(Vector2.create(80, 80));
+		boxNode.addComponent(Paint).setColor("#e6b34d");
+		boxNode.addComponent(RigidBody2D).setBody(this.world, bodyId);
+		this.getRoot().addChild(boxNode);
+	}
+
+	tick(timeDelta) {
+		// Move the world first, then the nodes that follow its bodies.
+		this.world.advance(timeDelta);
+		super.tick(timeDelta);
+	}
+}
+
+const engine = new Engine(new EngineConfiguration());
+engine.run(new MainScene());
+```
+
+- `advance` 는 고정 걸음(처음 값 1/60 초, 하위 걸음 4)으로 돌고 남은 시간을 쌓아 둡니다. 걸음을 스스로 세려면 `step(1 / 60, 4)` 를 부릅니다.
+- 노드는 지난 걸음과 이번 걸음의 사이를 이어 그려 화면 주사율이 달라도 매끄럽습니다. `setInterpolationEnabled(false)` 로 끕니다.
+- 몸의 원점이 노드의 자리입니다. 기준점을 가운데로 두면 `Polygon2D.makeBox` 와 겹칩니다. 부모 노드가 옮겨지거나 돌거나 커져 있어도 월드의 자리를 맞춥니다.
+- 노드를 지워도 몸은 남습니다. `world.destroyBody(bodyId)` 를 같이 부릅니다.
+- `PhysicsDebugDraw2D.draw(world, graphic, 2)` 는 씬의 `draw` 안에서 모양과 이음매를 그립니다. 정적 초록, 운동학 파랑, 동적 주황, 잠든 몸 회색, 센서 하늘색입니다.
+
+### 몸과 모양
+
+| 몸 | 쓰는 곳 |
+| --- | --- |
+| `BodyType2D.static` | 움직이지 않는 맵 (처음 값) |
+| `BodyType2D.kinematic` | 정한 속도로 움직이고 밀리지 않는 발판. `setTargetTransform` 으로 자리를 따라가게 한다 |
+| `BodyType2D.dynamic` | 중력과 힘을 받는 것 |
+
+| 모양 | |
+| --- | --- |
+| `Circle2D`, `Capsule2D` | 원과 캡슐 |
+| `Polygon2D` | 볼록 다각형. 꼭짓점 8 개까지, 모서리를 둥글릴 수 있다 |
+| `Segment2D` | 두 면을 모두 막는 선분 |
+| `createChain` | 이어진 선분의 바닥. 이음새에 걸리지 않는다 |
+
+`ShapeDefinition2D` 에 적는 것입니다.
+
+- `friction`, `restitution`, `density`, `rollingResistance`(구르는 공이 멈추게).
+- `surfaceSpeed`: 컨베이어 벨트. 양수면 윗면이 화면 오른쪽으로 나릅니다.
+- `isOneWay`: 한쪽만 막는 발판. `oneWayDirection`(처음 값 위) 쪽에서 온 것만 받칩니다.
+- `isSensor`: 막지 않고 겹친 것만 알려 줍니다. 걸음 뒤에 `getSensorBeginEvents`, `getSensorEndEvents` 로 읽습니다.
+- `filter`: `categoryBits`, `maskBits`, `groupIndex` 로 부딪힐 것을 가릅니다.
+- `enableHitEvents`: 세게 부딪힌 자리와 속력을 `getContactHitEvents` 로 받습니다. 소리나 부서짐에 씁니다.
+
+닿기의 시작과 끝은 `getContactBeginEvents` 와 `getContactEndEvents` 입니다. 사건은 다음 걸음까지만 남습니다. `advance` 가 걸음을 여러 번 돌면 그 안의 사건이 모두 들어 있습니다.
+
+동적 몸은 빠르게 움직여도 정적 모양을 뚫지 않습니다. 움직이는 몸끼리도 뚫지 않게 하려면 몸의 `isBullet` 을 켭니다. 얇은 벽은 `Segment2D` 나 사슬로 만들어도 됩니다.
+
+### 걷고 뛰는 캐릭터
+
+`CharacterController2D` 는 힘이 아니라 정한 이동으로 걷는 캡슐입니다. 벽을 따라 미끄러지고, 턱을 오르고, 내리막에서 땅에 붙습니다.
+
+```javascript
+import { BodyDefinition2D, BodyType2D, CharacterController2D, PhysicsWorld2D, Polygon2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./build/vanilla.js";
+
+const world = new PhysicsWorld2D(new WorldDefinition2D(50));
+const mapId = world.createBody(new BodyDefinition2D());
+world.createShape(mapId, new ShapeDefinition2D(), Polygon2D.makeOffsetBox(400, 10, Vector2.create(400, 610), 0));
+
+// A platform that holds only what comes from above.
+const oneWayDefinition = new ShapeDefinition2D();
+oneWayDefinition.isOneWay = true;
+world.createShape(mapId, oneWayDefinition, Polygon2D.makeOffsetBox(60, 5, Vector2.create(200, 535), 0));
+
+// A platform that moves to the right at 40 pixels per second.
+const liftDefinition = new BodyDefinition2D();
+liftDefinition.type = BodyType2D.kinematic;
+liftDefinition.position = Vector2.create(500, 590);
+liftDefinition.linearVelocity = Vector2.create(40, 0);
+world.createShape(world.createBody(liftDefinition), new ShapeDefinition2D(), Polygon2D.makeBox(50, 5));
+
+const controller = new CharacterController2D(14, 52);
+controller.setFootPosition(Vector2.create(200, 599));
+const stepSeconds = 1 / 60;
+let fallSpeed = 0;
+const walk = (direction, isJumping) => {
+	world.step(stepSeconds, 4);
+	controller.followGround(world, stepSeconds);
+	if (controller.isGrounded()) {
+		fallSpeed = isJumping ? -480 : 0;
+	}
+	fallSpeed += 1000 * stepSeconds;
+	controller.moveBy(world, Vector2.create(direction * 180 * stepSeconds, fallSpeed * stepSeconds));
+};
+
+walk(0, false);
+walk(0, true);
+for (let step = 0; step < 90; ++step) {
+	walk(0, false);
+}
+if (!controller.isGrounded() || controller.getFootPosition().y > 530) {
+	throw new Error("the character is not on the platform");
+}
+```
+
+- 중력과 점프는 게임이 세로 속도로 셈해 이동에 더합니다. 땅에 서 있으면 세로 속도를 0 으로 되돌립니다.
+- 처음 크기는 반지름 0.4, 키 1.8 입니다. 화소를 쓰면 위처럼 화소로 넘깁니다. 겉두께와 턱의 높이는 크기에 맞춰 정해지고 `setSkinWidth`, `setStepHeight`, `setSlopeLimit`, `setGroundSnapDistance` 로 바꿉니다.
+- `followGround` 는 움직이는 발판, 도는 발판, 벨트를 타게 합니다. 월드의 걸음 뒤, `moveBy` 앞에 부릅니다.
+- 한쪽만 막는 발판은 아래에서 뛰어 지나갑니다. 발판 아래로 내려가려면 아래 키를 누르는 동안 `setOneWayIgnored(true)` 를 켭니다.
+- 동적 몸은 막기만 합니다. 밀려면 `getHits` 가 준 자리에 `applyForce` 로 힘을 줍니다.
+- 월드에 몸을 만들지 않으므로 센서와 다른 몸은 캐릭터를 모릅니다. 알게 하려면 같은 크기의 운동학 몸을 만들어 `setTargetTransform` 으로 따라가게 하고 `setIgnoredBody` 로 캐릭터에서 뺍니다.
+
+### 이음매
+
+| 이음매 | 하는 일 |
+| --- | --- |
+| `createDistanceJoint` | 두 점의 거리를 지킨다. 줄, 스프링 |
+| `createHingeJoint` | 한 점에서 돈다. 문, 다리, 풍차 |
+| `createSliderJoint` | 한 축으로 민다. 승강기, 피스톤 |
+| `createWeldJoint` | 붙인다. 진동수를 주면 휜다 |
+| `createWheelJoint` | 바퀴와 서스펜션 |
+
+모터와 한계와 스프링은 정의에 적거나 `getJoint` 로 꺼내 바꿉니다. 힘은 월드의 길이 단위로 적으므로 화소를 쓰면 숫자가 커집니다.
+
+```javascript
+import { BodyDefinition2D, BodyType2D, HingeJointDefinition2D, PhysicsWorld2D, Polygon2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./build/vanilla.js";
+
+const world = new PhysicsWorld2D(new WorldDefinition2D(50));
+const wallId = world.createBody(new BodyDefinition2D());
+const doorDefinition = new BodyDefinition2D();
+doorDefinition.type = BodyType2D.dynamic;
+doorDefinition.position = Vector2.create(640, 300);
+const doorId = world.createBody(doorDefinition);
+world.createShape(doorId, new ShapeDefinition2D(), Polygon2D.makeBox(50, 5));
+
+const hingeDefinition = new HingeJointDefinition2D();
+hingeDefinition.bodyIdA = wallId;
+hingeDefinition.bodyIdB = doorId;
+hingeDefinition.setWorldFrame(world, Vector2.create(590, 300));
+hingeDefinition.enableLimit = true;
+hingeDefinition.lowerAngle = 0;
+hingeDefinition.upperAngle = Math.PI / 4;
+const hingeId = world.createHingeJoint(hingeDefinition);
+
+for (let step = 0; step < 240; ++step) {
+	world.step(1 / 60, 4);
+}
+// Gravity turns the door clockwise until it reaches the limit.
+console.log(world.getJointAngle(hingeId).toFixed(2)); // 0.79
+```
+
+### 찾기
+
+- `castRayClosest`, `castRayAll`: 광선. 이동을 넘기고 맞은 모양, 점, 법선, 비율을 받습니다.
+- `castShapeClosest`, `castShapeAll`: 모양을 밀어 봅니다. 뚱뚱한 총알이나 칼의 궤적에 씁니다.
+- `overlapPoint`, `overlapShape`, `overlapAabb`: 겹친 모양마다 콜백을 부릅니다. 폭발의 범위나 눌러서 고르기에 씁니다.
+- `findClosestPoint`: 거리 안에서 가장 가까운 모양과 그 점입니다.
+- 모두 `QueryFilter2D` 로 찾을 분류를 좁힙니다.
+
+### 알아 둘 것
+
+- 멈춘 몸은 잠들어 셈에서 빠집니다. 부딪히거나 힘을 받거나 받침이 사라지면 깹니다. `setTransform` 으로 자리를 바꾸면 그 몸은 지나는 길을 보지 않고 바로 옮겨집니다.
+- NaN 과 무한은 받지 않습니다. 설정하는 함수는 옛 값을 지키고, 정의에 적힌 것은 처음 값으로 바꿉니다. 크기가 0 인 모양은 만들지 않고 `null` 을 돌려줍니다. `Polygon2D.makePolygon` 은 점들을 볼록하게 감싸므로 오목한 것은 볼록한 조각 여럿으로 나눠 한 몸에 붙입니다.
+- 64 비트 실수와 직접 짠 삼각함수로 셈해, 같은 차례로 만들고 같은 걸음을 부르면 vanilla.js 와 vanilla-engine 의 결과가 비트까지 같습니다.
+
+이 절의 것이 모두 든 장면은 예제 [`examples/physics2d`](https://github.com/ddukbaek2/vanilla.js/blob/release/examples/physics2d) 에 있습니다.
+
 ## 주의할 점
 
 - `getLocalPosition()`, `getLocalScale()`, `getPivot()`, `getContentSize()` 는 사본을 돌려줍니다. 받은 벡터를 고쳐도 노드는 그대로이므로 고친 값을 다시 `set` 합니다.
@@ -294,4 +489,4 @@ console.log(foundWeapon === weapon, paintedName, removedCount, enemyCount);
 
 ## 관련 클래스
 
-Node, ComponentNode, TransformNode, WorldNode, UINode, Component, Pivot, Paint, Scene
+Node, ComponentNode, TransformNode, WorldNode, UINode, Component, Pivot, Paint, Scene, BodyDefinition2D, BodyType2D, CharacterController2D, PhysicsDebugDraw2D, PhysicsWorld2D, RigidBody2D, ShapeDefinition2D, WorldDefinition2D

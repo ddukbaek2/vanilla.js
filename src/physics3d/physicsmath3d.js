@@ -5,14 +5,8 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Vector3 } from "../base/vector3.js";
 import { Quaternion } from "../base/quaternion.js";
-import { PhysicsMath2D } from "../base/physicsmath2d.js";
-
-
-//==============================================================================
-// 전역 상수 목록.
-//==============================================================================
-// 셈에 넣어도 되는 수의 한도. (제곱하고 곱해도 넘치지 않는 크기)
-const MAXIMUM_USABLE_NUMBER = 1000000000000000;
+import { PhysicsMath2D, isUsableNumber } from "../base/physicsmath2d.js";
+export { chooseNumber, chooseUsableNumber, isUsableNumber } from "../base/physicsmath2d.js";
 
 
 //==============================================================================
@@ -388,17 +382,6 @@ export function invertSymmetric(source, target) {
 }
 
 //==============================================================================
-// 셈에 넣어도 되는 수인지. (NaN, 무한, 한도보다 큰 수가 아닌지, 안에서 쓴다)
-//==============================================================================
-/**
- * @param { number } value
- * @returns { boolean }
- */
-export function isUsableNumber(value) {
-	return value >= -MAXIMUM_USABLE_NUMBER && value <= MAXIMUM_USABLE_NUMBER;
-}
-
-//==============================================================================
 // 셈에 넣어도 되는 벡터인지. (안에서 쓴다)
 //==============================================================================
 /**
@@ -418,28 +401,4 @@ export function isUsableVector(vector) {
  */
 export function isUsableRotation(rotation) {
 	return isUsableNumber(rotation.x) && isUsableNumber(rotation.y) && isUsableNumber(rotation.z) && isUsableNumber(rotation.w);
-}
-
-//==============================================================================
-// 셈에 넣어도 되는 수면 그대로, 아니면 대신할 수. (안에서 쓴다)
-//==============================================================================
-/**
- * @param { number } value
- * @param { number } fallback
- * @returns { number }
- */
-export function chooseUsableNumber(value, fallback) {
-	return isUsableNumber(value) ? value : fallback;
-}
-
-//==============================================================================
-// NaN 이 아니면 그대로, NaN 이면 대신할 수. (무한이어도 되는 한도 값에, 안에서 쓴다)
-//==============================================================================
-/**
- * @param { number } value
- * @param { number } fallback
- * @returns { number }
- */
-export function chooseNumber(value, fallback) {
-	return System.Number.isNaN(value) ? fallback : value;
 }

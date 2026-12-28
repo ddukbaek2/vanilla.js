@@ -3,12 +3,12 @@
 //==============================================================================
 // 옮긴 원문: Box2D 3 의 셈에서 옮김, MIT, THIRD_PARTY_LICENSES.md
 const System = globalThis;
-import { Object } from "../../base/object.js";
-import { Vector2 } from "../../base/vector2.js";
-import { PhysicsMath2D } from "../../base/physicsmath2d.js";
+import { Object } from "../base/object.js";
+import { Vector2 } from "../base/vector2.js";
+import { PhysicsMath2D, chooseNumber, chooseUsableNumber, isUsableNumber } from "../base/physicsmath2d.js";
 import { BodyId2D, JointId2D } from "./physicsid2d.js";
 import { STATIC_SOLVER_BODY } from "./solver2d.js";
-import { Softness, makeSoftness } from "../../physics3d/softness.js";
+import { Softness, makeSoftness } from "../base/softness.js";
 
 
 //==============================================================================
@@ -19,35 +19,34 @@ const HUGE_LENGTH = 1e18;
 
 
 //==============================================================================
-// 관절의 종류.
+// 이음매의 종류.
 //==============================================================================
 /** @enum { number } */
 export const JointType2D = System.Object.freeze({
 	distance: 0, // 거리. (두 점 사이 길이를 지키거나 용수철, 밧줄)
-	revolute: 1, // 회전. (한 점을 공유하고 돈다, 경첩, 모터와 각도 한도)
-	weld: 2, // 용접. (자리와 각도를 함께 묶는다, 부드럽게 할 수 있다)
-	wheel: 3, // 바퀴. (축 위에서 용수철로 오르내리고 돈다, 수레의 바퀴)
+	hinge: 1, // 경첩. (한 점을 공유하고 돈다, 모터와 각도 한도)
+	slider: 2, // 미닫이. (돌지 않고 축 위로만 옮겨 간다, 서랍과 승강기)
+	weld: 3, // 고정. (자리와 각도를 함께 묶는다, 부드럽게 할 수 있다)
+	wheel: 4, // 바퀴. (축 위에서 용수철로 오르내리고 돈다, 수레의 바퀴)
 });
 
 
 //==============================================================================
-// 거리 관절 정의.
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
+// 거리 이음매 정의.
 // - enableSpring 이 거짓이면 두 닻 사이 길이를 단단히 지킨다. 참이면 hertz, dampingRatio 의 용수철이고, hertz 가 0 이면 한도(minLength, maxLength)만 남는 밧줄이다.
 //==============================================================================
 /**
  * @example <caption>천장에 매단 추</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, Circle2D, DistanceJointDefinition2D, PhysicsWorld2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
  *
- * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(1));
- * const ceilingId = world.createBody(new Experimental.BodyDefinition2D());
- * const bobDefinition = new Experimental.BodyDefinition2D();
- * bobDefinition.type = Experimental.BodyType2D.dynamic;
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const ceilingId = world.createBody(new BodyDefinition2D());
+ * const bobDefinition = new BodyDefinition2D();
+ * bobDefinition.type = BodyType2D.dynamic;
  * bobDefinition.position = Vector2.create(3, 0);
  * const bobId = world.createBody(bobDefinition);
- * world.createShape(bobId, new Experimental.ShapeDefinition2D(), Experimental.Circle2D.create(Vector2.zero(), 0.25));
- * const jointDefinition = new Experimental.DistanceJointDefinition2D();
+ * world.createShape(bobId, new ShapeDefinition2D(), Circle2D.create(Vector2.zero(), 0.25));
+ * const jointDefinition = new DistanceJointDefinition2D();
  * jointDefinition.bodyIdA = ceilingId;
  * jointDefinition.bodyIdB = bobId;
  * jointDefinition.length = 3;
@@ -102,34 +101,32 @@ export class DistanceJointDefinition2D extends Object {
 
 
 //==============================================================================
-// 회전 관절 정의.
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
-// - 두 몸의 닻이 한 점에 겹치고 그 둘레로 돈다. 관절 각도는 (B 의 돌림 - A 의 돌림 - referenceAngle) 이다.
+// 경첩 이음매 정의.
+// - 두 몸의 닻이 한 점에 겹치고 그 둘레로 돈다. 이음매 각도는 (B 의 돌림 - A 의 돌림 - referenceAngle) 이다.
 //==============================================================================
 /**
  * @example <caption>모터로 도는 바퀴</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, Circle2D, HingeJointDefinition2D, PhysicsWorld2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
  *
- * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(1));
- * const groundId = world.createBody(new Experimental.BodyDefinition2D());
- * const wheelDefinition = new Experimental.BodyDefinition2D();
- * wheelDefinition.type = Experimental.BodyType2D.dynamic;
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const groundId = world.createBody(new BodyDefinition2D());
+ * const wheelDefinition = new BodyDefinition2D();
+ * wheelDefinition.type = BodyType2D.dynamic;
  * const wheelId = world.createBody(wheelDefinition);
- * world.createShape(wheelId, new Experimental.ShapeDefinition2D(), Experimental.Circle2D.create(Vector2.zero(), 0.5));
- * const jointDefinition = new Experimental.RevoluteJointDefinition2D();
+ * world.createShape(wheelId, new ShapeDefinition2D(), Circle2D.create(Vector2.zero(), 0.5));
+ * const jointDefinition = new HingeJointDefinition2D();
  * jointDefinition.bodyIdA = groundId;
  * jointDefinition.bodyIdB = wheelId;
  * jointDefinition.enableMotor = true;
  * jointDefinition.motorSpeed = 2;
  * jointDefinition.maxMotorTorque = 100;
- * world.createRevoluteJoint(jointDefinition);
+ * world.createHingeJoint(jointDefinition);
  * for (let index = 0; index < 30; ++index) {
  * 	world.step(1 / 60, 4);
  * }
  * console.log(world.getBody(wheelId).getAngularVelocity().toFixed(3));
  */
-export class RevoluteJointDefinition2D extends Object {
+export class HingeJointDefinition2D extends Object {
 	//==============================================================================
 	// 멤버 변수 목록.
 	//==============================================================================
@@ -137,16 +134,17 @@ export class RevoluteJointDefinition2D extends Object {
 	/** @type { BodyId2D | null } */ bodyIdB; // 둘째 몸.
 	/** @type { Vector2 } */ localAnchorA; // 첫 몸 기준 닻.
 	/** @type { Vector2 } */ localAnchorB; // 둘째 몸 기준 닻.
-	/** @type { number } */ referenceAngle; // 관절 각도 0 일 때 B 와 A 의 돌림 차이. (라디안)
-	/** @type { boolean } */ enableSpring; // 각도 용수철을 쓸지. (관절 각도 0 쪽으로)
+	/** @type { number } */ referenceAngle; // 이음매 각도 0 일 때 B 와 A 의 돌림 차이. (라디안)
+	/** @type { boolean } */ enableSpring; // 각도 용수철을 쓸지. (targetAngle 쪽으로)
 	/** @type { number } */ hertz; // 용수철 진동수. (헤르츠)
 	/** @type { number } */ dampingRatio; // 용수철 감쇠비.
+	/** @type { number } */ targetAngle; // 용수철이 끄는 이음매 각도. (라디안, 기본 0)
 	/** @type { boolean } */ enableMotor; // 모터를 쓸지.
 	/** @type { number } */ maxMotorTorque; // 모터의 가장 큰 돌림힘.
 	/** @type { number } */ motorSpeed; // 모터 각속도. (초당 라디안)
 	/** @type { boolean } */ enableLimit; // 각도 한도를 쓸지.
-	/** @type { number } */ lowerAngle; // 가장 작은 관절 각도. (라디안)
-	/** @type { number } */ upperAngle; // 가장 큰 관절 각도. (라디안)
+	/** @type { number } */ lowerAngle; // 가장 작은 이음매 각도. (라디안)
+	/** @type { number } */ upperAngle; // 가장 큰 이음매 각도. (라디안)
 	/** @type { boolean } */ collideConnected; // 두 몸끼리 부딪힐지. (기본 거짓)
 	/** @type { any } */ userData; // 사용자 값.
 
@@ -166,6 +164,7 @@ export class RevoluteJointDefinition2D extends Object {
 		this.enableSpring = false;
 		this.hertz = 0;
 		this.dampingRatio = 0;
+		this.targetAngle = 0;
 		this.enableMotor = false;
 		this.maxMotorTorque = 0;
 		this.motorSpeed = 0;
@@ -175,27 +174,130 @@ export class RevoluteJointDefinition2D extends Object {
 		this.collideConnected = false;
 		this.userData = null;
 	}
+
+	//==============================================================================
+	// 월드의 닻에서 두 몸의 닻과 기준 각도 셈하기. (bodyIdA, bodyIdB 를 먼저 넣는다, 지금 두 몸의 자리에서 이음매 각도가 0 이 된다)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 두 몸이 든 월드.
+	 * @param { Vector2 } anchor 닻. (월드)
+	 */
+	setWorldFrame(world, anchor) {
+		assignWorldFrame(this, world, anchor, null);
+	}
 }
 
 
 //==============================================================================
-// 용접 관절 정의.
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
+// 미닫이 이음매 정의.
+// - 두 몸이 서로 돌지 않고 B 의 닻이 A 의 축(localAxisA) 위로만 옮겨 간다. 이음매 자리는 축을 따라 A 의 닻에서 B 의 닻까지다. 서랍과 승강기에 쓴다.
+//==============================================================================
+/**
+ * @example <caption>모터로 오르는 승강기</caption>
+ * import { BodyDefinition2D, BodyType2D, PhysicsWorld2D, Polygon2D, ShapeDefinition2D, SliderJointDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
+ *
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const shaftId = world.createBody(new BodyDefinition2D());
+ * const liftDefinition = new BodyDefinition2D();
+ * liftDefinition.type = BodyType2D.dynamic;
+ * const liftId = world.createBody(liftDefinition);
+ * world.createShape(liftId, new ShapeDefinition2D(), Polygon2D.makeBox(1, 0.1));
+ * const jointDefinition = new SliderJointDefinition2D();
+ * jointDefinition.bodyIdA = shaftId;
+ * jointDefinition.bodyIdB = liftId;
+ * jointDefinition.setWorldFrame(world, Vector2.zero(), Vector2.create(0, -1));
+ * jointDefinition.enableMotor = true;
+ * jointDefinition.motorSpeed = 2;
+ * jointDefinition.maxMotorForce = 100;
+ * jointDefinition.enableLimit = true;
+ * jointDefinition.upperTranslation = 1.5;
+ * const jointId = world.createSliderJoint(jointDefinition);
+ * for (let index = 0; index < 90; ++index) {
+ * 	world.step(1 / 60, 4);
+ * }
+ * console.log(world.getJointTranslation(jointId).toFixed(2));
+ */
+export class SliderJointDefinition2D extends Object {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @type { BodyId2D | null } */ bodyIdA; // 첫 몸.
+	/** @type { BodyId2D | null } */ bodyIdB; // 둘째 몸.
+	/** @type { Vector2 } */ localAnchorA; // 첫 몸 기준 닻.
+	/** @type { Vector2 } */ localAnchorB; // 둘째 몸 기준 닻.
+	/** @type { Vector2 } */ localAxisA; // 첫 몸 기준 축. (길이는 맞춘다, 기본 (1, 0) 은 화면의 오른쪽)
+	/** @type { number } */ referenceAngle; // 묶을 때 B 와 A 의 돌림 차이. (라디안)
+	/** @type { boolean } */ enableSpring; // 용수철을 쓸지. (기본 거짓)
+	/** @type { number } */ hertz; // 용수철 진동수. (헤르츠, 기본 0)
+	/** @type { number } */ dampingRatio; // 용수철 감쇠비. (기본 0)
+	/** @type { number } */ targetTranslation; // 용수철이 끄는 자리. (기본 0)
+	/** @type { boolean } */ enableMotor; // 모터를 쓸지. (기본 거짓)
+	/** @type { number } */ maxMotorForce; // 모터의 가장 큰 힘.
+	/** @type { number } */ motorSpeed; // 모터 속력. (초당 길이)
+	/** @type { boolean } */ enableLimit; // 자리 한도를 쓸지. (기본 거짓)
+	/** @type { number } */ lowerTranslation; // 가장 작은 자리.
+	/** @type { number } */ upperTranslation; // 가장 큰 자리.
+	/** @type { boolean } */ collideConnected; // 두 몸끼리 부딪힐지. (기본 거짓)
+	/** @type { any } */ userData; // 사용자 값.
+
+	//==============================================================================
+	// 생성.
+	//==============================================================================
+	/**
+	 * @constructor
+	 */
+	constructor() {
+		super();
+		this.bodyIdA = null;
+		this.bodyIdB = null;
+		this.localAnchorA = Vector2.zero();
+		this.localAnchorB = Vector2.zero();
+		this.localAxisA = Vector2.create(1, 0);
+		this.referenceAngle = 0;
+		this.enableSpring = false;
+		this.hertz = 0;
+		this.dampingRatio = 0;
+		this.targetTranslation = 0;
+		this.enableMotor = false;
+		this.maxMotorForce = 0;
+		this.motorSpeed = 0;
+		this.enableLimit = false;
+		this.lowerTranslation = 0;
+		this.upperTranslation = 0;
+		this.collideConnected = false;
+		this.userData = null;
+	}
+
+	//==============================================================================
+	// 월드의 닻과 축에서 두 몸의 틀 셈하기. (bodyIdA, bodyIdB 를 먼저 넣는다, 지금 두 몸의 자리에서 이음매 자리가 0 이 된다)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 두 몸이 든 월드.
+	 * @param { Vector2 } anchor 닻. (월드)
+	 * @param { Vector2 } axis 옮겨 가는 축. (월드)
+	 */
+	setWorldFrame(world, anchor, axis) {
+		assignWorldFrame(this, world, anchor, axis);
+	}
+}
+
+
+//==============================================================================
+// 고정 이음매 정의.
 // - 헤르츠가 0 이면 단단히 묶는다. 0 보다 크면 그 진동수의 용수철로 휜다. (나뭇가지, 출렁이는 다리)
 //==============================================================================
 /**
  * @example <caption>두 상자를 붙이기</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, PhysicsWorld2D, Polygon2D, ShapeDefinition2D, Vector2, WeldJointDefinition2D, WorldDefinition2D } from "./vanilla.js";
  *
- * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(1));
- * const firstId = world.createBody(new Experimental.BodyDefinition2D());
- * const secondDefinition = new Experimental.BodyDefinition2D();
- * secondDefinition.type = Experimental.BodyType2D.dynamic;
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const firstId = world.createBody(new BodyDefinition2D());
+ * const secondDefinition = new BodyDefinition2D();
+ * secondDefinition.type = BodyType2D.dynamic;
  * secondDefinition.position = Vector2.create(1, 0);
  * const secondId = world.createBody(secondDefinition);
- * world.createShape(secondId, new Experimental.ShapeDefinition2D(), Experimental.Polygon2D.makeBox(0.5, 0.5));
- * const jointDefinition = new Experimental.WeldJointDefinition2D();
+ * world.createShape(secondId, new ShapeDefinition2D(), Polygon2D.makeBox(0.5, 0.5));
+ * const jointDefinition = new WeldJointDefinition2D();
  * jointDefinition.bodyIdA = firstId;
  * jointDefinition.bodyIdB = secondId;
  * jointDefinition.localAnchorA = Vector2.create(0.5, 0);
@@ -242,20 +344,29 @@ export class WeldJointDefinition2D extends Object {
 		this.collideConnected = false;
 		this.userData = null;
 	}
+
+	//==============================================================================
+	// 월드의 닻에서 두 몸의 닻과 기준 각도 셈하기. (bodyIdA, bodyIdB 를 먼저 넣는다, 지금 두 몸의 자리에서 이음매 각도가 0 이 된다)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 두 몸이 든 월드.
+	 * @param { Vector2 } anchor 닻. (월드)
+	 */
+	setWorldFrame(world, anchor) {
+		assignWorldFrame(this, world, anchor, null);
+	}
 }
 
 
 //==============================================================================
-// 바퀴 관절 정의.
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
+// 바퀴 이음매 정의.
 // - B 의 닻이 A 의 축(localAxisA) 위에만 있고 축을 따라 용수철로 오르내린다. B 는 자유롭게 돌고 모터로 돌릴 수 있다.
 //==============================================================================
 /**
  * @example <caption>수레 바퀴</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { Vector2, WheelJointDefinition2D } from "./vanilla.js";
  *
- * const jointDefinition = new Experimental.WheelJointDefinition2D();
+ * const jointDefinition = new WheelJointDefinition2D();
  * jointDefinition.localAxisA = Vector2.create(0, 1);
  * jointDefinition.hertz = 4;
  * jointDefinition.dampingRatio = 0.7;
@@ -310,13 +421,53 @@ export class WheelJointDefinition2D extends Object {
 		this.collideConnected = false;
 		this.userData = null;
 	}
+
+	//==============================================================================
+	// 월드의 닻과 축에서 두 몸의 틀 셈하기. (bodyIdA, bodyIdB 를 먼저 넣는다, 지금 두 몸의 자리에서 이음매 자리가 0 이 된다)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 두 몸이 든 월드.
+	 * @param { Vector2 } anchor 닻. (월드)
+	 * @param { Vector2 } axis 옮겨 가는 축. (월드)
+	 */
+	setWorldFrame(world, anchor, axis) {
+		assignWorldFrame(this, world, anchor, axis);
+	}
 }
 
 
 //==============================================================================
-// 관절 자료. (월드가 셈에 쓰는 값, 종류에 쓰지 않는 칸은 0, 안에서 쓴다)
+// 정의에 월드의 닻과 축으로 셈한 틀 넣기. (안에서 쓴다)
 //==============================================================================
-export class JointData extends Object {
+/**
+ * @param { object } definition
+ * @param { object } world PhysicsWorld2D.
+ * @param { Vector2 } anchor
+ * @param { Vector2 | null } axis
+ */
+function assignWorldFrame(definition, world, anchor, axis) {
+	const bodyA = world.getBody(definition.bodyIdA);
+	const bodyB = world.getBody(definition.bodyIdB);
+	if (bodyA === null || bodyB === null) {
+		return;
+	}
+	const rotationA = bodyA.getRotation();
+	const rotationB = bodyB.getRotation();
+	definition.localAnchorA = bodyA.getLocalPoint(anchor);
+	definition.localAnchorB = bodyB.getLocalPoint(anchor);
+	if (!(definition instanceof WheelJointDefinition2D)) {
+		definition.referenceAngle = computeRelativeAngle(rotationB.cosine, rotationB.sine, rotationA.cosine, rotationA.sine);
+	}
+	if (axis !== null) {
+		definition.localAxisA = bodyA.getLocalVector(axis);
+	}
+}
+
+
+//==============================================================================
+// 이음매 자료. (월드가 셈에 쓰는 값, 종류에 쓰지 않는 칸은 0, 안에서 쓴다)
+//==============================================================================
+export class JointData2D extends Object {
 	//==============================================================================
 	// 생성.
 	//==============================================================================
@@ -347,6 +498,7 @@ export class JointData extends Object {
 		this.maxMotorTorque = 0;
 		this.motorSpeed = 0;
 		this.enableLimit = false;
+		this.springTarget = 0;
 		this.lowerLimit = 0;
 		this.upperLimit = 0;
 		this.linearHertz = 0;
@@ -368,8 +520,10 @@ export class JointData extends Object {
 		// 풀이 준비 값.
 		this.solverIndexA = -1;
 		this.solverIndexB = -1;
-		this.inverseMassA = 0;
-		this.inverseMassB = 0;
+		this.inverseMassAX = 0;
+		this.inverseMassAY = 0;
+		this.inverseMassBX = 0;
+		this.inverseMassBY = 0;
 		this.inverseInertiaA = 0;
 		this.inverseInertiaB = 0;
 		this.frameAX = 0;
@@ -393,24 +547,23 @@ export class JointData extends Object {
 
 
 //==============================================================================
-// 관절. (두 몸을 잇는 구속 하나)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
+// 이음매. (두 몸을 잇는 구속 하나)
 // - PhysicsWorld2D.createDistanceJoint 같은 함수로 만들고 getJoint(jointId) 로 얻는다. 직접 만들지 않는다.
 // - 설정을 바꾸면 다음 걸음 앞에서 두 몸을 깨운다.
 //==============================================================================
 /**
  * @example <caption>모터 속도 바꾸기</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, HingeJointDefinition2D, PhysicsWorld2D, WorldDefinition2D } from "./vanilla.js";
  *
- * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(1));
- * const groundId = world.createBody(new Experimental.BodyDefinition2D());
- * const bodyDefinition = new Experimental.BodyDefinition2D();
- * bodyDefinition.type = Experimental.BodyType2D.dynamic;
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const groundId = world.createBody(new BodyDefinition2D());
+ * const bodyDefinition = new BodyDefinition2D();
+ * bodyDefinition.type = BodyType2D.dynamic;
  * const bodyId = world.createBody(bodyDefinition);
- * const jointDefinition = new Experimental.RevoluteJointDefinition2D();
+ * const jointDefinition = new HingeJointDefinition2D();
  * jointDefinition.bodyIdA = groundId;
  * jointDefinition.bodyIdB = bodyId;
- * const joint = world.getJoint(world.createRevoluteJoint(jointDefinition));
+ * const joint = world.getJoint(world.createHingeJoint(jointDefinition));
  * joint.setMotorEnabled(true);
  * joint.setMaxMotorTorque(10);
  * joint.setMotorSpeed(-1.5);
@@ -420,14 +573,14 @@ export class Joint2D extends Object {
 	//==============================================================================
 	// 멤버 변수 목록.
 	//==============================================================================
-	/** @private @type { JointData } */ #data;
+	/** @private @type { JointData2D } */ #data;
 
 	//==============================================================================
 	// 생성. (월드가 만든다)
 	//==============================================================================
 	/**
 	 * @constructor
-	 * @param { JointData } data 관절 자료.
+	 * @param { JointData2D } data 이음매 자료.
 	 */
 	constructor(data) {
 		super();
@@ -435,11 +588,11 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 관절 자료 반환. (안에서 쓴다)
+	// 이음매 자료 반환. (안에서 쓴다)
 	//==============================================================================
 	/**
 	 * @private
-	 * @returns { JointData }
+	 * @returns { JointData2D }
 	 */
 	getData() {
 		return this.#data;
@@ -449,7 +602,7 @@ export class Joint2D extends Object {
 	// 아이디 반환.
 	//==============================================================================
 	/**
-	 * @returns { JointId2D } 이 관절의 아이디.
+	 * @returns { JointId2D } 이 이음매의 아이디.
 	 */
 	getId() {
 		const data = this.getData();
@@ -512,19 +665,21 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 쉬는 길이 설정. (거리 관절)
+	// 쉬는 길이 설정. (거리 이음매)
 	//==============================================================================
 	/**
 	 * @param { number } length 쉬는 길이.
 	 */
 	setLength(length) {
 		const data = this.getData();
-		data.length = System.Math.max(0, length);
-		data.isWakeRequested = true;
+		if (length > 0 && isUsableNumber(length)) {
+			data.length = length;
+			data.isWakeRequested = true;
+		}
 	}
 
 	//==============================================================================
-	// 쉬는 길이 반환. (거리 관절)
+	// 쉬는 길이 반환. (거리 이음매)
 	//==============================================================================
 	/**
 	 * @returns { number } 쉬는 길이.
@@ -535,7 +690,7 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 용수철을 쓸지 설정. (거리, 회전, 바퀴 관절)
+	// 용수철을 쓸지 설정. (거리, 경첩, 미닫이, 바퀴의 오르내림)
 	//==============================================================================
 	/**
 	 * @param { boolean } enableSpring 용수철을 쓸지.
@@ -543,6 +698,8 @@ export class Joint2D extends Object {
 	setSpringEnabled(enableSpring) {
 		const data = this.getData();
 		data.enableSpring = enableSpring;
+		data.axialImpulse = 0;
+		data.springImpulse = 0;
 		data.isWakeRequested = true;
 	}
 
@@ -565,7 +722,7 @@ export class Joint2D extends Object {
 	 */
 	setSpringHertz(hertz) {
 		const data = this.getData();
-		data.hertz = System.Math.max(0, hertz);
+		data.hertz = System.Math.max(0, chooseUsableNumber(hertz, data.hertz));
 		data.isWakeRequested = true;
 	}
 
@@ -577,12 +734,35 @@ export class Joint2D extends Object {
 	 */
 	setSpringDampingRatio(dampingRatio) {
 		const data = this.getData();
-		data.dampingRatio = System.Math.max(0, dampingRatio);
+		data.dampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.dampingRatio));
 		data.isWakeRequested = true;
 	}
 
 	//==============================================================================
-	// 모터를 쓸지 설정. (회전, 바퀴 관절)
+	// 용수철이 끄는 곳 설정. (경첩은 각도, 미닫이와 바퀴는 자리)
+	//==============================================================================
+	/**
+	 * @param { number } springTarget 각도나 자리.
+	 */
+	setSpringTarget(springTarget) {
+		const data = this.getData();
+		data.springTarget = chooseUsableNumber(springTarget, data.springTarget);
+		data.isWakeRequested = true;
+	}
+
+	//==============================================================================
+	// 용수철이 끄는 곳 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 각도나 자리.
+	 */
+	getSpringTarget() {
+		const data = this.getData();
+		return data.springTarget;
+	}
+
+	//==============================================================================
+	// 모터를 쓸지 설정. (경첩, 미닫이, 바퀴의 구름)
 	//==============================================================================
 	/**
 	 * @param { boolean } enableMotor 모터를 쓸지.
@@ -590,6 +770,7 @@ export class Joint2D extends Object {
 	setMotorEnabled(enableMotor) {
 		const data = this.getData();
 		data.enableMotor = enableMotor;
+		data.motorImpulse = 0;
 		data.isWakeRequested = true;
 	}
 
@@ -605,22 +786,22 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 모터 각속도 설정. (초당 라디안)
+	// 모터 속력 설정.
 	//==============================================================================
 	/**
-	 * @param { number } motorSpeed 모터 각속도.
+	 * @param { number } motorSpeed 초당 라디안. (미닫이는 초당 길이)
 	 */
 	setMotorSpeed(motorSpeed) {
 		const data = this.getData();
-		data.motorSpeed = motorSpeed;
+		data.motorSpeed = chooseUsableNumber(motorSpeed, data.motorSpeed);
 		data.isWakeRequested = true;
 	}
 
 	//==============================================================================
-	// 모터 각속도 반환.
+	// 모터 속력 반환.
 	//==============================================================================
 	/**
-	 * @returns { number } 모터 각속도.
+	 * @returns { number } 모터 속력.
 	 */
 	getMotorSpeed() {
 		const data = this.getData();
@@ -631,28 +812,28 @@ export class Joint2D extends Object {
 	// 모터의 가장 큰 돌림힘 설정.
 	//==============================================================================
 	/**
-	 * @param { number } maxMotorTorque 가장 큰 돌림힘.
+	 * @param { number } maxMotorTorque 돌림힘. (미닫이는 힘, 0 이상)
 	 */
 	setMaxMotorTorque(maxMotorTorque) {
 		const data = this.getData();
-		data.maxMotorTorque = System.Math.max(0, maxMotorTorque);
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(maxMotorTorque, data.maxMotorTorque));
 		data.isWakeRequested = true;
 	}
 
 	//==============================================================================
-	// 지난 걸음의 모터 돌림힘 반환. (모터 충격 / 걸음 시간)
+	// 지난 하위 걸음에 모터가 준 돌림힘 반환.
 	//==============================================================================
 	/**
-	 * @param { number } inverseTimeStep 1 / 걸음 시간.
-	 * @returns { number } 모터 돌림힘.
+	 * @param { number } inverseSubStepTime 하위 걸음 시간의 역수. (걸음 1/60 초, 하위 걸음 4 면 240)
+	 * @returns { number } 돌림힘. (미닫이는 힘)
 	 */
-	getMotorTorque(inverseTimeStep) {
+	getMotorTorque(inverseSubStepTime) {
 		const data = this.getData();
-		return inverseTimeStep * data.motorImpulse;
+		return inverseSubStepTime * data.motorImpulse;
 	}
 
 	//==============================================================================
-	// 한도를 쓸지 설정. (거리, 회전, 바퀴 관절)
+	// 한도를 쓸지 설정. (거리는 길이, 경첩은 각도, 미닫이와 바퀴는 자리)
 	//==============================================================================
 	/**
 	 * @param { boolean } enableLimit 한도를 쓸지.
@@ -660,6 +841,8 @@ export class Joint2D extends Object {
 	setLimitEnabled(enableLimit) {
 		const data = this.getData();
 		data.enableLimit = enableLimit;
+		data.lowerImpulse = 0;
+		data.upperImpulse = 0;
 		data.isWakeRequested = true;
 	}
 
@@ -675,24 +858,20 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 한도 설정. (거리 관절은 길이, 회전 관절은 각도(라디안), 바퀴 관절은 축 위 자리)
+	// 한도 설정. (거리 이음매는 길이, 경첩 이음매는 각도(라디안), 미닫이와 바퀴 이음매는 축 위 자리)
 	//==============================================================================
 	/**
 	 * @param { number } lower 아래 한도.
 	 * @param { number } upper 위 한도. (lower 보다 작으면 둘을 바꾼다)
 	 */
 	setLimits(lower, upper) {
+		if (System.Number.isNaN(lower) || System.Number.isNaN(upper)) {
+			return;
+		}
 		const data = this.getData();
-		const minimum = System.Math.min(lower, upper);
-		const maximum = System.Math.max(lower, upper);
-		if (data.type === JointType2D.distance) {
-			data.minLength = System.Math.max(0, minimum);
-			data.maxLength = maximum;
-		}
-		else {
-			data.lowerLimit = minimum;
-			data.upperLimit = maximum;
-		}
+		setJointLimits(data, lower, upper);
+		data.lowerImpulse = 0;
+		data.upperImpulse = 0;
 		data.isWakeRequested = true;
 	}
 
@@ -725,7 +904,7 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 용접의 자리 용수철 설정. (헤르츠가 0 이면 단단함)
+	// 닻 용수철 설정. (고정 이음매, 진동수가 0 이면 단단함)
 	//==============================================================================
 	/**
 	 * @param { number } hertz 진동수.
@@ -733,13 +912,13 @@ export class Joint2D extends Object {
 	 */
 	setLinearSpring(hertz, dampingRatio) {
 		const data = this.getData();
-		data.linearHertz = System.Math.max(0, hertz);
-		data.linearDampingRatio = System.Math.max(0, dampingRatio);
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(hertz, data.linearHertz));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.linearDampingRatio));
 		data.isWakeRequested = true;
 	}
 
 	//==============================================================================
-	// 용접의 각도 용수철 설정. (헤르츠가 0 이면 단단함)
+	// 각도 용수철 설정. (고정 이음매, 진동수가 0 이면 단단함)
 	//==============================================================================
 	/**
 	 * @param { number } hertz 진동수.
@@ -747,8 +926,8 @@ export class Joint2D extends Object {
 	 */
 	setAngularSpring(hertz, dampingRatio) {
 		const data = this.getData();
-		data.angularHertz = System.Math.max(0, hertz);
-		data.angularDampingRatio = System.Math.max(0, dampingRatio);
+		data.angularHertz = System.Math.max(0, chooseUsableNumber(hertz, data.angularHertz));
+		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.angularDampingRatio));
 		data.isWakeRequested = true;
 	}
 
@@ -772,6 +951,30 @@ export class Joint2D extends Object {
 	getUserData() {
 		const data = this.getData();
 		return data.userData;
+	}
+}
+
+//==============================================================================
+// 한도를 이음매 자료에 넣기. (거꾸로 주면 바꾸고 끝없는 값은 자른다, 안에서 쓴다)
+//==============================================================================
+/**
+ * @param { JointData2D } data
+ * @param { number } lower
+ * @param { number } upper
+ */
+export function setJointLimits(data, lower, upper) {
+	if (System.Number.isNaN(lower) || System.Number.isNaN(upper)) {
+		return;
+	}
+	const minimum = System.Math.max(-HUGE_LENGTH, System.Math.min(lower, upper, HUGE_LENGTH));
+	const maximum = System.Math.max(-HUGE_LENGTH, System.Math.min(System.Math.max(lower, upper), HUGE_LENGTH));
+	if (data.type === JointType2D.distance) {
+		data.minLength = System.Math.max(0, minimum);
+		data.maxLength = System.Math.max(0, maximum);
+	}
+	else {
+		data.lowerLimit = minimum;
+		data.upperLimit = maximum;
 	}
 }
 
@@ -811,26 +1014,30 @@ function solveSymmetric22(a11, a12, a22, bx, by) {
 }
 
 //==============================================================================
-// 관절 풀이 준비.
+// 이음매 풀이 준비.
 //==============================================================================
 /**
- * @param { JointData } joint
- * @param { object } bodyDataA BodyData.
- * @param { object } bodyDataB BodyData.
- * @param { object[] } solverBodyList SolverBody[].
- * @param { object } context StepContext.
+ * @param { JointData2D } joint
+ * @param { object } bodyDataA BodyData2D.
+ * @param { object } bodyDataB BodyData2D.
+ * @param { object[] } solverBodyList SolverBody2D[].
+ * @param { object } context StepContext2D.
  */
 export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, context) {
 	joint.solverIndexA = bodyDataA.solverIndex;
 	joint.solverIndexB = bodyDataB.solverIndex;
 	const solverBodyA = joint.solverIndexA >= 0 ? solverBodyList[joint.solverIndexA] : STATIC_SOLVER_BODY;
 	const solverBodyB = joint.solverIndexB >= 0 ? solverBodyList[joint.solverIndexB] : STATIC_SOLVER_BODY;
-	const inverseMassA = solverBodyA.inverseMass;
-	const inverseMassB = solverBodyB.inverseMass;
+	const inverseMassAX = solverBodyA.inverseMassX;
+	const inverseMassAY = solverBodyA.inverseMassY;
+	const inverseMassBX = solverBodyB.inverseMassX;
+	const inverseMassBY = solverBodyB.inverseMassY;
 	const inverseInertiaA = solverBodyA.inverseInertia;
 	const inverseInertiaB = solverBodyB.inverseInertia;
-	joint.inverseMassA = inverseMassA;
-	joint.inverseMassB = inverseMassB;
+	joint.inverseMassAX = inverseMassAX;
+	joint.inverseMassAY = inverseMassAY;
+	joint.inverseMassBX = inverseMassBX;
+	joint.inverseMassBY = inverseMassBY;
 	joint.inverseInertiaA = inverseInertiaA;
 	joint.inverseInertiaB = inverseInertiaB;
 
@@ -862,12 +1069,12 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 		}
 		const crossA = joint.frameAX * axisY - joint.frameAY * axisX;
 		const crossB = joint.frameBX * axisY - joint.frameBY * axisX;
-		const massInverse = inverseMassA + inverseMassB + inverseInertiaA * crossA * crossA + inverseInertiaB * crossB * crossB;
+		const massInverse = (inverseMassAX + inverseMassBX) * axisX * axisX + (inverseMassAY + inverseMassBY) * axisY * axisY + inverseInertiaA * crossA * crossA + inverseInertiaB * crossB * crossB;
 		joint.axialMass = massInverse > 0 ? 1 / massInverse : 0;
 		joint.distanceSoftness = makeSoftness(2 * context.contactHertz, context.jointDampingRatio, subStepTime);
 		joint.springSoftness = makeSoftness(joint.hertz, joint.dampingRatio, subStepTime);
 	}
-	else if (joint.type === JointType2D.revolute) {
+	else if (joint.type === JointType2D.hinge) {
 		joint.axialMass = angularMassInverse > 0 ? 1 / angularMassInverse : 0;
 		joint.springSoftness = makeSoftness(joint.hertz, joint.dampingRatio, subStepTime);
 	}
@@ -885,11 +1092,11 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 		const perpendicularY = joint.axisAX;
 		const perpendicularCrossA = (offsetX + joint.frameAX) * perpendicularY - (offsetY + joint.frameAY) * perpendicularX;
 		const perpendicularCrossB = joint.frameBX * perpendicularY - joint.frameBY * perpendicularX;
-		const perpendicularMassInverse = inverseMassA + inverseMassB + inverseInertiaA * perpendicularCrossA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB * perpendicularCrossB;
+		const perpendicularMassInverse = (inverseMassAX + inverseMassBX) * perpendicularX * perpendicularX + (inverseMassAY + inverseMassBY) * perpendicularY * perpendicularY + inverseInertiaA * perpendicularCrossA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB * perpendicularCrossB;
 		joint.perpendicularMass = perpendicularMassInverse > 0 ? 1 / perpendicularMassInverse : 0;
 		const axialCrossA = (offsetX + joint.frameAX) * joint.axisAY - (offsetY + joint.frameAY) * joint.axisAX;
 		const axialCrossB = joint.frameBX * joint.axisAY - joint.frameBY * joint.axisAX;
-		const axialMassInverse = inverseMassA + inverseMassB + inverseInertiaA * axialCrossA * axialCrossA + inverseInertiaB * axialCrossB * axialCrossB;
+		const axialMassInverse = (inverseMassAX + inverseMassBX) * joint.axisAX * joint.axisAX + (inverseMassAY + inverseMassBY) * joint.axisAY * joint.axisAY + inverseInertiaA * axialCrossA * axialCrossA + inverseInertiaB * axialCrossB * axialCrossB;
 		joint.axialMass = axialMassInverse > 0 ? 1 / axialMassInverse : 0;
 		joint.motorMass = angularMassInverse > 0 ? 1 / angularMassInverse : 0;
 		joint.springSoftness = makeSoftness(joint.hertz, joint.dampingRatio, subStepTime);
@@ -897,17 +1104,19 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 }
 
 //==============================================================================
-// 관절 웜 스타트.
+// 이음매 웜 스타트.
 //==============================================================================
 /**
- * @param { JointData } joint
- * @param { object[] } solverBodyList SolverBody[].
+ * @param { JointData2D } joint
+ * @param { object[] } solverBodyList SolverBody2D[].
  */
 export function warmStartJoint(joint, solverBodyList) {
 	const solverBodyA = joint.solverIndexA >= 0 ? solverBodyList[joint.solverIndexA] : STATIC_SOLVER_BODY;
 	const solverBodyB = joint.solverIndexB >= 0 ? solverBodyList[joint.solverIndexB] : STATIC_SOLVER_BODY;
-	const inverseMassA = joint.inverseMassA;
-	const inverseMassB = joint.inverseMassB;
+	const inverseMassAX = joint.inverseMassAX;
+	const inverseMassAY = joint.inverseMassAY;
+	const inverseMassBX = joint.inverseMassBX;
+	const inverseMassBY = joint.inverseMassBY;
 	const inverseInertiaA = joint.inverseInertiaA;
 	const inverseInertiaB = joint.inverseInertiaB;
 	const anchorAX = solverBodyA.deltaRotationCosine * joint.frameAX - solverBodyA.deltaRotationSine * joint.frameAY;
@@ -935,7 +1144,7 @@ export function warmStartJoint(joint, solverBodyList) {
 		angularImpulseA = anchorAX * impulseY - anchorAY * impulseX;
 		angularImpulseB = anchorBX * impulseY - anchorBY * impulseX;
 	}
-	else if (joint.type === JointType2D.revolute) {
+	else if (joint.type === JointType2D.hinge) {
 		const axialImpulse = joint.springImpulse + joint.motorImpulse + joint.lowerImpulse - joint.upperImpulse;
 		impulseX = joint.linearImpulseX;
 		impulseY = joint.linearImpulseY;
@@ -959,39 +1168,43 @@ export function warmStartJoint(joint, solverBodyList) {
 		const axialCrossB = anchorBX * axisY - anchorBY * axisX;
 		const perpendicularCrossA = (offsetX + anchorAX) * perpendicularY - (offsetY + anchorAY) * perpendicularX;
 		const perpendicularCrossB = anchorBX * perpendicularY - anchorBY * perpendicularX;
-		const axialImpulse = joint.springImpulse + joint.lowerImpulse - joint.upperImpulse;
+		const isSlider = joint.type === JointType2D.slider;
+		const axialImpulse = joint.springImpulse + joint.lowerImpulse - joint.upperImpulse + (isSlider ? joint.motorImpulse : 0);
+		const turnImpulse = isSlider ? joint.angularImpulse : joint.motorImpulse;
 		impulseX = axialImpulse * axisX + joint.perpendicularImpulse * perpendicularX;
 		impulseY = axialImpulse * axisY + joint.perpendicularImpulse * perpendicularY;
-		angularImpulseA = axialImpulse * axialCrossA + joint.perpendicularImpulse * perpendicularCrossA + joint.motorImpulse;
-		angularImpulseB = axialImpulse * axialCrossB + joint.perpendicularImpulse * perpendicularCrossB + joint.motorImpulse;
+		angularImpulseA = axialImpulse * axialCrossA + joint.perpendicularImpulse * perpendicularCrossA + turnImpulse;
+		angularImpulseB = axialImpulse * axialCrossB + joint.perpendicularImpulse * perpendicularCrossB + turnImpulse;
 	}
 
 	if (joint.solverIndexA >= 0) {
-		solverBodyA.linearVelocityX -= inverseMassA * impulseX;
-		solverBodyA.linearVelocityY -= inverseMassA * impulseY;
+		solverBodyA.linearVelocityX -= inverseMassAX * impulseX;
+		solverBodyA.linearVelocityY -= inverseMassAY * impulseY;
 		solverBodyA.angularVelocity -= inverseInertiaA * angularImpulseA;
 	}
 	if (joint.solverIndexB >= 0) {
-		solverBodyB.linearVelocityX += inverseMassB * impulseX;
-		solverBodyB.linearVelocityY += inverseMassB * impulseY;
+		solverBodyB.linearVelocityX += inverseMassBX * impulseX;
+		solverBodyB.linearVelocityY += inverseMassBY * impulseY;
 		solverBodyB.angularVelocity += inverseInertiaB * angularImpulseB;
 	}
 }
 
 //==============================================================================
-// 관절 풀기. (useBias 면 어긋남을 부드럽게 바로잡고, 아니면 속도만 맞춘다)
+// 이음매 풀기. (useBias 면 어긋남을 부드럽게 바로잡고, 아니면 속도만 맞춘다)
 //==============================================================================
 /**
- * @param { JointData } joint
- * @param { object[] } solverBodyList SolverBody[].
- * @param { object } context StepContext.
+ * @param { JointData2D } joint
+ * @param { object[] } solverBodyList SolverBody2D[].
+ * @param { object } context StepContext2D.
  * @param { boolean } useBias
  */
 export function solveJoint(joint, solverBodyList, context, useBias) {
 	const solverBodyA = joint.solverIndexA >= 0 ? solverBodyList[joint.solverIndexA] : STATIC_SOLVER_BODY;
 	const solverBodyB = joint.solverIndexB >= 0 ? solverBodyList[joint.solverIndexB] : STATIC_SOLVER_BODY;
-	const inverseMassA = joint.inverseMassA;
-	const inverseMassB = joint.inverseMassB;
+	const inverseMassAX = joint.inverseMassAX;
+	const inverseMassAY = joint.inverseMassAY;
+	const inverseMassBX = joint.inverseMassBX;
+	const inverseMassBY = joint.inverseMassBY;
 	const inverseInertiaA = joint.inverseInertiaA;
 	const inverseInertiaB = joint.inverseInertiaB;
 	let velocityAX = solverBodyA.linearVelocityX;
@@ -1034,11 +1247,11 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 				const bias = springSoftness.biasRate * (length - joint.length);
 				const impulse = -springSoftness.massScale * axialMass * (speed + bias) - springSoftness.impulseScale * joint.axialImpulse;
 				joint.axialImpulse += impulse;
-				velocityAX -= inverseMassA * impulse * axisX;
-				velocityAY -= inverseMassA * impulse * axisY;
+				velocityAX -= inverseMassAX * impulse * axisX;
+				velocityAY -= inverseMassAY * impulse * axisY;
 				angularVelocityA -= inverseInertiaA * impulse * crossA;
-				velocityBX += inverseMassB * impulse * axisX;
-				velocityBY += inverseMassB * impulse * axisY;
+				velocityBX += inverseMassBX * impulse * axisX;
+				velocityBY += inverseMassBY * impulse * axisY;
 				angularVelocityB += inverseInertiaB * impulse * crossB;
 			}
 			if (joint.enableLimit) {
@@ -1070,11 +1283,11 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 						joint.upperImpulse = newImpulse;
 					}
 					const appliedImpulse = sign * impulse;
-					velocityAX -= inverseMassA * appliedImpulse * axisX;
-					velocityAY -= inverseMassA * appliedImpulse * axisY;
+					velocityAX -= inverseMassAX * appliedImpulse * axisX;
+					velocityAY -= inverseMassAY * appliedImpulse * axisY;
 					angularVelocityA -= inverseInertiaA * appliedImpulse * crossA;
-					velocityBX += inverseMassB * appliedImpulse * axisX;
-					velocityBY += inverseMassB * appliedImpulse * axisY;
+					velocityBX += inverseMassBX * appliedImpulse * axisX;
+					velocityBY += inverseMassBY * appliedImpulse * axisY;
 					angularVelocityB += inverseInertiaB * appliedImpulse * crossB;
 				}
 			}
@@ -1094,21 +1307,21 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 			}
 			const impulse = -massScale * axialMass * (speed + bias) - impulseScale * joint.axialImpulse;
 			joint.axialImpulse += impulse;
-			velocityAX -= inverseMassA * impulse * axisX;
-			velocityAY -= inverseMassA * impulse * axisY;
+			velocityAX -= inverseMassAX * impulse * axisX;
+			velocityAY -= inverseMassAY * impulse * axisY;
 			angularVelocityA -= inverseInertiaA * impulse * crossA;
-			velocityBX += inverseMassB * impulse * axisX;
-			velocityBY += inverseMassB * impulse * axisY;
+			velocityBX += inverseMassBX * impulse * axisX;
+			velocityBY += inverseMassBY * impulse * axisY;
 			angularVelocityB += inverseInertiaB * impulse * crossB;
 		}
 	}
-	else if (joint.type === JointType2D.revolute || joint.type === JointType2D.weld) {
+	else if (joint.type === JointType2D.hinge || joint.type === JointType2D.weld) {
 		const relativeAngle = computeRelativeAngle(solverBodyB.deltaRotationCosine, solverBodyB.deltaRotationSine, solverBodyA.deltaRotationCosine, solverBodyA.deltaRotationSine);
-		if (joint.type === JointType2D.revolute) {
+		if (joint.type === JointType2D.hinge) {
 			// 각도 용수철.
-			if (joint.enableSpring && !isFixedRotation) {
+			if (joint.enableSpring && joint.hertz > 0 && !isFixedRotation) {
 				const springSoftness = joint.springSoftness;
-				const angle = relativeAngle + joint.deltaAngle;
+				const angle = PhysicsMath2D.unwindAngle(relativeAngle + joint.deltaAngle - joint.springTarget);
 				const bias = springSoftness.biasRate * angle;
 				const angularSpeed = angularVelocityB - angularVelocityA;
 				const impulse = -springSoftness.massScale * joint.axialMass * (angularSpeed + bias) - springSoftness.impulseScale * joint.springImpulse;
@@ -1161,13 +1374,13 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 			}
 		}
 		else {
-			// 용접 각도.
+			// 고정 각도.
 			let bias = 0;
 			let massScale = 1;
 			let impulseScale = 0;
 			if (useBias || joint.angularHertz > 0) {
 				const angularSoftness = joint.angularSoftness;
-				bias = angularSoftness.biasRate * (relativeAngle + joint.deltaAngle);
+				bias = angularSoftness.biasRate * PhysicsMath2D.unwindAngle(relativeAngle + joint.deltaAngle);
 				massScale = angularSoftness.massScale;
 				impulseScale = angularSoftness.impulseScale;
 			}
@@ -1195,23 +1408,24 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		}
 		const relativeVelocityX = velocityBX - angularVelocityB * anchorBY - velocityAX + angularVelocityA * anchorAY;
 		const relativeVelocityY = velocityBY + angularVelocityB * anchorBX - velocityAY - angularVelocityA * anchorAX;
-		const k11 = inverseMassA + inverseMassB + anchorAY * anchorAY * inverseInertiaA + anchorBY * anchorBY * inverseInertiaB;
+		const k11 = inverseMassAX + inverseMassBX + anchorAY * anchorAY * inverseInertiaA + anchorBY * anchorBY * inverseInertiaB;
 		const k12 = -anchorAY * anchorAX * inverseInertiaA - anchorBY * anchorBX * inverseInertiaB;
-		const k22 = inverseMassA + inverseMassB + anchorAX * anchorAX * inverseInertiaA + anchorBX * anchorBX * inverseInertiaB;
+		const k22 = inverseMassAY + inverseMassBY + anchorAX * anchorAX * inverseInertiaA + anchorBX * anchorBX * inverseInertiaB;
 		const solution = solveSymmetric22(k11, k12, k22, relativeVelocityX + biasX, relativeVelocityY + biasY);
 		const impulseX = -massScale * solution[0] - impulseScale * joint.linearImpulseX;
 		const impulseY = -massScale * solution[1] - impulseScale * joint.linearImpulseY;
 		joint.linearImpulseX += impulseX;
 		joint.linearImpulseY += impulseY;
-		velocityAX -= inverseMassA * impulseX;
-		velocityAY -= inverseMassA * impulseY;
+		velocityAX -= inverseMassAX * impulseX;
+		velocityAY -= inverseMassAY * impulseY;
 		angularVelocityA -= inverseInertiaA * (anchorAX * impulseY - anchorAY * impulseX);
-		velocityBX += inverseMassB * impulseX;
-		velocityBY += inverseMassB * impulseY;
+		velocityBX += inverseMassBX * impulseX;
+		velocityBY += inverseMassBY * impulseY;
 		angularVelocityB += inverseInertiaB * (anchorBX * impulseY - anchorBY * impulseX);
 	}
 	else {
-		// 바퀴.
+		// 미닫이와 바퀴.
+		const isSlider = joint.type === JointType2D.slider;
 		const offsetX = deltaPositionX + joint.deltaCenterX + anchorBX - anchorAX;
 		const offsetY = deltaPositionY + joint.deltaCenterY + anchorBY - anchorAY;
 		const axisX = solverBodyA.deltaRotationCosine * joint.axisAX - solverBodyA.deltaRotationSine * joint.axisAY;
@@ -1221,7 +1435,21 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		const axialCrossB = anchorBX * axisY - anchorBY * axisX;
 
 		// 모터.
-		if (joint.enableMotor && !isFixedRotation) {
+		if (joint.enableMotor && isSlider) {
+			const speed = axisX * (velocityBX - velocityAX) + axisY * (velocityBY - velocityAY) + axialCrossB * angularVelocityB - axialCrossA * angularVelocityA;
+			let impulse = joint.axialMass * (joint.motorSpeed - speed);
+			const oldImpulse = joint.motorImpulse;
+			const maximumImpulse = subStepTime * joint.maxMotorTorque;
+			joint.motorImpulse = System.Math.max(-maximumImpulse, System.Math.min(oldImpulse + impulse, maximumImpulse));
+			impulse = joint.motorImpulse - oldImpulse;
+			velocityAX -= inverseMassAX * impulse * axisX;
+			velocityAY -= inverseMassAY * impulse * axisY;
+			angularVelocityA -= inverseInertiaA * impulse * axialCrossA;
+			velocityBX += inverseMassBX * impulse * axisX;
+			velocityBY += inverseMassBY * impulse * axisY;
+			angularVelocityB += inverseInertiaB * impulse * axialCrossB;
+		}
+		else if (joint.enableMotor && !isFixedRotation) {
 			const angularSpeed = angularVelocityB - angularVelocityA - joint.motorSpeed;
 			let impulse = -joint.motorMass * angularSpeed;
 			const oldImpulse = joint.motorImpulse;
@@ -1232,17 +1460,17 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 			angularVelocityB += inverseInertiaB * impulse;
 		}
 		// 축 용수철. (진짜 용수철이라 이완에도 준다)
-		if (joint.enableSpring) {
+		if (joint.enableSpring && joint.hertz > 0) {
 			const springSoftness = joint.springSoftness;
-			const bias = springSoftness.biasRate * translation;
+			const bias = springSoftness.biasRate * (translation - joint.springTarget);
 			const speed = axisX * (velocityBX - velocityAX) + axisY * (velocityBY - velocityAY) + axialCrossB * angularVelocityB - axialCrossA * angularVelocityA;
 			const impulse = -springSoftness.massScale * joint.axialMass * (speed + bias) - springSoftness.impulseScale * joint.springImpulse;
 			joint.springImpulse += impulse;
-			velocityAX -= inverseMassA * impulse * axisX;
-			velocityAY -= inverseMassA * impulse * axisY;
+			velocityAX -= inverseMassAX * impulse * axisX;
+			velocityAY -= inverseMassAY * impulse * axisY;
 			angularVelocityA -= inverseInertiaA * impulse * axialCrossA;
-			velocityBX += inverseMassB * impulse * axisX;
-			velocityBY += inverseMassB * impulse * axisY;
+			velocityBX += inverseMassBX * impulse * axisX;
+			velocityBY += inverseMassBY * impulse * axisY;
 			angularVelocityB += inverseInertiaB * impulse * axialCrossB;
 		}
 		// 축 위 자리 한도.
@@ -1273,15 +1501,15 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 					joint.upperImpulse = newImpulse;
 				}
 				const appliedImpulse = sign * impulse;
-				velocityAX -= inverseMassA * appliedImpulse * axisX;
-				velocityAY -= inverseMassA * appliedImpulse * axisY;
+				velocityAX -= inverseMassAX * appliedImpulse * axisX;
+				velocityAY -= inverseMassAY * appliedImpulse * axisY;
 				angularVelocityA -= inverseInertiaA * appliedImpulse * axialCrossA;
-				velocityBX += inverseMassB * appliedImpulse * axisX;
-				velocityBY += inverseMassB * appliedImpulse * axisY;
+				velocityBX += inverseMassBX * appliedImpulse * axisX;
+				velocityBY += inverseMassBY * appliedImpulse * axisY;
 				angularVelocityB += inverseInertiaB * appliedImpulse * axialCrossB;
 			}
 		}
-		// 축에서 벗어나지 않게.
+		// 축에서 벗어나지 않게. (미닫이는 돌지도 않게 둘을 함께 푼다)
 		const perpendicularX = -axisY;
 		const perpendicularY = axisX;
 		let bias = 0;
@@ -1295,14 +1523,33 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		const perpendicularCrossA = (offsetX + anchorAX) * perpendicularY - (offsetY + anchorAY) * perpendicularX;
 		const perpendicularCrossB = anchorBX * perpendicularY - anchorBY * perpendicularX;
 		const speed = perpendicularX * (velocityBX - velocityAX) + perpendicularY * (velocityBY - velocityAY) + perpendicularCrossB * angularVelocityB - perpendicularCrossA * angularVelocityA;
-		const impulse = -massScale * joint.perpendicularMass * (speed + bias) - impulseScale * joint.perpendicularImpulse;
+		let impulse = 0;
+		let angularImpulse = 0;
+		if (isSlider) {
+			let angularBias = 0;
+			if (useBias) {
+				const relativeAngle = computeRelativeAngle(solverBodyB.deltaRotationCosine, solverBodyB.deltaRotationSine, solverBodyA.deltaRotationCosine, solverBodyA.deltaRotationSine);
+				angularBias = jointSoftness.biasRate * PhysicsMath2D.unwindAngle(relativeAngle + joint.deltaAngle);
+			}
+			const angularSpeed = angularVelocityB - angularVelocityA;
+			const k11 = (inverseMassAX + inverseMassBX) * perpendicularX * perpendicularX + (inverseMassAY + inverseMassBY) * perpendicularY * perpendicularY + inverseInertiaA * perpendicularCrossA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB * perpendicularCrossB;
+			const k12 = inverseInertiaA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB;
+			const k22 = isFixedRotation ? 1 : inverseInertiaA + inverseInertiaB;
+			const solution = solveSymmetric22(k11, k12, k22, speed + bias, angularSpeed + angularBias);
+			impulse = -massScale * solution[0] - impulseScale * joint.perpendicularImpulse;
+			angularImpulse = -massScale * solution[1] - impulseScale * joint.angularImpulse;
+		}
+		else {
+			impulse = -massScale * joint.perpendicularMass * (speed + bias) - impulseScale * joint.perpendicularImpulse;
+		}
 		joint.perpendicularImpulse += impulse;
-		velocityAX -= inverseMassA * impulse * perpendicularX;
-		velocityAY -= inverseMassA * impulse * perpendicularY;
-		angularVelocityA -= inverseInertiaA * impulse * perpendicularCrossA;
-		velocityBX += inverseMassB * impulse * perpendicularX;
-		velocityBY += inverseMassB * impulse * perpendicularY;
-		angularVelocityB += inverseInertiaB * impulse * perpendicularCrossB;
+		joint.angularImpulse += angularImpulse;
+		velocityAX -= inverseMassAX * impulse * perpendicularX;
+		velocityAY -= inverseMassAY * impulse * perpendicularY;
+		angularVelocityA -= inverseInertiaA * (impulse * perpendicularCrossA + angularImpulse);
+		velocityBX += inverseMassBX * impulse * perpendicularX;
+		velocityBY += inverseMassBY * impulse * perpendicularY;
+		angularVelocityB += inverseInertiaB * (impulse * perpendicularCrossB + angularImpulse);
 	}
 
 	if (joint.solverIndexA >= 0) {

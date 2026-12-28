@@ -33,6 +33,7 @@ src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, 
                            #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds, sceneerror3d)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
+src/physics2d/             # 2D 강체 물리: PhysicsWorld2D, Body2D, Shape2D(원, 캡슐, 선분, 다각형, 사슬), Joint2D, CharacterController2D, RigidBody2D(노드에 잇는 컴포넌트), PhysicsDebugDraw2D
 src/physics3d/             # 3D 강체 물리: PhysicsWorld3D, Body3D, Shape3D(공, 캡슐, 상자, 다면체, 메시, 높이판), Joint3D, CharacterController3D, PhysicsDebugDraw3D
 src/navigation3d/          # 3D 길 찾기: NavigationMeshSource3D, NavigationMesh3D, NavigationMeshBuilder3D(나눠 굽기), NavigationCrowd3D, NavigationDebugDraw3D
 src/scenecollision3d/      # 씬 파일의 충돌과 길 찾기: ScenePhysics3D(Scene3D 의 collider 를 PhysicsWorld3D 에), SceneNavigation3D(같은 모양으로 굽고 저장하고 읽기)
@@ -40,7 +41,7 @@ src/experimental/          # 0.4.0 뒤 기능의 초안 (import.js 와 묶음에
 src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, Camera2D 가 덮는다), 죽은 코드 aabb, transform2d, gl2d, webgl2
 ```
 
-레이어 방향은 아래에서 위로만 의존한다: `base` ← `core` ← (`resource`, `effect`, `ui`, `game`, `misc`, `animation`, `graphics3d`) ← `physics3d` ← `navigation3d` ← `scenecollision3d` ← `experimental`. `graphics3d` 의 씬은 물리를 모르고 물리는 씬을 모른다. 둘을 잇는 것은 `scenecollision3d` 에만 둔다. `physics3d` 가 위층에서 쓰는 것은 `misc` 의 FixedStepper 뿐이고, 지형(TerrainData)은 값만 읽는다. `src/web` 은 엔진 노드 트리와 무관한 DOM 세계다.
+레이어 방향은 아래에서 위로만 의존한다: `base` ← `core` ← (`resource`, `effect`, `ui`, `game`, `misc`, `animation`, `graphics3d`) ← (`physics2d`, `physics3d`) ← `navigation3d` ← `scenecollision3d` ← `experimental`. `graphics3d` 의 씬은 물리를 모르고 물리는 씬을 모른다. 둘을 잇는 것은 `scenecollision3d` 에만 둔다. `physics3d` 가 위층에서 쓰는 것은 `misc` 의 FixedStepper 뿐이고, 지형(TerrainData)은 값만 읽는다. `physics2d` 는 `misc` 의 FixedStepper 와, RigidBody2D 가 상속하는 `core` 의 Component, 디버그 그리기가 받는 Graphic 만 쓰고 `physics3d` 와 서로 부르지 않는다. (`ui` 의 UIDocument 만 저장할 컴포넌트를 등록하느라 RigidBody2D 를 거꾸로 부른다) `src/web` 은 엔진 노드 트리와 무관한 DOM 세계다.
 
 ---
 

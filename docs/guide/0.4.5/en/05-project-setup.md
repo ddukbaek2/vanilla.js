@@ -60,13 +60,14 @@ node tools/bundle.cjs
 - `sideEffects` in the `package.json` at the top of the repository tells bundlers (esbuild, webpack) that engine modules do nothing else when imported. So when a game is bundled from source, unused modules are dropped entirely. (Only `import.js` is an exception, so that `import "../../import.js"`, which drafts use to load the engine entry point first, stays)
 
 - The `/*! ... */` line at the top of the bundles points to the engine license and the third-party notices file (THIRD_PARTY_LICENSES.md). It survives minification.
-- The drafts (2D physics, the higher-level features of 3D skeletal animation, tilemap, 2D skeleton, spatial audio, spatial partitioning in src/experimental) may change their API, so they are not part of the entry point `import.js` or the bundles. To use them, import the source instead of a bundle. The drafts import the engine modules under src, so import the engine from `import.js` too, not from a bundle, so there is one set of classes. Bundling your game with esbuild bundles the drafts along with it.
+- The drafts (the higher-level features of 3D skeletal animation, tilemap, 2D skeleton, and spatial audio in src/experimental) may change their API, so they are not part of the entry point `import.js` or the bundles. To use them, import the source instead of a bundle. The drafts import the engine modules under src, so import the engine from `import.js` too, not from a bundle, so there is one set of classes. Bundling your game with esbuild bundles the drafts along with it.
 
 ```js
-import { Engine, Vector2 } from "./import.js";
+import { WorldNode } from "./import.js";
 import * as Experimental from "./src/experimental/experimental.js";
 
-const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(32));
+const mapNode = new WorldNode();
+mapNode.addComponent(Experimental.Tilemap);
 ```
 
 - `--format=esm` produces a module that can be loaded with `import { ... } from`.

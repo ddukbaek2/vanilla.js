@@ -2,23 +2,22 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { Object } from "../../base/object.js";
+import { Object } from "./object.js";
 
 
 //==============================================================================
 // 축 정렬 경계 상자. (2D, AABB)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 가장 작은 꼭짓점(minX, minY)과 가장 큰 꼭짓점(maxX, maxY)으로 적는다. 동적 AABB 나무와 2D 물리가 쓴다.
-// - 러스트 vanilla-engine 의 experimental::spatial::AABB2D 와 같은 API, 같은 셈이다. (값은 둘 다 f64)
+// - 러스트 vanilla-engine 의 base::AABB2D 와 같은 API, 같은 셈이다. (값은 둘 다 f64)
 //==============================================================================
 /**
  * @example <caption>두 상자의 겹침과 합친 상자</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { AABB2D } from "./vanilla.js";
  *
- * const first = Experimental.AABB2D.create(0, 0, 10, 10);
- * const second = Experimental.AABB2D.create(5, 5, 20, 12);
+ * const first = AABB2D.create(0, 0, 10, 10);
+ * const second = AABB2D.create(5, 5, 20, 12);
  * console.log(first.overlaps(second));
- * const combined = Experimental.AABB2D.combine(first, second);
+ * const combined = AABB2D.combine(first, second);
  * console.log(combined.minX, combined.minY, combined.maxX, combined.maxY, combined.getPerimeter());
  */
 export class AABB2D extends Object {

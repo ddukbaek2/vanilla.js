@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Physics 2D</title>
+<link rel="icon" href="../assets/favicon.svg">
 <style>
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1f2a; touch-action: none; user-select: none; }
 #mainCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
@@ -16,7 +17,9 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 const System = globalThis;
 
 //==============================================================================
-// 2D 물리 초안 페이지. (러스트 예제 physics2d 와 같은 장면, 저장소의 import.js 를 바로 읽는 개발용 페이지)
+// 2D 물리 예제. (러스트 예제 physics2d 와 같은 장면)
+// - 화살표 키나 A, D 로 걷고 스페이스로 뛰고 아래 키로 발판을 내려간다. 키를 누르기 전에는 정해 둔 길을 돈다.
+// - 자산 파일이 없다. 장면은 physics2dscene.js 에 있다.
 // - 주소 ?prestep=180 이면 처음에 180 걸음을 돌고 멈춘다. (러스트 PHYSICS2D_PRESTEP, 두 엔진의 찍은 화면을 견줄 때)
 //==============================================================================
 const engineModule = await import("../../import.js");

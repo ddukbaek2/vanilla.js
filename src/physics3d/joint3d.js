@@ -6,7 +6,7 @@ import { Object } from "../base/object.js";
 import { Vector3 } from "../base/vector3.js";
 import { Quaternion } from "../base/quaternion.js";
 import { PhysicsMath2D } from "../base/physicsmath2d.js";
-import { Softness, makeSoftness } from "./softness.js";
+import { Softness, makeSoftness } from "../base/softness.js";
 import { BodyData3D } from "./body3d.js";
 import { BodyId3D, JointId3D } from "./physicsid3d.js";
 import { PhysicsMath3D, chooseNumber, chooseUsableNumber, invertSymmetric, isUsableNumber, writeRotationMatrix } from "./physicsmath3d.js";

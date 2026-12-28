@@ -270,6 +270,18 @@ export { createGrassTuftArrays, createCrossPlaneArrays } from "./src/graphics3d/
 export { Terrain3D } from "./src/graphics3d/terrain3d.js";
 export { TerrainLayerSet } from "./src/graphics3d/terrainlayerset.js";
 export { TerrainMaterial, TerrainToonMaterial } from "./src/graphics3d/terrainmaterial.js";
+export { AABB2D } from "./src/base/aabb2d.js";
+export { DynamicTree2D } from "./src/base/dynamictree2d.js";
+export { PhysicsMath2D, Rotation2D } from "./src/base/physicsmath2d.js";
+export { ShapeType2D, Circle2D, Capsule2D, Segment2D, Polygon2D, PHYSICS2D_MAXIMUM_POLYGON_VERTICES } from "./src/physics2d/geometry2d.js";
+export { BodyId2D, ShapeId2D, JointId2D } from "./src/physics2d/physicsid2d.js";
+export { BodyType2D, MotionLock2D, BodyDefinition2D, Body2D } from "./src/physics2d/body2d.js";
+export { CollisionFilter2D, QueryFilter2D, ShapeDefinition2D, ChainDefinition2D, Shape2D } from "./src/physics2d/shape2d.js";
+export { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, Joint2D } from "./src/physics2d/joint2d.js";
+export { WorldDefinition2D, ContactEvent2D, ContactHitEvent2D, SensorEvent2D, RayResult2D, ShapeCastResult2D, ClosestPointResult2D, PhysicsWorld2D } from "./src/physics2d/physicsworld2d.js";
+export { PhysicsDebugDraw2D } from "./src/physics2d/physicsdebugdraw2d.js";
+export { RigidBody2D } from "./src/physics2d/rigidbody2d.js";
+export { CharacterCollision2D, CharacterHit2D, CharacterController2D } from "./src/physics2d/charactercontroller2d.js";
 export { AABB3D } from "./src/base/aabb3d.js";
 export { DynamicTree3D } from "./src/base/dynamictree3d.js";
 export { PhysicsMath3D, InertiaTensor3D } from "./src/physics3d/physicsmath3d.js";

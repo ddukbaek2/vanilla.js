@@ -3,7 +3,7 @@
 //==============================================================================
 // 옮긴 원문: Box2D 의 b2DynamicTree 에서 옮김, MIT, THIRD_PARTY_LICENSES.md
 const System = globalThis;
-import { Object } from "../../base/object.js";
+import { Object } from "./object.js";
 import { AABB2D } from "./aabb2d.js";
 
 
@@ -39,25 +39,24 @@ class TreeNode extends Object {
 
 //==============================================================================
 // 동적 AABB 나무. (2D, 넓은 단계와 공간 거르기)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - Box2D 의 b2DynamicTree 와 같은 꼴의 이진 경계 부피 계층(BVH)이다. 잎 하나가 프록시 하나(상자, 분류 비트, 사용자 값)다.
 //   넣을 때는 표면적 휴리스틱(SAH, 2D 는 둘레)으로 형제를 고르고, 올라가며 나무 돌리기(Kensler 2008)로 둘레 합을 줄인다.
 // - 물리의 넓은 단계뿐 아니라 노드 거르기(화면 상자로 query), 터치 맞추기(점 상자로 query), 광선 맞추기(rayCast)에도 쓴다.
 // - 상자는 넣은 그대로 담는다. 움직임마다 다시 넣지 않으려면 쓰는 쪽이 여유를 더한 상자(뚱뚱한 상자)를 주고,
 //   새 상자가 담긴 상자를 벗어날 때만 moveProxy 를 부른다. (2D 물리가 그렇게 한다)
-// - 러스트 vanilla-engine 의 experimental::spatial::DynamicTree 와 같은 API, 같은 셈이다. 같은 차례로 넣고 빼면 두 엔진의 나무 모양이 같다.
+// - 러스트 vanilla-engine 의 base::DynamicTree2D 와 같은 API, 같은 셈이다. 같은 차례로 넣고 빼면 두 엔진의 나무 모양이 같다.
 //==============================================================================
 /**
  * @example <caption>프록시를 넣고 상자와 광선으로 찾기</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { AABB2D, DynamicTree2D } from "./vanilla.js";
  *
- * const tree = new Experimental.DynamicTree();
+ * const tree = new DynamicTree2D();
  * for (let index = 0; index < 10; ++index) {
  * 	const x = index * 30;
- * 	tree.createProxy(Experimental.AABB2D.create(x, 0, x + 20, 20), 0xffffffff, "box" + index);
+ * 	tree.createProxy(AABB2D.create(x, 0, x + 20, 20), 0xffffffff, "box" + index);
  * }
  * const foundList = [];
- * tree.query(Experimental.AABB2D.create(25, 5, 95, 15), 0xffffffff, (proxyId) => {
+ * tree.query(AABB2D.create(25, 5, 95, 15), 0xffffffff, (proxyId) => {
  * 	foundList.push(tree.getUserData(proxyId));
  * 	return true;
  * });
@@ -75,7 +74,7 @@ class TreeNode extends Object {
  * });
  * console.log(firstHit, tree.getHeight(), tree.validate());
  */
-export class DynamicTree extends Object {
+export class DynamicTree2D extends Object {
 	//==============================================================================
 	// 멤버 변수 목록.
 	//==============================================================================
@@ -686,6 +685,43 @@ export class DynamicTree extends Object {
 	 * @param { Function } callback (proxyId, maximumFraction) => number
 	 */
 	rayCast(originX, originY, translationX, translationY, maskBits, callback) {
+		this.castInternal(originX, originY, 0, 0, translationX, translationY, maskBits, callback);
+	}
+
+	//==============================================================================
+	// 상자를 옮기며 스치는 프록시 찾기. (모양 쓸기의 넓은 단계)
+	// - 상자가 aabb 에서 translation 만큼 옮겨 가는 동안 겹칠 수 있는 잎마다 callback(proxyId, maximumFraction) 을 부른다. 돌려주는 값은 rayCast 와 같다.
+	//==============================================================================
+	/**
+	 * @param { AABB2D } aabb 옮길 상자의 처음 자리.
+	 * @param { number } translationX x 이동.
+	 * @param { number } translationY y 이동.
+	 * @param { number } maskBits 찾을 분류. (32 비트)
+	 * @param { Function } callback (proxyId, maximumFraction) => number
+	 */
+	boxCast(aabb, translationX, translationY, maskBits, callback) {
+		const centerX = 0.5 * (aabb.minX + aabb.maxX);
+		const centerY = 0.5 * (aabb.minY + aabb.maxY);
+		const extentX = 0.5 * (aabb.maxX - aabb.minX);
+		const extentY = 0.5 * (aabb.maxY - aabb.minY);
+		this.castInternal(centerX, centerY, extentX, extentY, translationX, translationY, maskBits, callback);
+	}
+
+	//==============================================================================
+	// 크기가 있는 광선으로 나무 훑기. (노드 상자를 그 크기만큼 부풀려 선분과 견준다, 안에서 쓴다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } originX
+	 * @param { number } originY
+	 * @param { number } castExtentX
+	 * @param { number } castExtentY
+	 * @param { number } translationX
+	 * @param { number } translationY
+	 * @param { number } maskBits
+	 * @param { Function } callback
+	 */
+	castInternal(originX, originY, castExtentX, castExtentY, translationX, translationY, maskBits, callback) {
 		const root = this.getRoot();
 		if (root === NULL_NODE) {
 			return;
@@ -706,10 +742,10 @@ export class DynamicTree extends Object {
 		let maximumFraction = 1;
 		let endX = originX + maximumFraction * translationX;
 		let endY = originY + maximumFraction * translationY;
-		let segmentMinX = System.Math.min(originX, endX);
-		let segmentMinY = System.Math.min(originY, endY);
-		let segmentMaxX = System.Math.max(originX, endX);
-		let segmentMaxY = System.Math.max(originY, endY);
+		let segmentMinX = System.Math.min(originX, endX) - castExtentX;
+		let segmentMinY = System.Math.min(originY, endY) - castExtentY;
+		let segmentMaxX = System.Math.max(originX, endX) + castExtentX;
+		let segmentMaxY = System.Math.max(originY, endY) + castExtentY;
 
 		const nodes = this.getNodes();
 		const stack = [root];
@@ -724,8 +760,8 @@ export class DynamicTree extends Object {
 			}
 			const centerX = 0.5 * (node.minX + node.maxX);
 			const centerY = 0.5 * (node.minY + node.maxY);
-			const extentX = 0.5 * (node.maxX - node.minX);
-			const extentY = 0.5 * (node.maxY - node.minY);
+			const extentX = 0.5 * (node.maxX - node.minX) + castExtentX;
+			const extentY = 0.5 * (node.maxY - node.minY) + castExtentY;
 			const separation = System.Math.abs(perpendicularX * (originX - centerX) + perpendicularY * (originY - centerY)) - (absolutePerpendicularX * extentX + absolutePerpendicularY * extentY);
 			if (separation > 0) {
 				continue;
@@ -739,10 +775,10 @@ export class DynamicTree extends Object {
 					maximumFraction = value;
 					endX = originX + maximumFraction * translationX;
 					endY = originY + maximumFraction * translationY;
-					segmentMinX = System.Math.min(originX, endX);
-					segmentMinY = System.Math.min(originY, endY);
-					segmentMaxX = System.Math.max(originX, endX);
-					segmentMaxY = System.Math.max(originY, endY);
+					segmentMinX = System.Math.min(originX, endX) - castExtentX;
+					segmentMinY = System.Math.min(originY, endY) - castExtentY;
+					segmentMaxX = System.Math.max(originX, endX) + castExtentX;
+					segmentMaxY = System.Math.max(originY, endY) + castExtentY;
 				}
 			}
 			else {

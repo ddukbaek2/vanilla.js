@@ -9,7 +9,7 @@ import { Quaternion } from "../base/quaternion.js";
 import { FixedStepper } from "../misc/fixedstepper.js";
 import { AABB3D } from "../base/aabb3d.js";
 import { DynamicTree3D } from "../base/dynamictree3d.js";
-import { makeSoftness } from "./softness.js";
+import { makeSoftness } from "../base/softness.js";
 import { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D } from "./geometry3d.js";
 import { BodyId3D, JointId3D, ShapeId3D } from "./physicsid3d.js";
 import { BodyType3D, MotionLock3D, BodyDefinition3D, BodyData3D, Body3D, applyMotionLocks, setBodyRotation, updateBodyTransform } from "./body3d.js";
@@ -1465,7 +1465,7 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
-	// 지난 걸음의 닿기 시작 사건 목록. (다음 step 까지 쓴다)
+	// 지난 걸음의 닿기 시작 사건 목록. (다음 step 이나 advance 까지 쓴다)
 	//==============================================================================
 	/**
 	 * @returns { ContactEvent3D[] } 닿기 시작 사건.
@@ -1487,7 +1487,7 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
-	// 지난 걸음의 센서 들어옴 사건 목록. (다음 step 까지 쓴다)
+	// 지난 걸음의 센서 들어옴 사건 목록. (다음 step 이나 advance 까지 쓴다)
 	//==============================================================================
 	/**
 	 * @returns { SensorEvent3D[] } 센서 들어옴 사건.
@@ -1554,6 +1554,7 @@ export class PhysicsWorld3D extends Object {
 
 	//==============================================================================
 	// 프레임 시간만큼 고정 걸음으로 나아가기. (그리기 보간 몫을 돌려준다)
+	// - 사건 목록은 이번에 돈 걸음 모두의 것이다. 걸음이 없던 프레임에는 비어 있다.
 	//==============================================================================
 	/**
 	 * @param { number } timeDelta 이번 프레임의 시간. (초)
@@ -1562,9 +1563,25 @@ export class PhysicsWorld3D extends Object {
 	advance(timeDelta) {
 		const state = this.getState();
 		const subStepCount = state.subStepCount;
+		// step 은 앞 걸음의 사건을 비운다. 여러 걸음의 사건을 모두 모으고, 걸음이 없으면 비워 지난 사건을 다시 읽지 않게 한다.
+		let contactBeginEventList = [];
+		let contactEndEventList = [];
+		let contactHitEventList = [];
+		let sensorBeginEventList = [];
+		let sensorEndEventList = [];
 		state.interpolationAlpha = state.fixedStepper.advance(timeDelta, (stepSeconds) => {
 			this.step(stepSeconds, subStepCount);
+			contactBeginEventList = contactBeginEventList.concat(state.contactBeginEventList);
+			contactEndEventList = contactEndEventList.concat(state.contactEndEventList);
+			contactHitEventList = contactHitEventList.concat(state.contactHitEventList);
+			sensorBeginEventList = sensorBeginEventList.concat(state.sensorBeginEventList);
+			sensorEndEventList = sensorEndEventList.concat(state.sensorEndEventList);
 		});
+		state.contactBeginEventList = contactBeginEventList;
+		state.contactEndEventList = contactEndEventList;
+		state.contactHitEventList = contactHitEventList;
+		state.sensorBeginEventList = sensorBeginEventList;
+		state.sensorEndEventList = sensorEndEventList;
 		return state.interpolationAlpha;
 	}
 

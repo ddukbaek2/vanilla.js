@@ -2,13 +2,13 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { Object } from "../../base/object.js";
-import { Vector2 } from "../../base/vector2.js";
-import { Color } from "../../base/color.js";
-import { Graphic } from "../../core/graphic.js";
+import { Object } from "../base/object.js";
+import { Vector2 } from "../base/vector2.js";
+import { Color } from "../base/color.js";
+import { Graphic } from "../core/graphic.js";
 import { ShapeType2D } from "./geometry2d.js";
 import { BodyType2D } from "./body2d.js";
-import { WorldShape, fillWorldShape } from "./narrowphase2d.js";
+import { WorldShape2D, fillWorldShape } from "./narrowphase2d.js";
 import { PhysicsWorld2D } from "./physicsworld2d.js";
 
 
@@ -17,36 +17,37 @@ import { PhysicsWorld2D } from "./physicsworld2d.js";
 //==============================================================================
 // 둥근 모서리 하나를 나누는 조각 수.
 const CORNER_SEGMENT_COUNT = 6;
-// 몸 상태별 색. (정적, 운동학, 깨어 있는 동적, 잠든 동적, 센서, 관절)
+// 몸 상태별 색. (정적, 운동학, 깨어 있는 동적, 잠든 동적, 센서, 이음매)
 const STATIC_COLOR = new Color(0.50, 0.75, 0.50, 1.0);
 const KINEMATIC_COLOR = new Color(0.50, 0.62, 0.90, 1.0);
 const DYNAMIC_COLOR = new Color(0.90, 0.70, 0.30, 1.0);
 const SLEEPING_COLOR = new Color(0.55, 0.55, 0.60, 1.0);
 const SENSOR_COLOR = new Color(0.30, 0.80, 0.90, 1.0);
 const JOINT_COLOR = new Color(0.85, 0.85, 0.85, 1.0);
+// 닿음점의 색.
+const CONTACT_COLOR = new Color(1.0, 0.35, 0.30, 1.0);
 // 채우기는 선 색을 이만큼 옅게.
 const FILL_ALPHA = 0.45;
 
 
 //==============================================================================
 // 2D 물리 그리기 도구. (확인용 선과 면)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
-// - 모양을 몸 상태 색으로 칠하고(정적 초록, 운동학 파랑, 동적 주황, 잠든 몸 회색, 센서 하늘색), 원은 돌림을 보이는 반지름 선을, 관절은 두 닻을 잇는 선을 긋는다.
+// - 모양을 몸 상태 색으로 칠하고(정적 초록, 운동학 파랑, 동적 주황, 잠든 몸 회색, 센서 하늘색), 원은 돌림을 보이는 반지름 선을, 이음매는 두 닻을 잇는 선을 긋는다.
 // - 월드 좌표를 그대로 그리므로 그래픽의 좌표계가 월드와 같아야 한다. (화소 단위 월드면 씬의 draw 에서 바로 부른다)
+//   엔진 2D 화면과 2D 물리는 둘 다 y 가 아래로 커서 뒤집지 않고 그린다.
 //==============================================================================
 /**
  * @example <caption>씬에서 월드 그리기</caption>
- * import { Engine, EngineConfiguration, Scene, Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, Circle2D, Engine, EngineConfiguration, PhysicsDebugDraw2D, PhysicsWorld2D, Scene, Segment2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
  *
- * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(50));
- * const groundId = world.createBody(new Experimental.BodyDefinition2D());
- * world.createShape(groundId, new Experimental.ShapeDefinition2D(), Experimental.Segment2D.create(Vector2.create(40, 600), Vector2.create(1240, 600)));
- * const ballDefinition = new Experimental.BodyDefinition2D();
- * ballDefinition.type = Experimental.BodyType2D.dynamic;
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(50));
+ * const groundId = world.createBody(new BodyDefinition2D());
+ * world.createShape(groundId, new ShapeDefinition2D(), Segment2D.create(Vector2.create(40, 600), Vector2.create(1240, 600)));
+ * const ballDefinition = new BodyDefinition2D();
+ * ballDefinition.type = BodyType2D.dynamic;
  * ballDefinition.position = Vector2.create(640, 100);
  * const ballId = world.createBody(ballDefinition);
- * world.createShape(ballId, new Experimental.ShapeDefinition2D(), Experimental.Circle2D.create(Vector2.zero(), 30));
+ * world.createShape(ballId, new ShapeDefinition2D(), Circle2D.create(Vector2.zero(), 30));
  *
  * class MainScene extends Scene {
  * 	tick(timeDelta) {
@@ -56,7 +57,7 @@ const FILL_ALPHA = 0.45;
  *
  * 	draw(graphic) {
  * 		super.draw(graphic);
- * 		Experimental.PhysicsDebugDraw2D.draw(world, graphic, 2);
+ * 		PhysicsDebugDraw2D.draw(world, graphic, 2);
  * 	}
  * }
  *
@@ -75,7 +76,7 @@ export class PhysicsDebugDraw2D extends Object {
 	 */
 	static draw(world, graphic, lineWidth) {
 		const state = world.getState();
-		const worldShape = new WorldShape();
+		const worldShape = new WorldShape2D();
 		for (const bodyData of state.bodyDataList) {
 			if (bodyData === null) {
 				continue;
@@ -115,12 +116,41 @@ export class PhysicsDebugDraw2D extends Object {
 	}
 
 	//==============================================================================
+	// 닿음점과 법선 그리기. (정적, 지난 걸음에 닿아 있던 점)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 그릴 월드.
+	 * @param { Graphic } graphic 그릴 그래픽.
+	 * @param { number } normalLength 법선을 긋는 길이. (그래픽 좌표 단위, 0 이면 점만)
+	 * @param { number } lineWidth 선 굵기. (그래픽 좌표 단위)
+	 */
+	static drawContacts(world, graphic, normalLength, lineWidth) {
+		const state = world.getState();
+		graphic.setStrokeColor(CONTACT_COLOR);
+		graphic.setFillColor(CONTACT_COLOR);
+		for (const contact of state.contactList) {
+			if (!contact.isAlive || contact.isSensor || !contact.isTouching) {
+				continue;
+			}
+			const manifold = contact.manifold;
+			for (let index = 0; index < manifold.pointCount; ++index) {
+				const manifoldPoint = manifold.points[index];
+				const point = Vector2.create(manifoldPoint.pointX, manifoldPoint.pointY);
+				graphic.drawCircle(point, lineWidth * 1.5);
+				if (normalLength > 0) {
+					graphic.drawLine([point, Vector2.create(point.x + normalLength * manifold.normalX, point.y + normalLength * manifold.normalY)], lineWidth);
+				}
+			}
+		}
+	}
+
+	//==============================================================================
 	// 월드 모양 하나 그리기. (정적, 안에서 쓴다)
 	//==============================================================================
 	/**
 	 * @private
 	 * @param { Graphic } graphic
-	 * @param { WorldShape } worldShape
+	 * @param { WorldShape2D } worldShape
 	 * @param { object } bodyData
 	 * @param { Color } fillColor
 	 * @param { Color } lineColor

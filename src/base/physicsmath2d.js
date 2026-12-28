@@ -15,24 +15,25 @@ const HALF_PI = 0.5 * PI;
 const QUARTER_PI = 0.25 * PI;
 // tan(파이 / 8). (아크탄젠트를 이 값 위에서는 파이 / 4 쪽으로 옮겨 줄인다)
 const TANGENT_EIGHTH_PI = 0.414213562373095;
+// 셈에 넣어도 되는 수의 한도. (제곱하고 곱해도 넘치지 않는 크기)
+const MAXIMUM_USABLE_NUMBER = 1000000000000000;
 
 
 //==============================================================================
 // 물리의 결정론 수학. (평면의 각도, 2D 와 3D 물리와 길 찾기가 같이 쓴다)
-// - 이름은 초안인 2D 물리(src/experimental/experimental.js)의 것이라 진입점(import.js)에서는 내보내지 않는다. 3D 의 회전은 PhysicsMath3D 를 쓴다.
 // - 코사인, 사인, 아크탄젠트를 더하기, 빼기, 곱하기, 나누기, 제곱근만으로 짠다. (모두 IEEE 754 가 정확히 반올림하라고 정한 셈)
 //   브라우저의 Math.sin 과 러스트의 f64::sin 은 운영체제와 엔진마다 끝자리가 달라, 같은 입력에 두 엔진의 물리가 갈라진다.
 //   Box2D 도 같은 까닭으로 b2ComputeCosSin, b2Atan2 를 직접 짰다. (box2d.org/posts/2024/08/determinism)
-// - 러스트 vanilla-engine 의 experimental::physics2d::PhysicsMath2D 와 같은 셈, 같은 차례라 두 엔진의 결과가 비트까지 같다.
+// - 러스트 vanilla-engine 의 physics2d::PhysicsMath2D 와 같은 셈, 같은 차례라 두 엔진의 결과가 비트까지 같다.
 //==============================================================================
 /**
  * @example <caption>결정론 코사인, 사인, 아크탄젠트</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { PhysicsMath2D } from "./vanilla.js";
  *
- * const rotation = Experimental.PhysicsMath2D.computeRotation(1.0);
+ * const rotation = PhysicsMath2D.computeRotation(1.0);
  * console.log(rotation.cosine.toFixed(12), rotation.sine.toFixed(12));
- * console.log(Experimental.PhysicsMath2D.computeAtan2(rotation.sine, rotation.cosine).toFixed(12));
- * console.log(Experimental.PhysicsMath2D.unwindAngle(7.0).toFixed(12));
+ * console.log(PhysicsMath2D.computeAtan2(rotation.sine, rotation.cosine).toFixed(12));
+ * console.log(PhysicsMath2D.unwindAngle(7.0).toFixed(12));
  */
 export class PhysicsMath2D extends Object {
 	//==============================================================================
@@ -152,14 +153,13 @@ export class PhysicsMath2D extends Object {
 
 //==============================================================================
 // 2D 회전. (코사인과 사인)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 물리는 각도 대신 이 쌍을 들고, 걸음마다 각속도로 돌린 뒤 길이를 1 로 맞춘다. (Box2D 3 의 b2Rot 과 같은 꼴, 삼각 함수를 부르지 않는다)
 //==============================================================================
 /**
  * @example <caption>회전을 만들고 각도로 되돌리기</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { Rotation2D } from "./vanilla.js";
  *
- * const rotation = Experimental.Rotation2D.fromAngle(0.5);
+ * const rotation = Rotation2D.fromAngle(0.5);
  * console.log(rotation.getAngle().toFixed(12));
  * const doubled = rotation.multiply(rotation);
  * console.log(doubled.getAngle().toFixed(12));
@@ -229,4 +229,50 @@ export class Rotation2D extends Object {
 	multiply(other) {
 		return Rotation2D.create(this.cosine * other.cosine - this.sine * other.sine, this.sine * other.cosine + this.cosine * other.sine);
 	}
+}
+
+//==============================================================================
+// 셈에 넣어도 되는 수인지. (NaN, 무한, 한도보다 큰 수가 아닌지, 안에서 쓴다)
+//==============================================================================
+/**
+ * @param { number } value
+ * @returns { boolean }
+ */
+export function isUsableNumber(value) {
+	return value >= -MAXIMUM_USABLE_NUMBER && value <= MAXIMUM_USABLE_NUMBER;
+}
+
+//==============================================================================
+// 셈에 넣어도 되는 2D 벡터인지. (안에서 쓴다)
+//==============================================================================
+/**
+ * @param { import("./vector2.js").Vector2 } vector
+ * @returns { boolean }
+ */
+export function isUsableVector2D(vector) {
+	return isUsableNumber(vector.x) && isUsableNumber(vector.y);
+}
+
+//==============================================================================
+// 셈에 넣어도 되는 수면 그대로, 아니면 대신할 수. (안에서 쓴다)
+//==============================================================================
+/**
+ * @param { number } value
+ * @param { number } fallback
+ * @returns { number }
+ */
+export function chooseUsableNumber(value, fallback) {
+	return isUsableNumber(value) ? value : fallback;
+}
+
+//==============================================================================
+// NaN 이 아니면 그대로, NaN 이면 대신할 수. (무한이어도 되는 한도 값에, 안에서 쓴다)
+//==============================================================================
+/**
+ * @param { number } value
+ * @param { number } fallback
+ * @returns { number }
+ */
+export function chooseNumber(value, fallback) {
+	return System.Number.isNaN(value) ? fallback : value;
 }
