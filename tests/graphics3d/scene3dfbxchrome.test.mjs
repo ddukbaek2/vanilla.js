@@ -71,7 +71,7 @@ checkEqual(plainContent.missingTextureList.map((texture) => `${texture.name}: ${
 const absoluteContent = await readSceneFbx(toArrayBuffer(createTestFbx({ imageRelativeName: "D:\\art\\pattern.png" })), "box.fbx");
 checkEqual(absoluteContent.missingTextureList[0].pathList.join(), "pattern.png", "다른 기계의 경로는 이름만 쓴다");
 const emptyContent = await readSceneFbx(toArrayBuffer(createTestFbx({ hasMesh: false })), "box.fbx");
-check(emptyContent.warningList.length === 1 && emptyContent.warningList[0].includes("그릴 메시가 없다"), "메시가 없는 FBX: " + emptyContent.warningList.join());
+check(emptyContent.warningList.length === 1 && emptyContent.warningList[0].code === "noMesh" && emptyContent.warningList[0].text.includes("그릴 메시가 없다"), "메시가 없는 FBX: " + JSON.stringify(emptyContent.warningList));
 
 //==============================================================================
 // 저장소와 지은 파일을 내주는 http 서버.
@@ -268,9 +268,9 @@ try {
 	}
 	checkEqual(result.warningTable.embedded.length, 0, "그림이 든 파일의 알림");
 	check(result.differenceTable["missing/box.fbx"] > 500, "그림 없이 그린다");
-	check(result.warningTable["missing/box.fbx"].length === 1 && result.warningTable["missing/box.fbx"][0].includes("missing/textures/pattern.png, missing/pattern.png"), "없는 그림의 알림: " + result.warningTable["missing/box.fbx"].join());
-	check(result.warningTable["targa/box.fbx"].length === 1 && result.warningTable["targa/box.fbx"][0].includes("pattern.tga"), "풀지 못하는 그림의 알림: " + result.warningTable["targa/box.fbx"].join());
-	check(result.warningTable["empty.fbx"].length === 1, "메시가 없는 것의 알림: " + result.warningTable["empty.fbx"].join());
+	checkEqual(JSON.stringify(result.warningTable["missing/box.fbx"]), JSON.stringify([{ code: "textureMissing", nameList: ["pattern.png"], pathList: ["missing/textures/pattern.png", "missing/pattern.png"], text: '텍스처 "pattern.png" 이(가) 없다. (찾은 자리: missing/textures/pattern.png, missing/pattern.png)' }]), "없는 그림의 알림");
+	checkEqual(result.warningTable["targa/box.fbx"].map((warning) => `${warning.code} ${warning.nameList}`).join(), "textureUnreadable pattern.tga", "풀지 못하는 그림의 알림");
+	checkEqual(result.warningTable["empty.fbx"].map((warning) => warning.code).join(), "noMesh", "메시가 없는 것의 알림");
 	check(result.asciiError.includes("ascii.fbx") && result.asciiError.includes("이진(Binary) FBX"), "글로 저장한 FBX 의 오류: " + result.asciiError);
 	check(result.isKeptText && result.keptDifference === 0, "읽지 못하면 문서와 화면이 그대로다");
 	// 재질의 색은 선형이라 화면에서는 밝아진다. (0.9, 0.8, 0.1 → 243, 231, 89, 모형이 제 재질로 그릴 때와 같은 뜻)

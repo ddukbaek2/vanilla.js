@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { isSameSceneValue, MESH_PARAMETER_TABLE, parseSceneText, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { readSceneModelFormat } from "../../src/graphics3d/scene3dfbx.js";
 import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { AnimationBar, writePlaying } from "./animationbar.js";
@@ -24,7 +25,7 @@ import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
 import { askTerrain, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
 import { applyViewerStyle } from "./viewerstyle.js";
-import { getViewerLanguage, readViewerText, setViewerLanguage } from "./viewertext.js";
+import { getViewerLanguage, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
 import { isTypingTarget, SceneViewport } from "./viewport.js";
 import exampleSceneText from "./scenes/example.scene3d.json";
@@ -1528,7 +1529,8 @@ class SceneViewer {
 		for (const [path, file] of fileTable) {
 			this.#droppedFileTable.set(path, file);
 		}
-		const pathList = System.Array.from(fileTable.keys());
+		const unreadablePathSet = await this.#findUnreadableModels(fileTable);
+		const pathList = System.Array.from(fileTable.keys()).filter((path) => !unreadablePathSet.has(path));
 		const jsonPathList = pathList.filter((path) => JSON_FILE_PATTERN.test(path));
 		const scenePath = await this.#findScenePath(jsonPathList, fileTable, point, isPrefabImport);
 		const modelPathList = pathList.filter((path) => MODEL_FILE_PATTERN.test(path));
@@ -1584,7 +1586,7 @@ class SceneViewer {
 		// 모델이 찾던 그림이면 그 모델을 다시 읽는다.
 		const usedTexturePathSet = new System.Set();
 		for (const [modelPath, warningList] of this.#document.readModelWarnings()) {
-			const foundPathList = restPathList.filter((path) => TEXTURE_FILE_PATTERN.test(path) && warningList.some((warning) => warning.includes(readFileName(path))));
+			const foundPathList = restPathList.filter((path) => TEXTURE_FILE_PATTERN.test(path) && warningList.some((warning) => warning.nameList.concat(warning.pathList).some((name) => readFileName(name) === readFileName(path))));
 			if (foundPathList.length > 0 && this.#document.getFileBytes(modelPath) !== null) {
 				foundPathList.forEach((path) => usedTexturePathSet.add(path));
 				this.#thumbnailTable.delete("model:" + modelPath);
@@ -1638,6 +1640,26 @@ class SceneViewer {
 				this.#toast(readViewerText("unknownFile", [name]), { isError: true });
 			}
 		}
+	}
+
+	//==============================================================================
+	// 놓은 모델 가운데 읽지 못하는 꼴인 것. (까닭도 화면의 언어로 알린다)
+	//==============================================================================
+	async #findUnreadableModels(fileTable) {
+		const unreadablePathSet = new System.Set();
+		for (const [path, file] of fileTable) {
+			if (!MODEL_FILE_PATTERN.test(path)) {
+				continue;
+			}
+			try {
+				readSceneModelFormat(new System.Uint8Array(await file.arrayBuffer()));
+			}
+			catch (error) {
+				unreadablePathSet.add(path);
+				this.#toast(readViewerText(error.code === "asciiFbx" ? "modelAsciiFbx" : "modelUnknownFormat", [readFileName(path)]), { isError: true });
+			}
+		}
+		return unreadablePathSet;
 	}
 
 	//==============================================================================
@@ -1785,9 +1807,9 @@ class SceneViewer {
 			this.#showStatus(readViewerText("ready"));
 			return;
 		}
-		this.#showStatus(`${readViewerText("readyWithWarnings")}: ${System.Array.from(warningTable.values()).flat().join(" ")}`, true);
+		this.#showStatus(`${readViewerText("readyWithWarnings")}: ${System.Array.from(warningTable.values()).flat().map(readModelWarningText).join(" ")}`, true);
 		const [path, warningList] = System.Array.from(warningTable)[0];
-		this.#toast(`${readViewerText("modelWarning", [readFileName(path), warningList[0]])} ${readViewerText("modelWarningHint")}`, { isError: true, key: "modelWarning" });
+		this.#toast(`${readViewerText("modelWarning", [readFileName(path), readModelWarningText(warningList[0])])} ${readViewerText("modelWarningHint")}`, { isError: true, key: "modelWarning" });
 	}
 
 	#playFirstClip(name, isOpening) {

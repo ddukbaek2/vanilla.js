@@ -280,7 +280,8 @@ export class SceneObject3D extends Object {
 	// 모형 파일에서 다 읽지 못한 것 반환. (FBX 가 가리키는 텍스처 파일이 없거나 풀 수 없는 꼴인 것, 메시가 없는 것, 왼손 좌표, 사이 셰이프, 읽지 않는 디포머와 노드의 칸, 되는 만큼만 그린다)
 	//==============================================================================
 	/**
-	 * @returns { Array<string> } 알릴 글. (모두 읽었거나 모형이 없으면 빈 배열, 콘솔에도 모형을 읽을 때 한 번 알린다)
+	 * - 코드: noMesh (그릴 메시가 없음), textureMissing (텍스처 파일이 없음), textureUnreadable (풀지 못하는 그림), leftHandedAxes (왼손 좌표), inBetweenShape (사이 셰이프), unknownDeformer (읽지 않는 디포머), tooManyShapes (그리는 수를 넘은 블렌드 셰이프), sphericRotation (SphericXYZ 회전 차례), inheritType (InheritType).
+	 * @returns { Array<{ code: string, nameList: Array<string>, pathList: Array<string>, text: string }> } 다 읽지 못한 것마다 코드, 파일에 적힌 이름들(텍스처, 블렌드 셰이프, 디포머, 노드), 찾은 자리들(textureMissing 만), 콘솔에 적는 글. (모두 읽었거나 모형이 없으면 빈 배열, 다른 언어로 보이려면 코드로 글을 고른다)
 	 * @example <caption>모형을 끼운 뒤 없는 텍스처를 알리기</caption>
 	 * import { Scene3D } from "./vanilla.js";
 	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
@@ -288,13 +289,13 @@ export class SceneObject3D extends Object {
 	 * const response = await fetch("examples/ancientmountain/assets/mannequin.fbx");
 	 * await object.setModel("mannequin.fbx", new Uint8Array(await response.arrayBuffer()));
 	 * for (const warning of object.getModelWarningList()) {
-	 * 	console.log(warning);
+	 * 	console.log(warning.code, warning.nameList.join(", "));
 	 * }
 	 * scene.destroy();
 	 */
 	getModelWarningList() {
 		const modelEntry = this.#record.modelEntry;
-		return modelEntry !== null ? modelEntry.warningList.slice() : [];
+		return modelEntry !== null ? modelEntry.warningList.map((warning) => ({ ...warning, nameList: warning.nameList.slice(), pathList: warning.pathList.slice() })) : [];
 	}
 
 	//==============================================================================
@@ -3378,7 +3379,7 @@ export class Scene3D extends Object {
 				warningList.push(warning);
 			}
 		});
-		warningList.forEach((warning) => System.console.warn(`Scene3D: 모형 ${file}: ${warning}`));
+		warningList.forEach((warning) => System.console.warn(`Scene3D: 모형 ${file}: ${warning.text}`));
 		return { sceneData: sceneData, warningList: warningList, ...createFbxMaterialJson(sceneData) };
 	}
 

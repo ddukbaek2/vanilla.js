@@ -162,7 +162,12 @@ try {
 	await waitForStatus(fbxPage, "Ready");
 	await dropFiles(fbxPage, [fbxFile]);
 	await waitForStatus(fbxPage, "Ready with warnings");
-	check((await fbxPage.evaluate(() => document.body.innerText)).includes(`"pattern.png"`), "없는 텍스처의 이름이 상태줄에 뜬다");
+	const readScreenText = () => fbxPage.evaluate(() => document.body.innerText);
+	check((await readScreenText()).includes(`Texture "pattern.png" was not found. Looked in: textures/pattern.png, pattern.png.`), "없는 텍스처를 영어 화면에는 영어로 알린다: " + (await readScreenText()).slice(-400));
+	checkEqual((await readScreenText()).match(/[가-힣]+/g)?.filter((text) => text !== "한국어").join() ?? "", "", "영어 화면에 한국어가 없다");
+	await dropFiles(fbxPage, [["words.fbx", { text: "; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n}\n" }], ["notes.glb", { text: "hello" }]]);
+	await fbxPage.waitForFunction(() => document.body.innerText.includes("notes.glb is not a GLB or binary FBX file") && document.body.innerText.includes("words.fbx is an ASCII FBX"), { timeout: 60000 });
+	check(!JSON.stringify(await readData(fbxPage)).includes("words.fbx"), "읽지 못하는 모델은 씬에 들이지 않는다");
 	await execute(fbxPage, "togglePlaying");
 	const untexturedImage = await readCanvas(fbxPage);
 	await dropFiles(fbxPage, [patternFile]);

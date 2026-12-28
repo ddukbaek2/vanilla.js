@@ -222,13 +222,13 @@ export function createWarningFbx() {
 }
 
 // createWarningFbx 의 알림. (두 엔진이 같다)
-export const WARNING_TEXT_LIST = [
-	"왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다",
-	'블렌드 셰이프 "Shape0", "Shape1", "Shape2", "Shape3", "Shape4" (모두 7 개) 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)',
-	'디포머 "Wave (VertexCacheDeformer)" 은(는) 읽지 않는 종류다',
-	'노드 "Stretched" 의 블렌드 셰이프는 앞의 96 개만 그린다',
-	'노드 "Ball" 의 회전 차례 SphericXYZ 는 읽지 않는다. (XYZ 로 읽는다)',
-	'노드 "Unscaled", "Sheared" 의 InheritType 은 읽지 않는다. (부모의 크기를 부모의 축으로 그대로 물려받는다)',
+export const WARNING_LIST = [
+	{ code: "leftHandedAxes", nameList: [], pathList: [], text: "왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다" },
+	{ code: "inBetweenShape", nameList: ["Shape0", "Shape1", "Shape2", "Shape3", "Shape4", "Shape5", "Shape6"], pathList: [], text: '블렌드 셰이프 "Shape0", "Shape1", "Shape2", "Shape3", "Shape4" (모두 7 개) 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)' },
+	{ code: "unknownDeformer", nameList: ["Wave (VertexCacheDeformer)"], pathList: [], text: '디포머 "Wave (VertexCacheDeformer)" 은(는) 읽지 않는 종류다' },
+	{ code: "tooManyShapes", nameList: ["Stretched"], pathList: [], text: '노드 "Stretched" 의 블렌드 셰이프는 앞의 96 개만 그린다' },
+	{ code: "sphericRotation", nameList: ["Ball"], pathList: [], text: '노드 "Ball" 의 회전 차례 SphericXYZ 는 읽지 않는다. (XYZ 로 읽는다)' },
+	{ code: "inheritType", nameList: ["Unscaled", "Sheared"], pathList: [], text: '노드 "Unscaled", "Sheared" 의 InheritType 은 읽지 않는다. (부모의 크기를 부모의 축으로 그대로 물려받는다)' },
 ];
 
 //==============================================================================
@@ -267,7 +267,7 @@ export async function createRigReference() {
 		}
 	}
 	return {
-		warnings: WARNING_TEXT_LIST,
+		warnings: WARNING_LIST,
 		poses,
 		morph: {
 			targets: morphTargets.map(({ name, weight, positionDeltas, normalDeltas }) => ({ name, weight, positionDeltas: Array.from(positionDeltas), normalDeltas: normalDeltas !== null ? Array.from(normalDeltas) : null })),
