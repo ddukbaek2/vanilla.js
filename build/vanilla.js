@@ -44059,9 +44059,11 @@ function rotateIrradianceVectors(values, rotation) {
 __name(rotateIrradianceVectors, "rotateIrradianceVectors");
 var System116 = globalThis;
 var LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS = 8;
+var LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS = 512;
 var LightBakeMode = System116.Object.freeze({ realtime: "realtime", mixed: "mixed", baked: "baked" });
 var BAKED_SUN_BIT = 256;
 var BAKED_FILL_BIT = 512;
+var BAKED_LISTED_POINT_BIT = 1024;
 var nextLightEnvironmentId = 1;
 function normalizeDirection2(direction) {
   const length = System116.Math.hypot(direction[0], direction[1], direction[2]);
@@ -44244,7 +44246,7 @@ var LightEnvironment = class {
     return { direction: this.#fillDirection, color: this.#fillColor };
   }
   setPointLights(pointLights) {
-    this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS).map((pointLight) => {
+    this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS).map((pointLight) => {
       return { position: Vector3.from(pointLight.position).toArray(), color: pointLight.color !== void 0 ? pointLight.color.slice() : [1, 1, 1], intensity: pointLight.intensity !== void 0 ? pointLight.intensity : 1, range: pointLight.range !== void 0 ? System116.Math.max(0, pointLight.range) : 0, decay: pointLight.decay !== void 0 ? System116.Math.max(0, pointLight.decay) : 2, rangeExponent: pointLight.rangeExponent !== void 0 ? System116.Math.max(1e-4, pointLight.rangeExponent) : 4, wrap: pointLight.wrap !== void 0 ? System116.Math.max(0, pointLight.wrap) : 0, direction: pointLight.direction !== void 0 && pointLight.direction !== null ? normalizeDirection2(Vector3.from(pointLight.direction).toArray()) : null, bakeMode: pointLight.bakeMode !== void 0 ? pointLight.bakeMode : LightBakeMode.realtime, innerConeAngle: pointLight.innerConeAngle !== void 0 ? System116.Math.max(0, pointLight.innerConeAngle) : 0, outerConeAngle: pointLight.outerConeAngle !== void 0 ? System116.Math.max(1e-4, pointLight.outerConeAngle) : System116.Math.PI / 4, castsShadow: pointLight.castsShadow === true, shadowNear: readPointLightShadowNear(pointLight.shadowNear, pointLight.range) };
     });
     this.markChanged();
@@ -44338,6 +44340,9 @@ var LightEnvironment = class {
   }
   getPointLightCount() {
     return System116.Math.min(this.#pointLights.length, this.#pointLightLimit);
+  }
+  isPointLightListed() {
+    return this.#pointLights.length > LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS && this.#pointLightLimit > 0;
   }
   setFog(color, startDistance, endDistance) {
     this.#fog = { color: color.slice(), startDistance, endDistance };
@@ -44478,6 +44483,15 @@ var LightEnvironment = class {
   }
   readBakedLightMask() {
     let mask = (this.#sunBakeMode === LightBakeMode.baked ? BAKED_SUN_BIT : 0) | (this.#fillBakeMode === LightBakeMode.baked ? BAKED_FILL_BIT : 0);
+    if (this.#pointLights.length > LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
+      const isBaked = __name((pointLight) => {
+        return pointLight.bakeMode === LightBakeMode.baked;
+      }, "isBaked");
+      if (this.#pointLights.some(isBaked)) {
+        mask |= BAKED_LISTED_POINT_BIT | (this.#pointLights.every(isBaked) ? (1 << LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) - 1 : 0);
+      }
+      return mask;
+    }
     for (let index = 0; index < this.#pointLights.length; ++index) {
       mask |= this.#pointLights[index].bakeMode === LightBakeMode.baked ? 1 << index : 0;
     }
@@ -44945,8 +44959,10 @@ function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvi
   webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
   webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
   webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
-  const pointLights = lightEnvironment.getPointLights();
-  const pointLightCount = lightEnvironment.getPointLightCount();
+  uploadPointLights(webGL2RenderingContext, shaderProgram, lightEnvironment.getPointLights(), null, lightEnvironment.getPointLightCount(), renderOrigin, removedPointParts);
+}
+__name(uploadLightEnvironment, "uploadLightEnvironment");
+function uploadPointLights(webGL2RenderingContext, shaderProgram, pointLights, placedIndices, pointLightCount, renderOrigin, removedPointParts) {
   const positionValues = POINT_POSITION_VALUES;
   const colorValues = POINT_COLOR_VALUES;
   const shapeValues = POINT_SHAPE_VALUES;
@@ -44961,7 +44977,10 @@ function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvi
   const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
   const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
   for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-    const pointLight = pointLights[lightIndex];
+    if (placedIndices !== null && placedIndices[lightIndex] < 0) {
+      continue;
+    }
+    const pointLight = pointLights[placedIndices !== null ? placedIndices[lightIndex] : lightIndex];
     positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
     colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
     shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
@@ -44979,7 +44998,7 @@ function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvi
   webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
   webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
 }
-__name(uploadLightEnvironment, "uploadLightEnvironment");
+__name(uploadPointLights, "uploadPointLights");
 function clearBakedLightUniforms(webGL2RenderingContext, shaderProgram, bakedLightMask) {
   if ((bakedLightMask & BAKED_SUN_BIT) !== 0) {
     webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), 0, 0, 0);
@@ -51897,6 +51916,414 @@ function writeDissolveShapeValues(values, options) {
 }
 __name(writeDissolveShapeValues, "writeDissolveShapeValues");
 var System128 = globalThis;
+var POINT_LIGHT_LIST_ATTRIBUTE_LOCATION = 13;
+var POINT_LIGHT_LIST_ATTRIBUTE_NAME = "instancePointLights";
+var POINT_LIGHT_LIST_UNIFORM_NAME = "drawPointLights";
+var POINT_LIGHT_PAGE_NAMES = ["PointLightPage0", "PointLightPage1"];
+var POINT_LIGHT_PAGE_BINDINGS = [5, 6];
+var POINT_LIGHT_PAGE_SIZE = LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS / 2;
+var POINT_LIGHT_FLOAT_COUNT = 16;
+var POINT_LIGHT_INDEX_SCALE = 4096;
+var POINT_LIGHT_INDEX_NONE = 4095;
+var POINT_LIGHT_RECORD_MAXIMUM = 16;
+var POINT_LIGHT_REACH_SCALE = 1.001;
+var POINT_LIGHT_REACH_MARGIN = 1e-3;
+var POINT_LIGHT_UNREACHED_WINDOW = 1e-4;
+var LIGHT_VALUE_COUNT = 14;
+var LIGHT_VALUE_RANGE = 3;
+var LIGHT_VALUE_STRENGTH = 4;
+var LIGHT_VALUE_DECAY = 5;
+var LIGHT_VALUE_RANGE_EXPONENT = 6;
+var LIGHT_VALUE_IS_SPOT = 7;
+var LIGHT_VALUE_DIRECTION = 8;
+var LIGHT_VALUE_CONE_COSINE = 11;
+var LIGHT_VALUE_CONE_SINE = 12;
+var LIGHT_VALUE_IS_BAKED = 13;
+var SELECTED_INDICES = new System128.Int32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS);
+var SELECTED_SCORES = new System128.Float64Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS);
+var POINT_LIGHT_UNIFORM_ANCHOR = `uniform int pointLightCount;
+uniform vec4 pointLightPositions[8];
+uniform vec3 pointLightColors[8];
+uniform vec3 pointLightShapes[8];
+uniform vec4 pointLightSpots[8];
+uniform vec2 pointLightCones[8];
+uniform int pointLightCulledMask;
+`;
+var POINT_LIGHT_LOOP_START_ANCHOR = "	int pointLightActiveMask = ~pointLightCulledMask & ((1 << pointLightCount) - 1);\n	for (int index = 0; index < 8; ++index) {\n";
+var POINT_LIGHT_LOOP_END_ANCHOR = "		if (((pointLightActiveMask >> index) & 1) == 0) {\n			continue;\n		}\n";
+var POINT_LIGHT_ARRAY_NAMES = ["pointLightCount", "pointLightPositions", "pointLightColors", "pointLightShapes", "pointLightSpots", "pointLightCones", "pointLightCulledMask", "pointLightActiveMask"];
+var POINT_LIGHT_READ_REPLACEMENTS = [["pointLightPositions[index]", "listedLightPosition"], ["pointLightColors[index]", "listedLightColor.rgb"], ["pointLightShapes[index]", "vec3(listedLightColor.w, listedLightShape.xy)"], ["pointLightSpots[index]", "listedLightSpot"], ["pointLightCones[index]", "listedLightShape.zw"], ["pointLightShadowSlots[index]", "listedLightShadowSlot"]];
+var POINT_LIGHT_LIST_FRAGMENT_GLSL = `flat in highp vec4 pointLightList;
+layout(std140) uniform PointLightPage0 {
+	highp vec4 pointLightPage0[${POINT_LIGHT_PAGE_SIZE * 4}];
+};
+layout(std140) uniform PointLightPage1 {
+	highp vec4 pointLightPage1[${POINT_LIGHT_PAGE_SIZE * 4}];
+};
+highp vec4 listedLightPosition;
+highp vec4 listedLightColor;
+highp vec4 listedLightShape;
+highp vec4 listedLightSpot;
+highp float listedLightShadowSlot;
+highp int readPointLightIndex(int slot) {
+	highp int indexPair = int(pointLightList[slot >> 1]); // \uC870\uAC01 \uC170\uC774\uB354\uC758 int \uB294 \uCC98\uC74C\uC5D0 mediump \uB77C, \uC801\uC9C0 \uC54A\uC73C\uBA74 16 \uBE44\uD2B8\uB85C \uC148\uD558\uB294 GPU(\uC544\uB4DC\uB808\uB178)\uAC00 24 \uBE44\uD2B8\uB97C \uB2F4\uC9C0 \uBABB\uD55C\uB2E4.
+	highp int index = (slot & 1) == 0 ? (indexPair & ${POINT_LIGHT_INDEX_NONE}) : (indexPair >> 12);
+	return index == ${POINT_LIGHT_INDEX_NONE} ? -1 : index;
+}
+void selectPointLight(highp int index) {
+	highp int offset = (index & ${POINT_LIGHT_PAGE_SIZE - 1}) * 4;
+	if (index < ${POINT_LIGHT_PAGE_SIZE}) {
+		listedLightPosition = pointLightPage0[offset];
+		listedLightColor = pointLightPage0[offset + 1];
+		listedLightShape = pointLightPage0[offset + 2];
+		listedLightSpot = pointLightPage0[offset + 3];
+	}
+	else {
+		listedLightPosition = pointLightPage1[offset];
+		listedLightColor = pointLightPage1[offset + 1];
+		listedLightShape = pointLightPage1[offset + 2];
+		listedLightSpot = pointLightPage1[offset + 3];
+	}
+	highp float packedSpot = listedLightSpot.w;
+	listedLightShadowSlot = floor(packedSpot * 0.5 + 0.25);
+	listedLightSpot.w = packedSpot - listedLightShadowSlot * 2.0;
+}
+`;
+var POINT_LIGHT_LIST_LOOP_GLSL = `	for (int slot = 0; slot < 8; ++slot) {
+		highp int index = readPointLightIndex(slot);
+		if (index < 0) {
+			break;
+		}
+		selectPointLight(index);
+`;
+function hasPointLightName(source) {
+  for (const line of source.split("\n")) {
+    const commentIndex = line.indexOf("//");
+    const code = commentIndex >= 0 ? line.slice(0, commentIndex) : line;
+    if (POINT_LIGHT_ARRAY_NAMES.some((name) => code.includes(name))) {
+      return true;
+    }
+  }
+  return false;
+}
+__name(hasPointLightName, "hasPointLightName");
+function insertPointLightList(sources, request) {
+  const material = request.material !== void 0 ? request.material : null;
+  if (material !== null && hasPointLightName([material.getVertexChunk(), material.getUniformChunk(), material.getSurfaceChunk(), material.getLightChunk()].join("\n"))) {
+    return null;
+  }
+  let fragmentShader = sources.fragmentShader;
+  const uniformIndex = fragmentShader.indexOf(POINT_LIGHT_UNIFORM_ANCHOR);
+  const loopIndex = fragmentShader.indexOf(POINT_LIGHT_LOOP_START_ANCHOR);
+  const loopEndIndex = fragmentShader.indexOf(POINT_LIGHT_LOOP_END_ANCHOR, loopIndex + 1);
+  if (uniformIndex < 0 || loopIndex < uniformIndex || loopEndIndex < 0) {
+    return null;
+  }
+  fragmentShader = fragmentShader.slice(0, uniformIndex) + POINT_LIGHT_LIST_FRAGMENT_GLSL + fragmentShader.slice(uniformIndex + POINT_LIGHT_UNIFORM_ANCHOR.length, loopIndex) + POINT_LIGHT_LIST_LOOP_GLSL + fragmentShader.slice(loopEndIndex + POINT_LIGHT_LOOP_END_ANCHOR.length);
+  for (const [readText, listedText] of POINT_LIGHT_READ_REPLACEMENTS) {
+    fragmentShader = fragmentShader.replaceAll(readText, listedText);
+  }
+  const vertexShader = sources.vertexShader;
+  const mainText = "void main() {\n";
+  const mainIndex = vertexShader.lastIndexOf(mainText);
+  if (mainIndex < 0 || hasPointLightName(fragmentShader)) {
+    return null;
+  }
+  const isInstanceRead = (request.instanceLayout === void 0 || request.instanceLayout === null) && !System128.Object.values(sources.attributeLocationTable).includes(POINT_LIGHT_LIST_ATTRIBUTE_LOCATION);
+  const declaration = `uniform highp vec4 ${POINT_LIGHT_LIST_UNIFORM_NAME};
+flat out highp vec4 pointLightList;
+${isInstanceRead ? `in highp vec4 ${POINT_LIGHT_LIST_ATTRIBUTE_NAME};
+` : ""}`;
+  const readList = isInstanceRead ? `${POINT_LIGHT_LIST_UNIFORM_NAME}.x < -0.5 ? ${POINT_LIGHT_LIST_ATTRIBUTE_NAME} : ${POINT_LIGHT_LIST_UNIFORM_NAME}` : POINT_LIGHT_LIST_UNIFORM_NAME;
+  return { vertexShader: `${vertexShader.slice(0, mainIndex)}${declaration}${mainText}	pointLightList = ${readList};
+${vertexShader.slice(mainIndex + mainText.length)}`, fragmentShader, attributeLocationTable: isInstanceRead ? { ...sources.attributeLocationTable, [POINT_LIGHT_LIST_ATTRIBUTE_NAME]: POINT_LIGHT_LIST_ATTRIBUTE_LOCATION } : sources.attributeLocationTable };
+}
+__name(insertPointLightList, "insertPointLightList");
+var PointLightList = class {
+  static {
+    __name(this, "PointLightList");
+  }
+  #webGL2RenderingContext;
+  #recordTable;
+  #boundRecord;
+  #serial;
+  #blockValues;
+  constructor(webGL2RenderingContext) {
+    this.#webGL2RenderingContext = webGL2RenderingContext;
+    this.#recordTable = new System128.Map();
+    this.#boundRecord = null;
+    this.#serial = 0;
+    this.#blockValues = null;
+  }
+  destroy() {
+    for (const record of this.#recordTable.values()) {
+      this.#deleteBuffers(record);
+    }
+    this.#recordTable.clear();
+    this.#boundRecord = null;
+  }
+  forgetBinding() {
+    this.#boundRecord = null;
+  }
+  readRecord(lightEnvironment, renderOrigin, shadowLights) {
+    let record = this.#recordTable.get(lightEnvironment.getId());
+    if (record === void 0) {
+      if (this.#recordTable.size >= POINT_LIGHT_RECORD_MAXIMUM) {
+        const [oldestId, oldestRecord] = this.#recordTable.entries().next().value;
+        this.#deleteBuffers(oldestRecord);
+        this.#recordTable.delete(oldestId);
+      }
+      record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System128.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0 };
+      this.#recordTable.set(lightEnvironment.getId(), record);
+    }
+    const pointLights = lightEnvironment.getPointLights();
+    const shadowSlotCount = shadowLights !== null ? shadowLights.length : 0;
+    let isSame = record.pointLights === pointLights && record.shadowSlots.length === shadowSlotCount;
+    for (let axis = 0; axis < 3; ++axis) {
+      isSame = isSame && record.renderOrigin[axis] === renderOrigin[axis];
+    }
+    for (let slot = 0; slot < shadowSlotCount && isSame; ++slot) {
+      isSame = record.shadowSlots[slot] === shadowLights[slot].lightIndex;
+    }
+    if (isSame) {
+      return record;
+    }
+    record.pointLights = pointLights;
+    record.shadowSlots.length = 0;
+    for (let slot = 0; slot < shadowSlotCount; ++slot) {
+      record.shadowSlots.push(shadowLights[slot].lightIndex);
+    }
+    for (let axis = 0; axis < 3; ++axis) {
+      record.renderOrigin[axis] = renderOrigin[axis];
+    }
+    const lightCount = System128.Math.min(pointLights.length, LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS);
+    record.lightCount = lightCount;
+    if (record.values.length < lightCount * LIGHT_VALUE_COUNT) {
+      record.values = new System128.Float64Array(lightCount * LIGHT_VALUE_COUNT);
+    }
+    const values = record.values;
+    for (let lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+      const pointLight = pointLights[lightIndex];
+      const offset = lightIndex * LIGHT_VALUE_COUNT;
+      const isSpot = pointLight.direction !== null;
+      for (let axis = 0; axis < 3; ++axis) {
+        values[offset + axis] = pointLight.position[axis] - renderOrigin[axis];
+        values[offset + LIGHT_VALUE_DIRECTION + axis] = isSpot ? pointLight.direction[axis] : 0;
+      }
+      values[offset + LIGHT_VALUE_RANGE] = pointLight.range;
+      values[offset + LIGHT_VALUE_STRENGTH] = (System128.Math.abs(pointLight.color[0]) * 0.2126 + System128.Math.abs(pointLight.color[1]) * 0.7152 + System128.Math.abs(pointLight.color[2]) * 0.0722) * System128.Math.abs(pointLight.intensity);
+      values[offset + LIGHT_VALUE_DECAY] = pointLight.decay;
+      values[offset + LIGHT_VALUE_RANGE_EXPONENT] = pointLight.rangeExponent;
+      values[offset + LIGHT_VALUE_IS_SPOT] = isSpot && pointLight.outerConeAngle < System128.Math.PI * 0.5 ? 1 : 0;
+      values[offset + LIGHT_VALUE_CONE_COSINE] = System128.Math.cos(pointLight.outerConeAngle);
+      values[offset + LIGHT_VALUE_CONE_SINE] = System128.Math.sin(pointLight.outerConeAngle);
+      values[offset + LIGHT_VALUE_IS_BAKED] = pointLight.bakeMode === LightBakeMode.baked ? 1 : 0;
+    }
+    this.#serial += 1;
+    record.serial = this.#serial;
+    return record;
+  }
+  bind(record) {
+    if (this.#boundRecord === record && record.uploadedSerial === record.serial) {
+      return;
+    }
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    if (record.uploadedSerial !== record.serial) {
+      record.uploadedSerial = record.serial;
+      this.#uploadPage(record, 0);
+      if (record.lightCount > POINT_LIGHT_PAGE_SIZE) {
+        this.#uploadPage(record, 1);
+      }
+    }
+    webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, POINT_LIGHT_PAGE_BINDINGS[0], record.buffers[0]);
+    webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, POINT_LIGHT_PAGE_BINDINGS[1], record.lightCount > POINT_LIGHT_PAGE_SIZE ? record.buffers[1] : record.buffers[0]);
+    this.#boundRecord = record;
+  }
+  #uploadPage(record, page) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    if (this.#blockValues === null) {
+      this.#blockValues = new System128.Float32Array(POINT_LIGHT_PAGE_SIZE * POINT_LIGHT_FLOAT_COUNT);
+    }
+    const blockValues = this.#blockValues;
+    blockValues.fill(0);
+    const firstLight = page * POINT_LIGHT_PAGE_SIZE;
+    const lightEnd = System128.Math.min(record.lightCount, firstLight + POINT_LIGHT_PAGE_SIZE);
+    for (let lightIndex = firstLight; lightIndex < lightEnd; ++lightIndex) {
+      const pointLight = record.pointLights[lightIndex];
+      const offset = (lightIndex - firstLight) * POINT_LIGHT_FLOAT_COUNT;
+      for (let axis = 0; axis < 3; ++axis) {
+        blockValues[offset + axis] = pointLight.position[axis] - record.renderOrigin[axis];
+        blockValues[offset + 4 + axis] = pointLight.color[axis] * pointLight.intensity;
+      }
+      blockValues[offset + 3] = pointLight.range;
+      blockValues[offset + 7] = pointLight.decay;
+      blockValues[offset + 8] = pointLight.rangeExponent;
+      blockValues[offset + 9] = pointLight.wrap;
+      let spotValue = (record.shadowSlots.indexOf(lightIndex) + 1) * 2;
+      if (pointLight.direction !== null) {
+        const outerCosine = System128.Math.cos(pointLight.outerConeAngle);
+        const coneScale = 1 / System128.Math.max(1e-3, System128.Math.cos(System128.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
+        blockValues[offset + 10] = coneScale;
+        blockValues[offset + 11] = -outerCosine * coneScale;
+        for (let axis = 0; axis < 3; ++axis) {
+          blockValues[offset + 12 + axis] = pointLight.direction[axis];
+        }
+        spotValue += 1;
+      }
+      blockValues[offset + 15] = spotValue;
+    }
+    if (record.buffers[page] === null) {
+      record.buffers[page] = webGL2RenderingContext.createBuffer();
+    }
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, record.buffers[page]);
+    webGL2RenderingContext.bufferData(webGL2RenderingContext.UNIFORM_BUFFER, blockValues, webGL2RenderingContext.DYNAMIC_DRAW);
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+  }
+  #deleteBuffers(record) {
+    for (let page = 0; page < record.buffers.length; ++page) {
+      if (record.buffers[page] !== null) {
+        this.#webGL2RenderingContext.deleteBuffer(record.buffers[page]);
+        record.buffers[page] = null;
+      }
+    }
+    record.uploadedSerial = 0;
+    if (this.#boundRecord === record) {
+      this.#boundRecord = null;
+    }
+  }
+  static bindProgramBlocks(webGL2RenderingContext, shaderProgram) {
+    if (shaderProgram.getUniformLocation(POINT_LIGHT_LIST_UNIFORM_NAME) === null) {
+      return false;
+    }
+    for (let page = 0; page < POINT_LIGHT_PAGE_NAMES.length; ++page) {
+      const blockIndex = webGL2RenderingContext.getUniformBlockIndex(shaderProgram.getProgram(), POINT_LIGHT_PAGE_NAMES[page]);
+      if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
+        webGL2RenderingContext.uniformBlockBinding(shaderProgram.getProgram(), blockIndex, POINT_LIGHT_PAGE_BINDINGS[page]);
+      }
+    }
+    return true;
+  }
+  static selectPointLights(record, sphereX, sphereY, sphereZ, sphereRadius, limit, isBoundsTrusted, isBakedSkipped) {
+    const values = record.values;
+    const valueEnd = record.lightCount * LIGHT_VALUE_COUNT;
+    let selectedCount = 0;
+    let weakestSlot = -1;
+    if (limit <= 0) {
+      return 0;
+    }
+    for (let offset = 0; offset < valueEnd; offset += LIGHT_VALUE_COUNT) {
+      const deltaX = sphereX - values[offset];
+      const deltaY = sphereY - values[offset + 1];
+      const deltaZ = sphereZ - values[offset + 2];
+      const squaredDistance = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+      const range = values[offset + LIGHT_VALUE_RANGE];
+      let isReached = true;
+      if (range > 0) {
+        const reach = (range + sphereRadius) * POINT_LIGHT_REACH_SCALE + POINT_LIGHT_REACH_MARGIN;
+        if (squaredDistance >= reach * reach) {
+          if (isBoundsTrusted) {
+            continue;
+          }
+          isReached = false;
+        }
+      }
+      if (isBakedSkipped && values[offset + LIGHT_VALUE_IS_BAKED] !== 0) {
+        continue;
+      }
+      const strength = values[offset + LIGHT_VALUE_STRENGTH];
+      if (!(strength > 0)) {
+        continue;
+      }
+      if (isReached && values[offset + LIGHT_VALUE_IS_SPOT] !== 0) {
+        const along = deltaX * values[offset + LIGHT_VALUE_DIRECTION] + deltaY * values[offset + LIGHT_VALUE_DIRECTION + 1] + deltaZ * values[offset + LIGHT_VALUE_DIRECTION + 2];
+        const across = System128.Math.sqrt(System128.Math.max(0, squaredDistance - along * along));
+        const reach = sphereRadius * POINT_LIGHT_REACH_SCALE + POINT_LIGHT_REACH_MARGIN;
+        if (along < -reach || across * values[offset + LIGHT_VALUE_CONE_COSINE] - along * values[offset + LIGHT_VALUE_CONE_SINE] > reach) {
+          if (isBoundsTrusted) {
+            continue;
+          }
+          isReached = false;
+        }
+      }
+      let window2 = 1;
+      if (range > 0) {
+        const nearestRatio = System128.Math.max(0, System128.Math.sqrt(squaredDistance) - sphereRadius) / range;
+        const exponent = values[offset + LIGHT_VALUE_RANGE_EXPONENT];
+        const powered = exponent === 4 ? nearestRatio * nearestRatio * nearestRatio * nearestRatio : System128.Math.pow(nearestRatio, exponent);
+        window2 = System128.Math.max(0, 1 - powered);
+        window2 *= window2;
+      }
+      if (!isReached) {
+        window2 = POINT_LIGHT_UNREACHED_WINDOW * System128.Math.min(1, window2 + POINT_LIGHT_UNREACHED_WINDOW);
+      }
+      const decay = values[offset + LIGHT_VALUE_DECAY];
+      const squaredAverageDistance = squaredDistance + sphereRadius * sphereRadius;
+      const attenuation = decay === 2 ? squaredAverageDistance : decay > 0 ? System128.Math.pow(squaredAverageDistance, decay * 0.5) : 1;
+      const score = strength * window2 / System128.Math.max(attenuation, 0.01);
+      if (!(score >= 0)) {
+        continue;
+      }
+      if (selectedCount < limit) {
+        SELECTED_INDICES[selectedCount] = offset / LIGHT_VALUE_COUNT;
+        SELECTED_SCORES[selectedCount] = score;
+        selectedCount += 1;
+      } else if (score > SELECTED_SCORES[weakestSlot]) {
+        for (let slot = weakestSlot; slot < selectedCount - 1; ++slot) {
+          SELECTED_INDICES[slot] = SELECTED_INDICES[slot + 1];
+          SELECTED_SCORES[slot] = SELECTED_SCORES[slot + 1];
+        }
+        SELECTED_INDICES[selectedCount - 1] = offset / LIGHT_VALUE_COUNT;
+        SELECTED_SCORES[selectedCount - 1] = score;
+      } else {
+        continue;
+      }
+      if (selectedCount === limit) {
+        weakestSlot = 0;
+        for (let slot = 1; slot < selectedCount; ++slot) {
+          if (SELECTED_SCORES[slot] <= SELECTED_SCORES[weakestSlot]) {
+            weakestSlot = slot;
+          }
+        }
+      }
+    }
+    return selectedCount;
+  }
+  static readSelectedIndices() {
+    return SELECTED_INDICES;
+  }
+  static writeSelectedList(target, offset, selectedCount) {
+    for (let pairIndex = 0; pairIndex < 4; ++pairIndex) {
+      const first = pairIndex * 2 < selectedCount ? SELECTED_INDICES[pairIndex * 2] : POINT_LIGHT_INDEX_NONE;
+      const second = pairIndex * 2 + 1 < selectedCount ? SELECTED_INDICES[pairIndex * 2 + 1] : POINT_LIGHT_INDEX_NONE;
+      target[offset + pairIndex] = first + second * POINT_LIGHT_INDEX_SCALE;
+    }
+  }
+  static writePlacedIndices(placedIndices, selectedCount, shadowSlots) {
+    placedIndices.fill(-1);
+    for (let slot = 0; slot < selectedCount; ++slot) {
+      const lightIndex = SELECTED_INDICES[slot];
+      if (lightIndex < placedIndices.length && shadowSlots.includes(lightIndex)) {
+        placedIndices[lightIndex] = lightIndex;
+      }
+    }
+    let place = 0;
+    for (let slot = 0; slot < selectedCount; ++slot) {
+      const lightIndex = SELECTED_INDICES[slot];
+      if (lightIndex < placedIndices.length && shadowSlots.includes(lightIndex)) {
+        continue;
+      }
+      while (place < placedIndices.length && shadowSlots.includes(place)) {
+        place += 1;
+      }
+      if (place >= placedIndices.length) {
+        return;
+      }
+      placedIndices[place] = lightIndex;
+      place += 1;
+    }
+  }
+};
+var System129 = globalThis;
 var SHADER_PREWARM_FINISH_PER_STEP = 3;
 var SHADER_PREWARM_TIME_BUDGET = 4;
 var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
@@ -51910,9 +52337,9 @@ var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
   constructor(webGL2RenderingContext) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
-    this.#pendingBuilds = new System128.Map();
+    this.#pendingBuilds = new System129.Map();
     this.#isAsyncBuild = true;
-    this.#samplerLimitReports = new System128.Set();
+    this.#samplerLimitReports = new System129.Set();
   }
   getWebGL2RenderingContext() {
     return this.#webGL2RenderingContext;
@@ -51943,12 +52370,19 @@ var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
     if (request.indirectMode !== void 0 && request.indirectMode !== IndirectMode.hemisphere) {
       key += `/i${request.indirectMode}`;
     }
+    if (request.isPointLightListed === true) {
+      key += "/pointLightList";
+    }
     return key;
   }
   startProgram(shader, request, isDeferred) {
-    const sources = shader.readProgramSources(request);
+    let sources = shader.readProgramSources(request);
     if (sources === null) {
-      throw new System128.Error(`ShaderProgramCache: \uC170\uC774\uB354 ${shader.getName()} \uB294 \uD328\uC2A4 ${request.pass} \uB97C \uB0B4\uC9C0 \uC54A\uB294\uB2E4`);
+      throw new System129.Error(`ShaderProgramCache: \uC170\uC774\uB354 ${shader.getName()} \uB294 \uD328\uC2A4 ${request.pass} \uB97C \uB0B4\uC9C0 \uC54A\uB294\uB2E4`);
+    }
+    if (request.isPointLightListed === true) {
+      const listedSources = insertPointLightList(sources, request);
+      sources = listedSources !== null ? listedSources : sources;
     }
     return new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable, isDeferred);
   }
@@ -51959,7 +52393,7 @@ var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
     return this.#isAsyncBuild;
   }
   isAsyncBuildActive() {
-    const engine = System128.vanillaEngine;
+    const engine = System129.vanillaEngine;
     const isCaptureTimeStepFixed = engine !== void 0 && engine !== null && engine.isCaptureTimeStepFixed();
     return this.#isAsyncBuild && !isCaptureTimeStepFixed;
   }
@@ -51985,7 +52419,7 @@ var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
   }
   deleteMaterialPendingBuilds(material) {
     const prefix = `${material.getId()}/`;
-    for (const key of System128.Array.from(this.#pendingBuilds.keys())) {
+    for (const key of System129.Array.from(this.#pendingBuilds.keys())) {
       if (key.startsWith(prefix)) {
         _ShaderProgramCache.deletePrograms(this.takePendingBuild(key));
       }
@@ -51995,7 +52429,7 @@ var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
     if (pending === null || pending === void 0) {
       return;
     }
-    for (const shaderProgram of System128.Array.isArray(pending) ? pending : [pending]) {
+    for (const shaderProgram of System129.Array.isArray(pending) ? pending : [pending]) {
       if (shaderProgram !== null) {
         shaderProgram.destroy();
       }
@@ -52035,7 +52469,7 @@ var ShaderProgramPrewarm = class {
     this.#isReady = false;
     this.#isGroupDriven = false;
     this.#resolve = null;
-    this.#promise = new System128.Promise((resolve) => {
+    this.#promise = new System129.Promise((resolve) => {
       this.#resolve = resolve;
     });
     this.step();
@@ -52044,12 +52478,12 @@ var ShaderProgramPrewarm = class {
     if (this.#isGroupDriven || this.stepOnce()) {
       return;
     }
-    if (typeof System128.requestAnimationFrame === "function") {
-      System128.requestAnimationFrame(() => {
+    if (typeof System129.requestAnimationFrame === "function") {
+      System129.requestAnimationFrame(() => {
         this.step();
       });
     } else {
-      System128.setTimeout(() => {
+      System129.setTimeout(() => {
         this.step();
       }, 16);
     }
@@ -52077,7 +52511,7 @@ var ShaderProgramPrewarm = class {
     if (this.#isReady) {
       return this.#totalCount;
     }
-    return System128.Math.max(0, this.#totalCount - this.#unitList.length);
+    return System129.Math.max(0, this.#totalCount - this.#unitList.length);
   }
   getProgress() {
     if (this.#totalCount === 0) {
@@ -52107,7 +52541,7 @@ var ShaderProgramPrewarmGroup = class {
     return this;
   }
   update(timeBudgetMilliseconds = SHADER_PREWARM_TIME_BUDGET) {
-    const startTime = System128.performance.now();
+    const startTime = System129.performance.now();
     let isAdvanced = true;
     while (isAdvanced) {
       isAdvanced = false;
@@ -52119,7 +52553,7 @@ var ShaderProgramPrewarmGroup = class {
         if (prewarm.stepOnce() || prewarm.getFinishedCount() > finishedCount) {
           isAdvanced = true;
         }
-        if (System128.performance.now() - startTime >= timeBudgetMilliseconds) {
+        if (System129.performance.now() - startTime >= timeBudgetMilliseconds) {
           isAdvanced = false;
           break;
         }
@@ -52139,10 +52573,10 @@ var ShaderProgramPrewarmGroup = class {
   }
   wait() {
     if (this.isReady()) {
-      return System128.Promise.resolve();
+      return System129.Promise.resolve();
     }
     if (this.#promise === null) {
-      this.#promise = new System128.Promise((resolve) => {
+      this.#promise = new System129.Promise((resolve) => {
         this.#resolve = resolve;
       });
       this.driveFrame();
@@ -52153,12 +52587,12 @@ var ShaderProgramPrewarmGroup = class {
     if (this.update(SHADER_PREWARM_TIME_BUDGET)) {
       return;
     }
-    if (typeof System128.requestAnimationFrame === "function") {
-      System128.requestAnimationFrame(() => {
+    if (typeof System129.requestAnimationFrame === "function") {
+      System129.requestAnimationFrame(() => {
         this.driveFrame();
       });
     } else {
-      System128.setTimeout(() => {
+      System129.setTimeout(() => {
         this.driveFrame();
       }, 16);
     }
@@ -52185,13 +52619,13 @@ var ShaderProgramPrewarmGroup = class {
     return this.getFinishedCount() / totalCount;
   }
 };
-var System129 = globalThis;
-var OutlineWidthUnit = System129.Object.freeze({ world: "world", pixel: "pixel" });
-var ZERO_CLEAR_VALUE = new System129.Uint32Array(4);
-var ZERO_CLEAR_FLOAT_VALUE = new System129.Float32Array(4);
+var System130 = globalThis;
+var OutlineWidthUnit = System130.Object.freeze({ world: "world", pixel: "pixel" });
+var ZERO_CLEAR_VALUE = new System130.Uint32Array(4);
+var ZERO_CLEAR_FLOAT_VALUE = new System130.Float32Array(4);
 var SCREEN_OUTLINE_MAXIMUM_LINE_ID = 16383;
 var BATCH_SLOT_MESH_LIMIT = 8;
-var IDENTITY_ELEMENTS = new System129.Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+var IDENTITY_ELEMENTS = new System130.Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 var INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0];
 var LINE_TEXTURE_UNIT = 5;
 var DEPTH_TEXTURE_UNIT = 6;
@@ -52214,19 +52648,19 @@ var LINE_VARIANT_MATERIAL_TARGET = 16;
 var LINE_VARIANT_MATERIAL = 32;
 var LINE_VARIANT_UV_MOTION = 64;
 var LINE_VARIANT_COUNT = 128;
-var LINE_SAMPLER_UNIT_LIST = System129.Object.freeze([["morphTexture", LINE_MORPH_TEXTURE_UNIT, LINE_VARIANT_MORPH], ["controlTexture", LINE_CONTROL_TEXTURE_UNIT, LINE_VARIANT_DISSOLVE], ["baseColorTexture", LINE_BASE_COLOR_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST | LINE_VARIANT_MATERIAL], ["opacityTexture", LINE_OPACITY_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST], ["metallicRoughnessTexture", LINE_METALLIC_ROUGHNESS_TEXTURE_UNIT, LINE_VARIANT_MATERIAL], ["glossinessTexture", LINE_GLOSSINESS_TEXTURE_UNIT, LINE_VARIANT_MATERIAL], ["specularTexture", LINE_SPECULAR_TEXTURE_UNIT, LINE_VARIANT_MATERIAL], ["uvMotionMaskTexture", LINE_UV_MOTION_MASK_TEXTURE_UNIT, LINE_VARIANT_UV_MOTION]]);
-var UV_MOTION_VALUES = new System129.Float64Array(UV_MOTION_FLOAT_COUNT);
-var ALPHA_TEST_VALUES = new System129.Float64Array(4);
-var MATERIAL_BLOCK_VALUES = new System129.Float32Array(32);
-var REFLECTOR_TEXTURE_TABLE = new System129.WeakMap();
-var NO_REFLECTOR_TEXTURES = System129.Object.freeze({ version: -1, isTextured: false, isRoughnessTextured: false, baseColorTexture: null, metallicRoughnessTexture: null, glossinessTexture: null, specularTexture: null });
-var WHITE_COLOR = System129.Object.freeze([1, 1, 1, 1]);
-var IDENTITY_UV_TRANSFORM2 = System129.Object.freeze([0, 0, 1, 1]);
-var DISSOLVE_UNIFORM_VALUES = new System129.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT);
-var THIN_LINE_MAXIMUM_WIDTH = 2 * System129.Math.sqrt(4.5) - 1;
+var LINE_SAMPLER_UNIT_LIST = System130.Object.freeze([["morphTexture", LINE_MORPH_TEXTURE_UNIT, LINE_VARIANT_MORPH], ["controlTexture", LINE_CONTROL_TEXTURE_UNIT, LINE_VARIANT_DISSOLVE], ["baseColorTexture", LINE_BASE_COLOR_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST | LINE_VARIANT_MATERIAL], ["opacityTexture", LINE_OPACITY_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST], ["metallicRoughnessTexture", LINE_METALLIC_ROUGHNESS_TEXTURE_UNIT, LINE_VARIANT_MATERIAL], ["glossinessTexture", LINE_GLOSSINESS_TEXTURE_UNIT, LINE_VARIANT_MATERIAL], ["specularTexture", LINE_SPECULAR_TEXTURE_UNIT, LINE_VARIANT_MATERIAL], ["uvMotionMaskTexture", LINE_UV_MOTION_MASK_TEXTURE_UNIT, LINE_VARIANT_UV_MOTION]]);
+var UV_MOTION_VALUES = new System130.Float64Array(UV_MOTION_FLOAT_COUNT);
+var ALPHA_TEST_VALUES = new System130.Float64Array(4);
+var MATERIAL_BLOCK_VALUES = new System130.Float32Array(32);
+var REFLECTOR_TEXTURE_TABLE = new System130.WeakMap();
+var NO_REFLECTOR_TEXTURES = System130.Object.freeze({ version: -1, isTextured: false, isRoughnessTextured: false, baseColorTexture: null, metallicRoughnessTexture: null, glossinessTexture: null, specularTexture: null });
+var WHITE_COLOR = System130.Object.freeze([1, 1, 1, 1]);
+var IDENTITY_UV_TRANSFORM2 = System130.Object.freeze([0, 0, 1, 1]);
+var DISSOLVE_UNIFORM_VALUES = new System130.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT);
+var THIN_LINE_MAXIMUM_WIDTH = 2 * System130.Math.sqrt(4.5) - 1;
 var LINE_COLOR_TABLE_WIDTH = 128;
 function convertOutlineWidthToPixels(width, pixelsPerUnit) {
-  return width > 0 ? System129.Math.max(1, width * pixelsPerUnit) : 0;
+  return width > 0 ? System130.Math.max(1, width * pixelsPerUnit) : 0;
 }
 __name(convertOutlineWidthToPixels, "convertOutlineWidthToPixels");
 var ALPHA_TEST_SETTINGS_GLSL = "// \uC54C\uD30C \uC2DC\uD5D8. (x \uBB38\uD131, y \uBD88\uD22C\uBA85\uB3C4\uC640 \uD2F4\uD2B8 \uC54C\uD30C\uB97C \uACF1\uD55C \uAC83, z \uBC14\uD0D5 \uD14D\uC2A4\uCC98\uC758 \uC0C1\uC790 \uD22C\uC601 \uBC30, 0 \uC774\uBA74 \uB054, w \uAF2D\uC9D3\uC810 \uC0C9\uC758 \uC54C\uD30C\uB97C \uACF1\uD560\uC9C0)\nuniform vec4 alphaTestSettings;\n";
@@ -52356,7 +52790,7 @@ function composeLineFragmentShader(isDissolved, isDoubleSided = false, isAlphaTe
 }
 __name(composeLineFragmentShader, "composeLineFragmentShader");
 function readDepthNormalsProgramSources(isMorphed = false, isDissolved = false, isDoubleSided = false, isAlphaTested = false, isMaterialTarget = false, isMaterialTextured = false, isUvMoved = false) {
-  return { vertexShader: isMorphed || isDissolved || isAlphaTested || isMaterialTextured ? composeLineVertexShader(isMorphed, isDissolved, isAlphaTested, isMaterialTextured) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved, isDoubleSided, isAlphaTested, isMaterialTarget, isMaterialTextured, isUvMoved), attributeLocationTable: System129.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
+  return { vertexShader: isMorphed || isDissolved || isAlphaTested || isMaterialTextured ? composeLineVertexShader(isMorphed, isDissolved, isAlphaTested, isMaterialTextured) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved, isDoubleSided, isAlphaTested, isMaterialTarget, isMaterialTextured, isUvMoved), attributeLocationTable: System130.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
 }
 __name(readDepthNormalsProgramSources, "readDepthNormalsProgramSources");
 function readLineVariantSources(variantIndex) {
@@ -52369,7 +52803,7 @@ function readReflectorTextures(material) {
   }
   let textures = REFLECTOR_TEXTURE_TABLE.get(material);
   if (textures === void 0 || textures.version !== material.getVersion()) {
-    textures = System129.Object.assign({}, NO_REFLECTOR_TEXTURES, { version: material.getVersion() });
+    textures = System130.Object.assign({}, NO_REFLECTOR_TEXTURES, { version: material.getVersion() });
     const surface = material.readLightBakeMaterial();
     if (surface.model === "lit") {
       for (const [uniformName, texture] of material.readMeshTextureList()) {
@@ -52817,7 +53251,7 @@ function addCoveragePassDefine(source) {
 }
 __name(addCoveragePassDefine, "addCoveragePassDefine");
 function readJumpFloodSteps(reach) {
-  const distance = System129.Math.max(1, System129.Math.ceil(reach));
+  const distance = System130.Math.max(1, System130.Math.ceil(reach));
   let step = 1;
   while (step * 2 - 1 < distance) {
     step *= 2;
@@ -52825,13 +53259,13 @@ function readJumpFloodSteps(reach) {
   const steps = [];
   while (step >= 1) {
     steps.push(step);
-    step = System129.Math.floor(step / 2);
+    step = System130.Math.floor(step / 2);
   }
   return steps;
 }
 __name(readJumpFloodSteps, "readJumpFloodSteps");
 function readColorByte(value) {
-  return System129.Math.round(System129.Math.max(0, System129.Math.min(1, value)) * 255);
+  return System130.Math.round(System130.Math.max(0, System130.Math.min(1, value)) * 255);
 }
 __name(readColorByte, "readColorByte");
 var ScreenOutline = class {
@@ -52840,11 +53274,11 @@ var ScreenOutline = class {
   }
   #webGL2RenderingContext;
   #lineProgram;
-  #lineVariants = new System129.Array(LINE_VARIANT_COUNT).fill(null);
-  #pendingLinePrograms = new System129.Array(LINE_VARIANT_COUNT).fill(null);
+  #lineVariants = new System130.Array(LINE_VARIANT_COUNT).fill(null);
+  #pendingLinePrograms = new System130.Array(LINE_VARIANT_COUNT).fill(null);
   #whiteTexture = null;
   #textureStreaming = null;
-  #lineMorphWeightValues = new System129.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
+  #lineMorphWeightValues = new System130.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
   #seedProgram;
   #seedGatherProgram;
   #jumpFloodProgram;
@@ -52873,8 +53307,8 @@ var ScreenOutline = class {
   #isHdrOutput;
   #frame;
   #renderOrigin = null;
-  #shiftedModelElements = new System129.Float32Array(16);
-  #lineInstanceOrigin = new System129.Float64Array(3);
+  #shiftedModelElements = new System130.Float32Array(16);
+  #lineInstanceOrigin = new System130.Float64Array(3);
   #savedState;
   #instanceData;
   #batchSlots;
@@ -52886,7 +53320,7 @@ var ScreenOutline = class {
   #lineColorCount;
   #jointBlockBuffer;
   #jointBlockRenderer = null;
-  #alphaTextureTable = new System129.WeakMap();
+  #alphaTextureTable = new System130.WeakMap();
   #lineColorTexture;
   #isLineColorTableDirty;
   #lineColorWords;
@@ -52895,7 +53329,7 @@ var ScreenOutline = class {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
     this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
-    this.#lineProgram = new ShaderProgram(webGL2RenderingContext, LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER, System129.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS));
+    this.#lineProgram = new ShaderProgram(webGL2RenderingContext, LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER, System130.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS));
     this.#seedProgram = new ShaderProgram(webGL2RenderingContext, SCREEN_TRIANGLE_VERTEX_SHADER, SEED_FRAGMENT_SHADER, {});
     this.#seedGatherProgram = new ShaderProgram(webGL2RenderingContext, SCREEN_TRIANGLE_VERTEX_SHADER, SEED_GATHER_FRAGMENT_SHADER, {});
     this.#jumpFloodProgram = new ShaderProgram(webGL2RenderingContext, SCREEN_TRIANGLE_VERTEX_SHADER, JUMP_FLOOD_FRAGMENT_SHADER, {});
@@ -52912,7 +53346,7 @@ var ScreenOutline = class {
     this.#focusDistance = 0;
     this.#depthThreshold = 0.05;
     this.#depthMargin = 2;
-    this.#creaseCosine = System129.Math.cos(System129.Math.PI / 3);
+    this.#creaseCosine = System130.Math.cos(System130.Math.PI / 3);
     this.#creaseWidth = 1;
     this.#creaseOpacity = 1;
     this.#resolutionScale = 1;
@@ -52922,14 +53356,14 @@ var ScreenOutline = class {
     this.#isHdrOutput = false;
     this.#frame = null;
     this.#savedState = null;
-    this.#instanceData = new System129.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
+    this.#instanceData = new System130.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
     this.#batchSlots = [];
-    this.#lineUniformValues = new System129.Float32Array([System129.NaN, System129.NaN, System129.NaN, System129.NaN]);
+    this.#lineUniformValues = new System130.Float32Array([System130.NaN, System130.NaN, System130.NaN, System130.NaN]);
     this.#drawnDistanceSum = 0;
     this.#drawnDistanceCount = 0;
     this.#lineWidths = [2, 1];
-    this.#lineColorTable = new System129.Uint8Array((SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1) * 4);
-    this.#lineColorWords = new System129.Uint32Array(this.#lineColorTable.buffer);
+    this.#lineColorTable = new System130.Uint8Array((SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1) * 4);
+    this.#lineColorWords = new System130.Uint32Array(this.#lineColorTable.buffer);
     this.#uploadedLineColorTable = null;
     this.#lineColorCount = 0;
     this.#lineColorTexture = null;
@@ -52938,7 +53372,7 @@ var ScreenOutline = class {
   static readProgramSources(colorSpace = readEngineColorSpace(), isMorphed = false) {
     const sourceList = [{ vertexShader: LINE_VERTEX_SHADER, fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: TOON_ATTRIBUTE_LOCATIONS }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: SEED_FRAGMENT_SHADER, attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: SEED_GATHER_FRAGMENT_SHADER, attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: JUMP_FLOOD_FRAGMENT_SHADER, attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: addColorSpaceDefine(COMPOSITE_FRAGMENT_SHADER, colorSpace), attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: EDGE_MASK_FRAGMENT_SHADER, attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: addColorSpaceDefine(THIN_COMPOSITE_FRAGMENT_SHADER, colorSpace), attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: addCoveragePassDefine(addColorSpaceDefine(THIN_COMPOSITE_FRAGMENT_SHADER, colorSpace)), attributeLocationTable: {} }, { vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: COVERAGE_BLIT_FRAGMENT_SHADER, attributeLocationTable: {} }];
     if (isMorphed) {
-      sourceList.push({ vertexShader: composeLineVertexShader(true), fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: System129.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) });
+      sourceList.push({ vertexShader: composeLineVertexShader(true), fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: System130.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) });
     }
     return sourceList;
   }
@@ -52955,7 +53389,7 @@ var ScreenOutline = class {
     this.#color = [color[0], color[1], color[2], color.length > 3 ? color[3] : 1];
   }
   setLineColor(lineId, color) {
-    if (!System129.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
+    if (!System130.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
       return;
     }
     const table = this.#lineColorTable;
@@ -52963,7 +53397,7 @@ var ScreenOutline = class {
     const red = readColorByte(color[0]);
     const green = readColorByte(color[1]);
     const blue = readColorByte(color[2]);
-    const alpha = System129.Math.max(1, readColorByte(color.length > 3 ? color[3] : 1));
+    const alpha = System130.Math.max(1, readColorByte(color.length > 3 ? color[3] : 1));
     if (table[offset] === red && table[offset + 1] === green && table[offset + 2] === blue && table[offset + 3] === alpha) {
       return;
     }
@@ -52977,7 +53411,7 @@ var ScreenOutline = class {
     this.#isLineColorTableDirty = true;
   }
   removeLineColor(lineId) {
-    if (!System129.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
+    if (!System130.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
       return;
     }
     const table = this.#lineColorTable;
@@ -53001,25 +53435,25 @@ var ScreenOutline = class {
     return this.#lineColorCount;
   }
   setWidth(width, unit = OutlineWidthUnit.pixel) {
-    this.#width = System129.Math.max(0, width);
+    this.#width = System130.Math.max(0, width);
     this.#widthUnit = unit;
   }
   setCrease(angleDegrees, width = 1, opacity = 1) {
-    this.#creaseCosine = System129.Math.cos(System129.Math.min(180, System129.Math.max(0, angleDegrees)) * System129.Math.PI / 180);
-    this.#creaseWidth = System129.Math.max(0, width);
-    this.#creaseOpacity = System129.Math.max(0, System129.Math.min(1, opacity));
+    this.#creaseCosine = System130.Math.cos(System130.Math.min(180, System130.Math.max(0, angleDegrees)) * System130.Math.PI / 180);
+    this.#creaseWidth = System130.Math.max(0, width);
+    this.#creaseOpacity = System130.Math.max(0, System130.Math.min(1, opacity));
   }
   setFocusDistance(focusDistance) {
-    this.#focusDistance = System129.Math.max(0, focusDistance);
+    this.#focusDistance = System130.Math.max(0, focusDistance);
   }
   setDepthThreshold(depthThreshold) {
-    this.#depthThreshold = System129.Math.max(0, depthThreshold);
+    this.#depthThreshold = System130.Math.max(0, depthThreshold);
   }
   getDepthThreshold() {
     return this.#depthThreshold;
   }
   setDepthMargin(depthMargin) {
-    this.#depthMargin = System129.Math.max(0, depthMargin);
+    this.#depthMargin = System130.Math.max(0, depthMargin);
   }
   getDepthMargin() {
     return this.#depthMargin;
@@ -53029,7 +53463,7 @@ var ScreenOutline = class {
     this.#applyResolutionScale(resolutionScale);
   }
   #applyResolutionScale(resolutionScale) {
-    this.#resolutionScale = System129.Math.max(0.25, System129.Math.min(1, resolutionScale));
+    this.#resolutionScale = System130.Math.max(0.25, System130.Math.min(1, resolutionScale));
   }
   setFullResolutionRequired(isRequired) {
     this.#isFullResolutionRequired = isRequired;
@@ -53088,14 +53522,14 @@ var ScreenOutline = class {
     const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
     const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(viewMatrix);
-    this.#frame = { viewProjectionElements: new System129.Float32Array(viewProjectionMatrix.getElements()), viewElements: new System129.Float32Array(viewElements), projectionElements: new System129.Float32Array(projectionElements), frustumPlanes: extractFrustumPlanes(viewProjectionMatrix), isPerspective: System129.Math.abs(projectionElements[11]) > 0.5, viewport: [viewport[0], viewport[1], viewport[2], viewport[3]] };
+    this.#frame = { viewProjectionElements: new System130.Float32Array(viewProjectionMatrix.getElements()), viewElements: new System130.Float32Array(viewElements), projectionElements: new System130.Float32Array(projectionElements), frustumPlanes: extractFrustumPlanes(viewProjectionMatrix), isPerspective: System130.Math.abs(projectionElements[11]) > 0.5, viewport: [viewport[0], viewport[1], viewport[2], viewport[3]] };
     this.#drawnDistanceSum = 0;
     this.#drawnDistanceCount = 0;
-    const width = System129.Math.max(1, viewport[2]);
-    const height = System129.Math.max(1, viewport[3]);
+    const width = System130.Math.max(1, viewport[2]);
+    const height = System130.Math.max(1, viewport[3]);
     const resolutionScale = this.#isFullResolutionRequired ? 1 : this.#resolutionScale;
-    const lineWidth = System129.Math.max(1, System129.Math.ceil(width * resolutionScale));
-    const lineHeight = System129.Math.max(1, System129.Math.ceil(height * resolutionScale));
+    const lineWidth = System130.Math.max(1, System130.Math.ceil(width * resolutionScale));
+    const lineHeight = System130.Math.max(1, System130.Math.ceil(height * resolutionScale));
     const lineTarget = this.readLineTarget(lineWidth, lineHeight, lineWidth, lineHeight);
     if (lineTarget === null || isMaterialDrawn && !this.readMaterialTarget(lineTarget)) {
       return false;
@@ -53118,10 +53552,10 @@ var ScreenOutline = class {
     const lineProgram = this.#lineProgram;
     lineProgram.useProgram();
     webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
-    this.#lineUniformValues.fill(System129.NaN);
+    this.#lineUniformValues.fill(System130.NaN);
     for (const lineVariant of this.#lineVariants) {
       if (lineVariant !== null) {
-        lineVariant.uniformValues.fill(System129.NaN);
+        lineVariant.uniformValues.fill(System130.NaN);
         lineVariant.isFrameDirty = true;
       }
     }
@@ -53158,13 +53592,13 @@ var ScreenOutline = class {
     }
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     if (this.#instanceData.length < count * TOON_INSTANCE_FLOAT_COUNT) {
-      this.#instanceData = new System129.Float32Array(count * TOON_INSTANCE_FLOAT_COUNT);
+      this.#instanceData = new System130.Float32Array(count * TOON_INSTANCE_FLOAT_COUNT);
     }
     const instanceData = this.#instanceData;
     for (let index = 0; index < count; ++index) {
       const offset = index * TOON_INSTANCE_FLOAT_COUNT;
       instanceData.set(this.readShiftedModelElements(modelMatrixList[start + index].getElements(), worldOffset), offset);
-      instanceData[offset + 16] = System129.Math.max(0, System129.Math.min(SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineIdList[start + index]));
+      instanceData[offset + 16] = System130.Math.max(0, System130.Math.min(SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineIdList[start + index]));
       instanceData[offset + 17] = 0;
       instanceData[offset + 18] = 0;
       instanceData[offset + 19] = 1;
@@ -53172,7 +53606,7 @@ var ScreenOutline = class {
     const floatCount = count * TOON_INSTANCE_FLOAT_COUNT;
     let slot = this.#batchSlots[slotIndex];
     if (slot === void 0) {
-      slot = { buffer: webGL2RenderingContext.createBuffer(), values: new System129.Float32Array(0), count: 0, vertexArrays: new System129.Map() };
+      slot = { buffer: webGL2RenderingContext.createBuffer(), values: new System130.Float32Array(0), count: 0, vertexArrays: new System130.Map() };
       this.#batchSlots[slotIndex] = slot;
     }
     let isSame = slot.count === count;
@@ -53189,7 +53623,7 @@ var ScreenOutline = class {
     }
     if (!isSame) {
       if (slot.values.length < floatCount) {
-        slot.values = new System129.Float32Array(floatCount);
+        slot.values = new System130.Float32Array(floatCount);
       }
       slot.values.set(instanceData.subarray(0, floatCount));
       slot.count = count;
@@ -53230,7 +53664,7 @@ var ScreenOutline = class {
     }
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     if (this.#instanceData.length < instances.length * TOON_INSTANCE_FLOAT_COUNT) {
-      this.#instanceData = new System129.Float32Array(instances.length * TOON_INSTANCE_FLOAT_COUNT);
+      this.#instanceData = new System130.Float32Array(instances.length * TOON_INSTANCE_FLOAT_COUNT);
     }
     const instanceData = this.#instanceData;
     const isCulled = options.isCulled !== false;
@@ -53266,7 +53700,7 @@ var ScreenOutline = class {
       return;
     }
     const layoutFloatCount = instanceLayout.getFloatCount();
-    const count = System129.Math.min(instanceCount, System129.Math.floor(instanceBuffer.floatCount / layoutFloatCount));
+    const count = System130.Math.min(instanceCount, System130.Math.floor(instanceBuffer.floatCount / layoutFloatCount));
     if (count <= 0) {
       return;
     }
@@ -53356,7 +53790,7 @@ var ScreenOutline = class {
       lineUniformValues[2] = skinnedValue;
       webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("skinned"), skinnedValue);
     }
-    webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineId"), System129.Math.max(0, System129.Math.min(SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineId)));
+    webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineId"), System130.Math.max(0, System130.Math.min(SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineId)));
     if (instanceCount > 0) {
       const origin = instanceOrigin !== null ? instanceOrigin : ZERO_RENDER_ORIGIN;
       const writtenOrigin = lineVariant !== null ? lineVariant.instanceOrigin : this.#lineInstanceOrigin;
@@ -53378,8 +53812,8 @@ var ScreenOutline = class {
         this.#jointBlockBuffer.upload(jointMatrices);
       }
     }
-    const indexStart = options.indexStart !== void 0 ? System129.Math.max(0, options.indexStart) : 0;
-    const indexCount = options.indexCount !== void 0 ? System129.Math.min(options.indexCount, mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
+    const indexStart = options.indexStart !== void 0 ? System130.Math.max(0, options.indexStart) : 0;
+    const indexCount = options.indexCount !== void 0 ? System130.Math.min(options.indexCount, mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
     if (indexCount <= 0) {
       if (lineVariant !== null) {
         this.#lineProgram.useProgram();
@@ -53430,7 +53864,7 @@ var ScreenOutline = class {
       }
     }
     webGL2RenderingContext.useProgram(previousProgram);
-    const lineVariant = { program: lineProgram, uniformValues: new System129.Float32Array([System129.NaN, System129.NaN, System129.NaN, System129.NaN]), isFrameDirty: true, instanceOrigin: new System129.Float64Array(3) };
+    const lineVariant = { program: lineProgram, uniformValues: new System130.Float32Array([System130.NaN, System130.NaN, System130.NaN, System130.NaN]), isFrameDirty: true, instanceOrigin: new System130.Float64Array(3) };
     this.#lineVariants[variantIndex] = lineVariant;
     return lineVariant;
   }
@@ -53439,7 +53873,7 @@ var ScreenOutline = class {
       this.readLineVariant(variantIndex);
     } catch (error) {
       const variantNames = [[LINE_VARIANT_MORPH, "\uBAA8\uD504 "], [LINE_VARIANT_DISSOLVE, "\uB514\uC878\uBE0C "], [LINE_VARIANT_DOUBLE_SIDED, "\uC591\uBA74 "], [LINE_VARIANT_ALPHA_TEST, "\uC54C\uD30C \uC2DC\uD5D8 "], [LINE_VARIANT_MATERIAL_TARGET, "\uC7AC\uC9C8 \uD310 "], [LINE_VARIANT_MATERIAL, "\uC7AC\uC9C8 \uD14D\uC2A4\uCC98 "], [LINE_VARIANT_UV_MOTION, "\uD14D\uC2A4\uCC98 \uC88C\uD45C \uC6C0\uC9C1\uC784 "]].map(([variantBit, name]) => (variantIndex & variantBit) !== 0 ? name : "").join("");
-      System129.console.error(`ScreenOutline: ${variantNames}\uC120\uC758 \uD310 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
+      System130.console.error(`ScreenOutline: ${variantNames}\uC120\uC758 \uD310 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
       return false;
     }
     return true;
@@ -53532,7 +53966,7 @@ var ScreenOutline = class {
       baseColorTexture = alphaTextures.baseColorTexture;
       opacityTexture = alphaTextures.opacityTexture;
     } else if (options.baseColorTexture !== void 0 && options.baseColorTexture !== null) {
-      values[2] = options.boxProjectionScale !== void 0 ? System129.Math.max(0, options.boxProjectionScale) : 0;
+      values[2] = options.boxProjectionScale !== void 0 ? System130.Math.max(0, options.boxProjectionScale) : 0;
       baseColorTexture = options.baseColorTexture;
     }
     webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation("alphaTestSettings"), values[0], values[1], values[2], values[3]);
@@ -53577,7 +54011,7 @@ var ScreenOutline = class {
     const texture = webGL2RenderingContext.createTexture();
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_CONTROL_TEXTURE_UNIT);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System129.Uint8Array([255, 255, 255, 255]));
+    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System130.Uint8Array([255, 255, 255, 255]));
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
     return texture;
@@ -53612,10 +54046,10 @@ var ScreenOutline = class {
       this.restoreState();
       return;
     }
-    const lineScaleX = lineTarget.width / System129.Math.max(1, this.#frame.viewport[2]);
-    const lineScaleY = lineTarget.height / System129.Math.max(1, this.#frame.viewport[3]);
-    const isScaled = lineTarget.width !== System129.Math.max(1, this.#frame.viewport[2]) || lineTarget.height !== System129.Math.max(1, this.#frame.viewport[3]);
-    const isThinLine = System129.Math.max(lineWidths[0], lineWidths[1]) * System129.Math.min(lineScaleX, lineScaleY) <= THIN_LINE_MAXIMUM_WIDTH;
+    const lineScaleX = lineTarget.width / System130.Math.max(1, this.#frame.viewport[2]);
+    const lineScaleY = lineTarget.height / System130.Math.max(1, this.#frame.viewport[3]);
+    const isScaled = lineTarget.width !== System130.Math.max(1, this.#frame.viewport[2]) || lineTarget.height !== System130.Math.max(1, this.#frame.viewport[3]);
+    const isThinLine = System130.Math.max(lineWidths[0], lineWidths[1]) * System130.Math.min(lineScaleX, lineScaleY) <= THIN_LINE_MAXIMUM_WIDTH;
     if (!isThinLine && !this.readJumpFloodTarget(lineTarget)) {
       this.restoreState();
       return;
@@ -53662,7 +54096,7 @@ var ScreenOutline = class {
     jumpFloodProgram.useProgram();
     webGL2RenderingContext.uniform1i(jumpFloodProgram.getUniformLocation("seedTexture"), LINE_TEXTURE_UNIT);
     webGL2RenderingContext.uniform2f(jumpFloodProgram.getUniformLocation("pointScale"), pointScaleX, pointScaleY);
-    const reach = (System129.Math.max(lineWidths[0], lineWidths[1]) * 0.5 + 0.5) * System129.Math.min(lineScaleX, lineScaleY) / System129.Math.min(pointScaleX, pointScaleY) + 1.5;
+    const reach = (System130.Math.max(lineWidths[0], lineWidths[1]) * 0.5 + 0.5) * System130.Math.min(lineScaleX, lineScaleY) / System130.Math.min(pointScaleX, pointScaleY) + 1.5;
     let seedIndex = 0;
     for (const stepSize of readJumpFloodSteps(reach)) {
       webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, lineTarget.jumpFloodFramebuffers[1 - seedIndex]);
@@ -53802,13 +54236,13 @@ var ScreenOutline = class {
     } else {
       webGL2RenderingContext.uniform1i(compositeProgram.getUniformLocation("seedTexture"), LINE_TEXTURE_UNIT);
       webGL2RenderingContext.uniform2f(compositeProgram.getUniformLocation("pointScale"), lineTarget.width / lineTarget.jumpFloodWidth, lineTarget.height / lineTarget.jumpFloodHeight);
-      webGL2RenderingContext.uniform2f(compositeProgram.getUniformLocation("lineScale"), lineTarget.width / System129.Math.max(1, viewport[2]), lineTarget.height / System129.Math.max(1, viewport[3]));
+      webGL2RenderingContext.uniform2f(compositeProgram.getUniformLocation("lineScale"), lineTarget.width / System130.Math.max(1, viewport[2]), lineTarget.height / System130.Math.max(1, viewport[3]));
     }
     webGL2RenderingContext.uniform1i(compositeProgram.getUniformLocation("lineTexture"), COMPOSITE_LINE_TEXTURE_UNIT);
     webGL2RenderingContext.uniform1i(compositeProgram.getUniformLocation("depthTexture"), COMPOSITE_DEPTH_TEXTURE_UNIT);
     webGL2RenderingContext.uniform1i(compositeProgram.getUniformLocation("lineColorTexture"), LINE_COLOR_TEXTURE_UNIT);
     webGL2RenderingContext.uniform1f(compositeProgram.getUniformLocation("lineColorEnabled"), isLineColorEnabled ? 1 : 0);
-    webGL2RenderingContext.uniform4f(compositeProgram.getUniformLocation("viewportRect"), viewport[0], viewport[1], System129.Math.max(1, viewport[2]), System129.Math.max(1, viewport[3]));
+    webGL2RenderingContext.uniform4f(compositeProgram.getUniformLocation("viewportRect"), viewport[0], viewport[1], System130.Math.max(1, viewport[2]), System130.Math.max(1, viewport[3]));
     webGL2RenderingContext.uniform2f(compositeProgram.getUniformLocation("lineWidths"), lineWidths[0], lineWidths[1]);
     webGL2RenderingContext.uniform1f(compositeProgram.getUniformLocation("creaseOpacity"), this.#creaseOpacity);
     webGL2RenderingContext.uniform4f(compositeProgram.getUniformLocation("outlineColor"), color[0], color[1], color[2], color[3]);
@@ -53838,7 +54272,7 @@ var ScreenOutline = class {
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_TEXTURE_UNIT);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, lineTarget.coverageTexture);
     webGL2RenderingContext.uniform1i(program.getUniformLocation("coverageTexture"), LINE_TEXTURE_UNIT);
-    webGL2RenderingContext.uniform4f(program.getUniformLocation("viewportRect"), viewport[0], viewport[1], System129.Math.max(1, viewport[2]), System129.Math.max(1, viewport[3]));
+    webGL2RenderingContext.uniform4f(program.getUniformLocation("viewportRect"), viewport[0], viewport[1], System130.Math.max(1, viewport[2]), System130.Math.max(1, viewport[3]));
     webGL2RenderingContext.bindVertexArray(this.#emptyVertexArray);
     webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, 0, 3);
     webGL2RenderingContext.bindVertexArray(null);
@@ -53901,11 +54335,11 @@ var ScreenOutline = class {
     const frame = this.#frame;
     let pixelsPerUnit = 1;
     if (this.#widthUnit === OutlineWidthUnit.world) {
-      pixelsPerUnit = frame.viewport[3] * 0.5 * System129.Math.abs(frame.projectionElements[5]);
+      pixelsPerUnit = frame.viewport[3] * 0.5 * System130.Math.abs(frame.projectionElements[5]);
       if (frame.isPerspective) {
         const averageDistance = this.#drawnDistanceCount > 0 ? this.#drawnDistanceSum / this.#drawnDistanceCount : 1;
         const focusDistance = this.#focusDistance > 0 ? this.#focusDistance : averageDistance;
-        pixelsPerUnit /= System129.Math.max(1e-3, focusDistance);
+        pixelsPerUnit /= System130.Math.max(1e-3, focusDistance);
       }
     }
     return [convertOutlineWidthToPixels(this.#width, pixelsPerUnit), convertOutlineWidthToPixels(this.#creaseWidth, pixelsPerUnit)];
@@ -53930,7 +54364,7 @@ var ScreenOutline = class {
     const scaleX = readHypot(modelElements[0], modelElements[1], modelElements[2]);
     const scaleY = readHypot(modelElements[4], modelElements[5], modelElements[6]);
     const scaleZ = readHypot(modelElements[8], modelElements[9], modelElements[10]);
-    const radius = mesh.boundingRadius * System129.Math.max(scaleX, scaleY, scaleZ);
+    const radius = mesh.boundingRadius * System130.Math.max(scaleX, scaleY, scaleZ);
     const frustumPlanes = this.#frame.frustumPlanes;
     for (let planeIndex = 0; planeIndex < frustumPlanes.length; ++planeIndex) {
       const plane = frustumPlanes[planeIndex];
@@ -54814,13 +55248,13 @@ function readLegacyLitPlainMain(isEnvironment, isLightmap) {
   return isEnvironment ? replaceShaderAnchor(LEGACY_LIT_PLAIN_MAIN_CHUNK, SKINNED_INDIRECT_ANCHOR, isLightmap ? SKINNED_LIGHTMAP_INDIRECT_GLSL : SKINNED_ENVIRONMENT_INDIRECT_GLSL) : LEGACY_LIT_PLAIN_MAIN_CHUNK;
 }
 __name(readLegacyLitPlainMain, "readLegacyLitPlainMain");
-var System130 = globalThis;
-var EXACT_FIELD_LIST = System130.Object.freeze([["normal", "vec3", "exactNormal"], ["geometryNormal", "vec3", "exactGeometryNormal"], ["localPosition", "vec3", "exactLocalPosition"], ["worldPosition", "vec3", "exactWorldPosition"], ["viewDirection", "vec3", "exactViewDirection"], ["uv1", "vec2", "exactUv1"], ["uv", "vec2", "exactUv"]]);
-var EXACT_NAME_TABLE = new System130.Map(EXACT_FIELD_LIST.map(([field, , exactName]) => [field, exactName]));
-var EXACT_NAME_SET = new System130.Set(EXACT_NAME_TABLE.values());
+var System131 = globalThis;
+var EXACT_FIELD_LIST = System131.Object.freeze([["normal", "vec3", "exactNormal"], ["geometryNormal", "vec3", "exactGeometryNormal"], ["localPosition", "vec3", "exactLocalPosition"], ["worldPosition", "vec3", "exactWorldPosition"], ["viewDirection", "vec3", "exactViewDirection"], ["uv1", "vec2", "exactUv1"], ["uv", "vec2", "exactUv"]]);
+var EXACT_NAME_TABLE = new System131.Map(EXACT_FIELD_LIST.map(([field, , exactName]) => [field, exactName]));
+var EXACT_NAME_SET = new System131.Set(EXACT_NAME_TABLE.values());
 var SURFACE_FUNCTION_NAME = "applySurface";
-var DOUBLE_SYMBOL_SET = new System130.Set(["+=", "-=", "*=", "/=", "++", "--", "==", "<=", ">=", "!=", "&&", "||"]);
-var WRITE_SYMBOL_SET = new System130.Set(["=", "+=", "-=", "*=", "/=", "++", "--"]);
+var DOUBLE_SYMBOL_SET = new System131.Set(["+=", "-=", "*=", "/=", "++", "--", "==", "<=", ">=", "!=", "&&", "||"]);
+var WRITE_SYMBOL_SET = new System131.Set(["=", "+=", "-=", "*=", "/=", "++", "--"]);
 function isNameCharacter(character) {
   return character >= "a" && character <= "z" || character >= "A" && character <= "Z" || character >= "0" && character <= "9" || character === "_";
 }
@@ -54858,7 +55292,7 @@ function rewriteSurfaceChunk(chunk, surfaceType, lightingType, usage) {
   const tokens = readShaderTokens(chunk);
   const readText = __name((index) => index >= 0 && index < tokens.length ? tokens[index].text : "", "readText");
   const isArgument = __name((previous, next) => (previous === "(" || previous === ",") && (next === "," || next === ")"), "isArgument");
-  const writableTable = new System130.Map();
+  const writableTable = new System131.Map();
   let functionName = "";
   let result = "";
   let copiedEnd = 0;
@@ -54971,7 +55405,7 @@ function liftSurfaceFields(fragmentShader, surfaceType) {
   return liftedShader;
 }
 __name(liftSurfaceFields, "liftSurfaceFields");
-var System131 = globalThis;
+var System132 = globalThis;
 var SKIN_SHADING_SKIN = 0;
 var SKIN_SHADING_EYE = 1;
 var SKIN_SHADING_HAIR = 2;
@@ -54985,8 +55419,8 @@ var SKIN_TEXTURE_UNIT_LAYERNORMAL = 12;
 var SKIN_TEXTURE_UNIT_LAYERCOLOR = 13;
 var SKIN_TEXTURE_UNIT_AUXILIARY = 14;
 var WRINKLE_CHANNEL_COUNT = 64;
-var SKIN_SHADING_KEYWORD_DEFINE_TABLE = System131.Object.freeze({ skinEye: "SKIN_EYE", skinHair: "SKIN_HAIR", skinOcclusion: "SKIN_OCCLUSION", skinFluid: "SKIN_FLUID", skinFacialHair: "SKIN_FACIAL_HAIR", skinFringe: "SKIN_FRINGE" });
-var SKIN_SHADING_KEYWORD_LIST = System131.Object.freeze([null, "skinEye", "skinHair", "skinOcclusion", "skinFluid", "skinFacialHair"]);
+var SKIN_SHADING_KEYWORD_DEFINE_TABLE = System132.Object.freeze({ skinEye: "SKIN_EYE", skinHair: "SKIN_HAIR", skinOcclusion: "SKIN_OCCLUSION", skinFluid: "SKIN_FLUID", skinFacialHair: "SKIN_FACIAL_HAIR", skinFringe: "SKIN_FRINGE" });
+var SKIN_SHADING_KEYWORD_LIST = System132.Object.freeze([null, "skinEye", "skinHair", "skinOcclusion", "skinFluid", "skinFacialHair"]);
 var SKIN_SHADOW_SAMPLE_COUNT = 24;
 var SKIN_SHADOW_FACTOR_GLSL = `float sampleShadowFactor(float normalDotLight) {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
@@ -55779,7 +56213,7 @@ __name(insertSkinShadingDefines, "insertSkinShadingDefines");
 function composeSkinShaderSources(request) {
   switch (request.pass) {
     case ShaderPass.forward: {
-      const defineNameList = System131.Object.entries(SKIN_SHADING_KEYWORD_DEFINE_TABLE).filter(([keyword]) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & SKIN_SHADER.readMaterialKeywordBit(keyword)) !== 0).map(([keyword, defineName]) => defineName);
+      const defineNameList = System132.Object.entries(SKIN_SHADING_KEYWORD_DEFINE_TABLE).filter(([keyword]) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & SKIN_SHADER.readMaterialKeywordBit(keyword)) !== 0).map(([keyword, defineName]) => defineName);
       return { vertexShader: insertSkinShadingDefines(SKIN_VERTEXSHADER_SOURCE.trim(), defineNameList), fragmentShader: insertSkinShadingDefines(SKIN_FRAGMENTSHADER_SOURCE.trim(), defineNameList), attributeLocationTable: null };
     }
     case ShaderPass.shadowCaster: {
@@ -55794,14 +56228,14 @@ function composeSkinShaderSources(request) {
   }
 }
 __name(composeSkinShaderSources, "composeSkinShaderSources");
-var SKIN_SHADER = new Shader({ name: "vanilla/skin", passList: [ShaderPass.forward, ShaderPass.shadowCaster], materialKeywordList: System131.Object.keys(SKIN_SHADING_KEYWORD_DEFINE_TABLE), composeSources: composeSkinShaderSources });
+var SKIN_SHADER = new Shader({ name: "vanilla/skin", passList: [ShaderPass.forward, ShaderPass.shadowCaster], materialKeywordList: System132.Object.keys(SKIN_SHADING_KEYWORD_DEFINE_TABLE), composeSources: composeSkinShaderSources });
 ShaderLibrary.register(SKIN_SHADER);
-var System132 = globalThis;
+var System133 = globalThis;
 var LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"];
 var UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest", "vertexColor", "dissolve"];
 var EXPLICIT_MATERIAL_KEYWORD_LIST = ["encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"];
 var SKIN_FEATURE_KEYWORD_LIST = ["skinDetail", "skinMicro", "skinWrinkle", "skinLayerNormal", "skinLayerColor"];
-var SKIN_EXPLICIT_KEYWORD_LIST = System132.Object.keys(SKIN_SHADING_KEYWORD_DEFINE_TABLE);
+var SKIN_EXPLICIT_KEYWORD_LIST = System133.Object.keys(SKIN_SHADING_KEYWORD_DEFINE_TABLE);
 var SKIN_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "specularTexture", "opacityTexture", "alphaTest", ...EXPLICIT_MATERIAL_KEYWORD_LIST, ...SKIN_FEATURE_KEYWORD_LIST, ...SKIN_EXPLICIT_KEYWORD_LIST];
 var LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
 var LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
@@ -56487,7 +56921,7 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false, isLega
     vertexStructChunk = isOpaqueAlpha ? vertexStructChunk : replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_ALPHA_ANCHOR, VERTEX_COLOR_ALPHA_GLSL);
   }
   const vertexHead = vertexHeadChunk + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL : "") + vertexStructChunk + vertexChunk + (isHairSwayed ? SKIN_HAIR_SWAY_VERTEX_CHUNK : "");
-  const attributeLocationTable = System132.Object.assign({}, ATTRIBUTE_LOCATIONS_3D);
+  const attributeLocationTable = System133.Object.assign({}, ATTRIBUTE_LOCATIONS_3D);
   if (instanceLayout !== null) {
     for (const attribute of instanceLayout.getAttributes()) {
       if (attribute.location >= 0) {
@@ -56578,9 +57012,9 @@ var LEGACY_LIT_SHADER = new Shader({ name: "vanilla/legacyLit", passList: [Shade
 ShaderLibrary.register(LEGACY_LIT_SHADER);
 var UNLIT_SHADER = new Shader({ name: "vanilla/unlit", passList: [ShaderPass.forward, ShaderPass.shadowCaster, ShaderPass.depthNormals], materialKeywordList: UNLIT_MATERIAL_KEYWORD_LIST, sceneKeywordList: UNLIT_SCENE_KEYWORD_LIST, samplerList: UNLIT_SAMPLER_LIST, composeSources: __name((request) => composeMeshShaderSources(request, UNLIT_SHADER, false), "composeSources") });
 ShaderLibrary.register(UNLIT_SHADER);
-var System133 = globalThis;
-var HAIR_SHADOW_DEFAULT_SETTINGS = System133.Object.freeze({ offset: 8, strength: 1, softness: 2, resolutionScale: 1 });
-var HAIR_SHADOW_DEFAULT_COLOR = System133.Object.freeze([0.8, 0.7, 0.75]);
+var System134 = globalThis;
+var HAIR_SHADOW_DEFAULT_SETTINGS = System134.Object.freeze({ offset: 8, strength: 1, softness: 2, resolutionScale: 1 });
+var HAIR_SHADOW_DEFAULT_COLOR = System134.Object.freeze([0.8, 0.7, 0.75]);
 var HAIR_SHADOW_MINIMUM_RESOLUTION_SCALE = 0.25;
 var HAIR_SHADOW_MAXIMUM_RESOLUTION_SCALE = 1;
 var HAIR_SHADOW_STENCIL_BIT = 128;
@@ -56588,19 +57022,19 @@ function readHairShadowSettings(options) {
   const source = options !== null && options !== void 0 ? options : {};
   const readNumber2 = __name((name, minimum, maximum) => {
     const value = source[name];
-    const number = typeof value === "number" && System133.Number.isFinite(value) ? value : HAIR_SHADOW_DEFAULT_SETTINGS[name];
-    return System133.Math.max(minimum, System133.Math.min(maximum, number));
+    const number = typeof value === "number" && System134.Number.isFinite(value) ? value : HAIR_SHADOW_DEFAULT_SETTINGS[name];
+    return System134.Math.max(minimum, System134.Math.min(maximum, number));
   }, "readNumber");
   const readVector = __name((value, defaultValue) => {
-    return value !== void 0 && value !== null && [value[0], value[1], value[2]].every(System133.Number.isFinite) ? [value[0], value[1], value[2]] : defaultValue;
+    return value !== void 0 && value !== null && [value[0], value[1], value[2]].every(System134.Number.isFinite) ? [value[0], value[1], value[2]] : defaultValue;
   }, "readVector");
-  return { offset: readNumber2("offset", 0, System133.Number.MAX_VALUE), color: readVector(source.color, HAIR_SHADOW_DEFAULT_COLOR.slice()).map((value) => System133.Math.max(0, System133.Math.min(1, value))), strength: readNumber2("strength", 0, 1), softness: readNumber2("softness", 0, System133.Number.MAX_VALUE), resolutionScale: readNumber2("resolutionScale", HAIR_SHADOW_MINIMUM_RESOLUTION_SCALE, HAIR_SHADOW_MAXIMUM_RESOLUTION_SCALE), lightDirection: readVector(source.lightDirection instanceof Vector3 ? source.lightDirection.toArray() : source.lightDirection, null), path: System133.Object.values(FrontHairShadowPath).includes(source.path) ? source.path : null };
+  return { offset: readNumber2("offset", 0, System134.Number.MAX_VALUE), color: readVector(source.color, HAIR_SHADOW_DEFAULT_COLOR.slice()).map((value) => System134.Math.max(0, System134.Math.min(1, value))), strength: readNumber2("strength", 0, 1), softness: readNumber2("softness", 0, System134.Number.MAX_VALUE), resolutionScale: readNumber2("resolutionScale", HAIR_SHADOW_MINIMUM_RESOLUTION_SCALE, HAIR_SHADOW_MAXIMUM_RESOLUTION_SCALE), lightDirection: readVector(source.lightDirection instanceof Vector3 ? source.lightDirection.toArray() : source.lightDirection, null), path: System134.Object.values(FrontHairShadowPath).includes(source.path) ? source.path : null };
 }
 __name(readHairShadowSettings, "readHairShadowSettings");
 function readHairShadowShift(viewElements, lightDirection, distance) {
   const viewX = viewElements[0] * lightDirection[0] + viewElements[4] * lightDirection[1] + viewElements[8] * lightDirection[2];
   const viewY = viewElements[1] * lightDirection[0] + viewElements[5] * lightDirection[1] + viewElements[9] * lightDirection[2];
-  const screenLength = System133.Math.sqrt(viewX * viewX + viewY * viewY);
+  const screenLength = System134.Math.sqrt(viewX * viewX + viewY * viewY);
   return screenLength > 1e-6 ? [viewX / screenLength * distance, viewY / screenLength * distance] : [0, 0];
 }
 __name(readHairShadowShift, "readHairShadowShift");
@@ -56644,7 +57078,7 @@ var HairShadowTarget = class {
     }
   }
 };
-var System134 = globalThis;
+var System135 = globalThis;
 var PROCEDURAL_SKY_VECTOR_COUNT = 7;
 var PROCEDURAL_SKY_GLSL = `uniform vec4 proceduralSky[${PROCEDURAL_SKY_VECTOR_COUNT}];
 vec3 readProceduralSky(vec3 direction, float sunDiscAmount) {
@@ -56664,7 +57098,7 @@ vec3 readProceduralSky(vec3 direction, float sunDiscAmount) {
 }
 `;
 function normalizeDirection3(direction) {
-  const length = System134.Math.hypot(direction[0], direction[1], direction[2]);
+  const length = System135.Math.hypot(direction[0], direction[1], direction[2]);
   if (!(length > 0)) {
     return [0, -1, 0];
   }
@@ -56672,7 +57106,7 @@ function normalizeDirection3(direction) {
 }
 __name(normalizeDirection3, "normalizeDirection");
 function readSmoothStep(edge0, edge1, value) {
-  const amount = System134.Math.max(0, System134.Math.min(1, (value - edge0) / (edge1 - edge0)));
+  const amount = System135.Math.max(0, System135.Math.min(1, (value - edge0) / (edge1 - edge0)));
   return amount * amount * (3 - 2 * amount);
 }
 __name(readSmoothStep, "readSmoothStep");
@@ -56762,13 +57196,13 @@ var ProceduralSky = class {
       this.#sunColor = options.color.slice(0, 3);
     }
     if (options.radius !== void 0) {
-      this.#sunRadius = System134.Math.max(0, options.radius);
+      this.#sunRadius = System135.Math.max(0, options.radius);
     }
     if (options.brightness !== void 0) {
-      this.#sunBrightness = System134.Math.max(0, options.brightness);
+      this.#sunBrightness = System135.Math.max(0, options.brightness);
     }
     if (options.glowStrength !== void 0) {
-      this.#glowStrength = System134.Math.max(0, options.glowStrength);
+      this.#glowStrength = System135.Math.max(0, options.glowStrength);
     }
     this.#version += 1;
   }
@@ -56776,7 +57210,7 @@ var ProceduralSky = class {
     return { color: this.#sunColor, radius: this.#sunRadius, brightness: this.#sunBrightness, glowStrength: this.#glowStrength };
   }
   readUniformValues() {
-    const values = new System134.Float32Array(PROCEDURAL_SKY_VECTOR_COUNT * 4);
+    const values = new System135.Float32Array(PROCEDURAL_SKY_VECTOR_COUNT * 4);
     values.set([-this.#sunDirection[0], -this.#sunDirection[1], -this.#sunDirection[2]], 0);
     values.set(this.#zenithColor, 4);
     values.set(this.#horizonColor, 8);
@@ -56797,12 +57231,12 @@ var ProceduralSky = class {
     const sunCosine = direction[0] * toSun[0] + direction[1] * toSun[1] + direction[2] * toSun[2];
     const toward = 0.5 + 0.5 * sunCosine;
     const sunsetAmount = low * (0.2 + 0.8 * toward * toward * toward);
-    const horizonAmount = System134.Math.exp(-5 * System134.Math.max(direction[1], 0));
-    const forward = System134.Math.max(sunCosine, 0);
-    const glow = this.#glowStrength * (0.25 * System134.Math.pow(forward, 6) + 0.75 * System134.Math.pow(forward, 96));
+    const horizonAmount = System135.Math.exp(-5 * System135.Math.max(direction[1], 0));
+    const forward = System135.Math.max(sunCosine, 0);
+    const glow = this.#glowStrength * (0.25 * System135.Math.pow(forward, 6) + 0.75 * System135.Math.pow(forward, 96));
     let disc = 0;
     if (isSunDiscIncluded && this.#sunRadius > 0) {
-      const distance = System134.Math.hypot(direction[0] - toSun[0], direction[1] - toSun[1], direction[2] - toSun[2]);
+      const distance = System135.Math.hypot(direction[0] - toSun[0], direction[1] - toSun[1], direction[2] - toSun[2]);
       disc = this.#sunBrightness * (1 - readSmoothStep(0.85 * this.#sunRadius, this.#sunRadius, distance));
     }
     const skyAmount = readSmoothStep(-0.03, 0, direction[1]);
@@ -56816,7 +57250,7 @@ var ProceduralSky = class {
     return color;
   }
 };
-var System135 = globalThis;
+var System136 = globalThis;
 var CUBE_MAP_FILTER_SAMPLE_COUNT = 128;
 var FILTER_LEVEL_BIAS = 0.5;
 var FILTERED_MINIMUM_SIZE = 8;
@@ -56940,7 +57374,7 @@ var CubeMapFilter = class {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#framebuffer = webGL2RenderingContext.createFramebuffer();
     this.#vertexArray = webGL2RenderingContext.createVertexArray();
-    this.#programTable = new System135.Map();
+    this.#programTable = new System136.Map();
     this.#savedState = null;
   }
   destroy() {
@@ -56952,17 +57386,17 @@ var CubeMapFilter = class {
     this.#webGL2RenderingContext.deleteVertexArray(this.#vertexArray);
   }
   static readFilteredLevelCount(size) {
-    return System135.Math.max(1, System135.Math.round(System135.Math.log2(size / FILTERED_MINIMUM_SIZE)) + 1);
+    return System136.Math.max(1, System136.Math.round(System136.Math.log2(size / FILTERED_MINIMUM_SIZE)) + 1);
   }
   static readLevelRoughness(level, levelCount) {
     const position = levelCount > 1 ? level / (levelCount - 1) : 0;
-    const blend = (1.7 - System135.Math.sqrt(System135.Math.max(0, 2.89 - 2.8 * position))) / 1.4;
+    const blend = (1.7 - System136.Math.sqrt(System136.Math.max(0, 2.89 - 2.8 * position))) / 1.4;
     return REFLECTION_MINIMUM_ROUGHNESS + (1 - REFLECTION_MINIMUM_ROUGHNESS) * blend;
   }
   static createFilterSamples(roughness, sourceSize) {
     const alpha = roughness * roughness;
     const alphaSquared = alpha * alpha;
-    const texelSolidAngle = 4 * System135.Math.PI / (6 * sourceSize * sourceSize);
+    const texelSolidAngle = 4 * System136.Math.PI / (6 * sourceSize * sourceSize);
     const sampleList = [];
     for (let index = 0; index < CUBE_MAP_FILTER_SAMPLE_COUNT; ++index) {
       const first = (index + 0.5) / CUBE_MAP_FILTER_SAMPLE_COUNT;
@@ -56971,20 +57405,20 @@ var CubeMapFilter = class {
         second += (bits & 1) * digit;
       }
       const cosineSquared = (1 - first) / (1 + (alphaSquared - 1) * first);
-      const cosine = System135.Math.sqrt(cosineSquared);
-      const sine = System135.Math.sqrt(System135.Math.max(0, 1 - cosineSquared));
+      const cosine = System136.Math.sqrt(cosineSquared);
+      const sine = System136.Math.sqrt(System136.Math.max(0, 1 - cosineSquared));
       const lightCosine = 2 * cosineSquared - 1;
       if (lightCosine <= 0) {
         continue;
       }
-      const azimuth = 2 * System135.Math.PI * second;
+      const azimuth = 2 * System136.Math.PI * second;
       const denominator = cosineSquared * (alphaSquared - 1) + 1;
-      const density = alphaSquared / (System135.Math.PI * denominator * denominator) / 4;
+      const density = alphaSquared / (System136.Math.PI * denominator * denominator) / 4;
       const sampleSolidAngle = 1 / (CUBE_MAP_FILTER_SAMPLE_COUNT * density);
-      const level = System135.Math.max(0, 0.5 * System135.Math.log2(sampleSolidAngle / texelSolidAngle) + FILTER_LEVEL_BIAS);
-      sampleList.push(2 * cosine * sine * System135.Math.cos(azimuth), 2 * cosine * sine * System135.Math.sin(azimuth), lightCosine, level);
+      const level = System136.Math.max(0, 0.5 * System136.Math.log2(sampleSolidAngle / texelSolidAngle) + FILTER_LEVEL_BIAS);
+      sampleList.push(2 * cosine * sine * System136.Math.cos(azimuth), 2 * cosine * sine * System136.Math.sin(azimuth), lightCosine, level);
     }
-    return new System135.Float32Array(sampleList);
+    return new System136.Float32Array(sampleList);
   }
   createCubeTexture(size, levelCount, isFloat) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
@@ -57062,7 +57496,7 @@ var CubeMapFilter = class {
   }
   #drawFace(shaderProgram, target) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
-    const size = System135.Math.max(1, target.size >> target.level);
+    const size = System136.Math.max(1, target.size >> target.level);
     webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_CUBE_MAP_POSITIVE_X + target.face, target.texture, target.level);
     webGL2RenderingContext.viewport(0, 0, size, size);
     webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("face"), target.face);
@@ -57102,7 +57536,7 @@ var CubeMapFilter = class {
   drawOctahedral(sourceTexture, filterSamples, target) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const shaderProgram = filterSamples === null ? this.#useProgram("octahedralCopy", OCTAHEDRAL_COPY_FRAGMENTSHADER_SOURCE) : this.#useProgram("octahedralFilter", OCTAHEDRAL_FILTER_FRAGMENTSHADER_SOURCE);
-    const size = System135.Math.max(1, target.size >> target.level);
+    const size = System136.Math.max(1, target.size >> target.level);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_CUBE_MAP, sourceTexture);
     webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("sourceTexture"), 0);
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("octahedralSize"), size);
@@ -57119,15 +57553,15 @@ var CubeMapFilter = class {
     const faceDataList = [];
     for (let face = 0; face < 6; ++face) {
       webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_CUBE_MAP_POSITIVE_X + face, texture, level);
-      const data = new System135.Float32Array(size * size * 4);
+      const data = new System136.Float32Array(size * size * 4);
       if (isFloat) {
         webGL2RenderingContext.readPixels(0, 0, size, size, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, data);
       } else {
-        const bytes = new System135.Uint8Array(size * size * 4);
+        const bytes = new System136.Uint8Array(size * size * 4);
         webGL2RenderingContext.readPixels(0, 0, size, size, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, bytes);
         for (let index = 0; index < bytes.length; ++index) {
           const value = bytes[index] / 255;
-          data[index] = value <= 0.04045 ? value / 12.92 : System135.Math.pow((value + 0.055) / 1.055, 2.4);
+          data[index] = value <= 0.04045 ? value / 12.92 : System136.Math.pow((value + 0.055) / 1.055, 2.4);
         }
       }
       faceDataList.push(data);
@@ -57135,8 +57569,8 @@ var CubeMapFilter = class {
     return faceDataList;
   }
 };
-var System136 = globalThis;
-var FACE_VIEW_LIST = System136.Object.freeze([{ forward: [1, 0, 0], up: [0, -1, 0] }, { forward: [-1, 0, 0], up: [0, -1, 0] }, { forward: [0, 1, 0], up: [0, 0, 1] }, { forward: [0, -1, 0], up: [0, 0, -1] }, { forward: [0, 0, 1], up: [0, -1, 0] }, { forward: [0, 0, -1], up: [0, -1, 0] }]);
+var System137 = globalThis;
+var FACE_VIEW_LIST = System137.Object.freeze([{ forward: [1, 0, 0], up: [0, -1, 0] }, { forward: [-1, 0, 0], up: [0, -1, 0] }, { forward: [0, 1, 0], up: [0, 0, 1] }, { forward: [0, -1, 0], up: [0, 0, -1] }, { forward: [0, 0, 1], up: [0, -1, 0] }, { forward: [0, 0, -1], up: [0, -1, 0] }]);
 var FAR_DEPTH = 1;
 var ProbeCaptureView = class extends Object2 {
   static {
@@ -57157,7 +57591,7 @@ var ProbeCaptureView = class extends Object2 {
     this.size = size;
     this.isBackface = isBackface;
     this.viewMatrix = Matrix4.createLookAt(Vector3.create(position[0], position[1], position[2]), Vector3.create(position[0] + forward[0], position[1] + forward[1], position[2] + forward[2]), Vector3.create(up[0], up[1], up[2]));
-    this.projectionMatrix = Matrix4.createPerspective(System136.Math.PI / 2, 1, nearDistance, farDistance);
+    this.projectionMatrix = Matrix4.createPerspective(System137.Math.PI / 2, 1, nearDistance, farDistance);
     this.viewProjectionMatrix = this.projectionMatrix.clone();
     this.viewProjectionMatrix.multiply(this.viewMatrix);
   }
@@ -57192,7 +57626,7 @@ var ProbeCaptureTarget = class {
     const previousRenderbuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.RENDERBUFFER_BINDING);
     this.#texture = webGL2RenderingContext.createTexture();
     webGL2RenderingContext.bindTexture(target, this.#texture);
-    const levelCount = isCube ? System136.Math.floor(System136.Math.log2(size)) + 1 : 1;
+    const levelCount = isCube ? System137.Math.floor(System137.Math.log2(size)) + 1 : 1;
     for (let level = 0; level < levelCount; ++level) {
       for (let face = 0; face < (isCube ? 6 : 1); ++face) {
         webGL2RenderingContext.texImage2D(isCube ? webGL2RenderingContext.TEXTURE_CUBE_MAP_POSITIVE_X + face : target, level, isFloat ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.SRGB8_ALPHA8, width >> level, size >> level, 0, webGL2RenderingContext.RGBA, isFloat ? webGL2RenderingContext.HALF_FLOAT : webGL2RenderingContext.UNSIGNED_BYTE, null);
@@ -57292,10 +57726,10 @@ var ProbeCaptureTarget = class {
         webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, size, size, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, faceData);
         return;
       }
-      const bytes = new System136.Uint8Array(faceData.length);
+      const bytes = new System137.Uint8Array(faceData.length);
       for (let index = 0; index < bytes.length; ++index) {
-        const value = System136.Math.max(0, System136.Math.min(1, faceData[index]));
-        bytes[index] = System136.Math.round(255 * (value <= 31308e-7 ? value * 12.92 : 1.055 * System136.Math.pow(value, 1 / 2.4) - 0.055));
+        const value = System137.Math.max(0, System137.Math.min(1, faceData[index]));
+        bytes[index] = System137.Math.round(255 * (value <= 31308e-7 ? value * 12.92 : 1.055 * System137.Math.pow(value, 1 / 2.4) - 0.055));
       }
       webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, size, size, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, bytes);
     });
@@ -57307,21 +57741,21 @@ var ProbeCaptureTarget = class {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const size = this.#size;
     const width = size * 6;
-    const pixels = new System136.Float32Array(width * size * 4);
+    const pixels = new System137.Float32Array(width * size * 4);
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, this.#framebuffer);
     if (this.#isFloat) {
       webGL2RenderingContext.readPixels(0, 0, width, size, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, pixels);
     } else {
-      const bytes = new System136.Uint8Array(pixels.length);
+      const bytes = new System137.Uint8Array(pixels.length);
       webGL2RenderingContext.readPixels(0, 0, width, size, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, bytes);
       for (let index = 0; index < bytes.length; ++index) {
         const value = bytes[index] / 255;
-        pixels[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System136.Math.pow((value + 0.055) / 1.055, 2.4);
+        pixels[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System137.Math.pow((value + 0.055) / 1.055, 2.4);
       }
     }
     const faceDataList = [];
     for (let face = 0; face < 6; ++face) {
-      const faceData = new System136.Float32Array(size * size * 4);
+      const faceData = new System137.Float32Array(size * size * 4);
       for (let row = 0; row < size; ++row) {
         const offset = (row * width + face * size) * 4;
         faceData.set(pixels.subarray(offset, offset + size * 4), row * size * 4);
@@ -57331,8 +57765,8 @@ var ProbeCaptureTarget = class {
     return faceDataList;
   }
 };
-var System137 = globalThis;
-var ReflectionProbeRefresh = System137.Object.freeze({ once: "once", manual: "manual", continuous: "continuous" });
+var System138 = globalThis;
+var ReflectionProbeRefresh = System138.Object.freeze({ once: "once", manual: "manual", continuous: "continuous" });
 var REFLECTION_PROBE_FLOAT_COUNT = 20;
 var HARD_EDGE_SCALE = 1e6;
 var DEFAULT_PROBE_RESOLUTION = 128;
@@ -57343,14 +57777,14 @@ var DEFAULT_FAR_DISTANCE = 1e3;
 var nextProbeId = 1;
 var nextProbeVersion = 1;
 function readProbeResolution(resolution) {
-  const limited = System137.Math.max(PROBE_RESOLUTION_MINIMUM, System137.Math.min(PROBE_RESOLUTION_MAXIMUM, resolution));
-  return System137.Math.pow(2, System137.Math.floor(System137.Math.log2(limited)));
+  const limited = System138.Math.max(PROBE_RESOLUTION_MINIMUM, System138.Math.min(PROBE_RESOLUTION_MAXIMUM, resolution));
+  return System138.Math.pow(2, System138.Math.floor(System138.Math.log2(limited)));
 }
 __name(readProbeResolution, "readProbeResolution");
 function readOrderedBox(first, second) {
   first = Vector3.from(first).toArray();
   second = Vector3.from(second).toArray();
-  return [[0, 1, 2].map((axis) => System137.Math.min(first[axis], second[axis])), [0, 1, 2].map((axis) => System137.Math.max(first[axis], second[axis]))];
+  return [[0, 1, 2].map((axis) => System138.Math.min(first[axis], second[axis])), [0, 1, 2].map((axis) => System138.Math.max(first[axis], second[axis]))];
 }
 __name(readOrderedBox, "readOrderedBox");
 var ReflectionProbe = class extends Object2 {
@@ -57385,8 +57819,8 @@ var ReflectionProbe = class extends Object2 {
     if (next.projectionMinimum !== null && next.projectionMaximum !== null) {
       [next.projectionMinimum, next.projectionMaximum] = readOrderedBox(next.projectionMinimum, next.projectionMaximum);
     }
-    next.blendDistance = System137.Math.max(0, next.blendDistance);
-    next.intensity = System137.Math.max(0, next.intensity);
+    next.blendDistance = System138.Math.max(0, next.blendDistance);
+    next.intensity = System138.Math.max(0, next.intensity);
     this.#options = next;
     this.#volume = (next.maximum[0] - next.minimum[0]) * (next.maximum[1] - next.minimum[1]) * (next.maximum[2] - next.minimum[2]);
     const isMoved = previous.position.some((value, axis) => value !== next.position[axis]) || previous.nearDistance !== next.nearDistance || previous.farDistance !== next.farDistance;
@@ -57469,7 +57903,7 @@ var ReflectionProbe = class extends Object2 {
       values[offset + 12 + axis] = projectionMaximum[axis] - renderOrigin[axis];
       values[offset + 16 + axis] = options.position[axis] - renderOrigin[axis];
     }
-    values[offset + 3] = options.blendDistance > 0 ? System137.Math.min(HARD_EDGE_SCALE, 1 / options.blendDistance) : HARD_EDGE_SCALE;
+    values[offset + 3] = options.blendDistance > 0 ? System138.Math.min(HARD_EDGE_SCALE, 1 / options.blendDistance) : HARD_EDGE_SCALE;
     values[offset + 7] = this.#layer;
     values[offset + 11] = options.isBoxProjected ? 1 : 0;
     values[offset + 15] = options.intensity * intensity;
@@ -57548,7 +57982,7 @@ var ReflectionProbeGroup = class extends Object2 {
   isReady() {
     return !this.#isDestroyed && this.#buildState === null && this.#probeList.every((probe) => !probe.isPending());
   }
-  update(renderer, drawScene, stepCount = System137.Number.POSITIVE_INFINITY) {
+  update(renderer, drawScene, stepCount = System138.Number.POSITIVE_INFINITY) {
     if (this.#isDestroyed || this.#isCapturing) {
       return false;
     }
@@ -57572,7 +58006,7 @@ var ReflectionProbeGroup = class extends Object2 {
       return;
     }
     if (faceDataList.length !== 6 || faceDataList.some((faceData) => faceData.length !== size * size * 4)) {
-      throw new System137.Error("ReflectionProbeGroup: \uD050\uBE0C \uC790\uB8CC\uB294 \uD55C \uBCC0\uC774 \uAC19\uC740 RGBA \uC5EC\uC12F \uBA74\uC774\uC5B4\uC57C \uD55C\uB2E4.");
+      throw new System138.Error("ReflectionProbeGroup: \uD050\uBE0C \uC790\uB8CC\uB294 \uD55C \uBCC0\uC774 \uAC19\uC740 RGBA \uC5EC\uC12F \uBA74\uC774\uC5B4\uC57C \uD55C\uB2E4.");
     }
     this.#applyResolution();
     this.#updateSerial += 1;
@@ -57582,10 +58016,10 @@ var ReflectionProbeGroup = class extends Object2 {
     }
     const resolution = this.#resolution;
     const scaledFaceList = size === resolution ? faceDataList : faceDataList.map((faceData) => {
-      const scaled = new System137.Float32Array(resolution * resolution * 4);
+      const scaled = new System138.Float32Array(resolution * resolution * 4);
       for (let row = 0; row < resolution; ++row) {
         for (let column = 0; column < resolution; ++column) {
-          const source = (System137.Math.floor((row + 0.5) * size / resolution) * size + System137.Math.floor((column + 0.5) * size / resolution)) * 4;
+          const source = (System138.Math.floor((row + 0.5) * size / resolution) * size + System138.Math.floor((column + 0.5) * size / resolution)) * 4;
           scaled.set(faceData.subarray(source, source + 4), (row * resolution + column) * 4);
         }
       }
@@ -57651,7 +58085,7 @@ var ReflectionProbeGroup = class extends Object2 {
       sphereBuilder.addPart(createSphereGeometry(sphereRadius, 24, 16), Matrix4.createTranslation(position[0], position[1], position[2]), "#ffffff", { hasOutline: false });
       const color = probe.isReady() ? "#40e070" : "#f09030";
       addBoxLines(lineBuilder, minimum, maximum, lineWidth, color);
-      const inset = [0, 1, 2].map((axis) => System137.Math.min(blendDistance, (maximum[axis] - minimum[axis]) * 0.5));
+      const inset = [0, 1, 2].map((axis) => System138.Math.min(blendDistance, (maximum[axis] - minimum[axis]) * 0.5));
       if (blendDistance > 0) {
         addBoxLines(lineBuilder, minimum.map((value, axis) => value + inset[axis]), maximum.map((value, axis) => value - inset[axis]), lineWidth * 0.5, color);
       }
@@ -57709,7 +58143,7 @@ var ReflectionProbeGroup = class extends Object2 {
     return true;
   }
   #allocateLayer() {
-    const usedLayerSet = new System137.Set(this.#probeList.map((probe) => probe.getLayer()));
+    const usedLayerSet = new System138.Set(this.#probeList.map((probe) => probe.getLayer()));
     for (let layer = 0; layer < this.#layerCount; ++layer) {
       if (!usedLayerSet.has(layer)) {
         return layer;
@@ -57790,20 +58224,20 @@ function addBoxLines(builder, minimum, maximum, lineWidth, color) {
   }
 }
 __name(addBoxLines, "addBoxLines");
-var System138 = globalThis;
-var EnvironmentSource = System138.Object.freeze({ equirectangular: "equirectangular", cube: "cube", sky: "sky" });
+var System139 = globalThis;
+var EnvironmentSource = System139.Object.freeze({ equirectangular: "equirectangular", cube: "cube", sky: "sky" });
 var DEFAULT_REFLECTION_RESOLUTION = 128;
 var REFLECTION_RESOLUTION_MINIMUM = 16;
 var REFLECTION_RESOLUTION_MAXIMUM = 1024;
 var IRRADIANCE_CUBE_SIZE = 16;
 var HALF_FLOAT_MAXIMUM = 65504;
 function readReflectionResolution(resolution) {
-  const limited = System138.Math.max(REFLECTION_RESOLUTION_MINIMUM, System138.Math.min(REFLECTION_RESOLUTION_MAXIMUM, resolution));
-  return System138.Math.pow(2, System138.Math.floor(System138.Math.log2(limited)));
+  const limited = System139.Math.max(REFLECTION_RESOLUTION_MINIMUM, System139.Math.min(REFLECTION_RESOLUTION_MAXIMUM, resolution));
+  return System139.Math.pow(2, System139.Math.floor(System139.Math.log2(limited)));
 }
 __name(readReflectionResolution, "readReflectionResolution");
 function readFullLevelCount(size) {
-  return System138.Math.floor(System138.Math.log2(size)) + 1;
+  return System139.Math.floor(System139.Math.log2(size)) + 1;
 }
 __name(readFullLevelCount, "readFullLevelCount");
 var EnvironmentMap = class _EnvironmentMap extends Object2 {
@@ -57862,7 +58296,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
     environmentMap.#sphericalHarmonics = SphericalHarmonics.createFromEquirectangular(hdrImage.getData(), width, height);
     let data = hdrImage.getData();
     if (data.some((value) => value > HALF_FLOAT_MAXIMUM)) {
-      data = data.map((value) => System138.Math.min(value, HALF_FLOAT_MAXIMUM));
+      data = data.map((value) => System139.Math.min(value, HALF_FLOAT_MAXIMUM));
     }
     environmentMap.#uploadSourceTexture(webGL2RenderingContext.TEXTURE_2D, width, height, environmentMap.#isFloat, () => {
       webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA16F, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, data);
@@ -57880,7 +58314,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
   static createFromCubeImages(webGL2RenderingContext, imageList, options = {}) {
     const size = imageList.length === 6 ? imageList[0].width : 0;
     if (!(size > 0) || imageList.some((image) => image.width !== size || image.height !== size)) {
-      throw new System138.Error("EnvironmentMap: \uD050\uBE0C \uADF8\uB9BC\uC740 \uAC19\uC740 \uD06C\uAE30\uC758 \uC815\uC0AC\uAC01\uD615 \uC5EC\uC12F \uC7A5\uC774\uC5B4\uC57C \uD55C\uB2E4. (\uC624\uB978\uCABD, \uC67C\uCABD, \uC704, \uC544\uB798, \uC55E, \uB4A4)");
+      throw new System139.Error("EnvironmentMap: \uD050\uBE0C \uADF8\uB9BC\uC740 \uAC19\uC740 \uD06C\uAE30\uC758 \uC815\uC0AC\uAC01\uD615 \uC5EC\uC12F \uC7A5\uC774\uC5B4\uC57C \uD55C\uB2E4. (\uC624\uB978\uCABD, \uC67C\uCABD, \uC704, \uC544\uB798, \uC55E, \uB4A4)");
     }
     const environmentMap = new _EnvironmentMap(webGL2RenderingContext, EnvironmentSource.cube, null, options);
     environmentMap.#uploadSourceTexture(webGL2RenderingContext.TEXTURE_CUBE_MAP, size, size, true, () => {
@@ -57944,7 +58378,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
     this.#requestedResolution = resolution > 0 ? readReflectionResolution(resolution) : 0;
   }
   setUpdateStepCount(updateStepCount) {
-    this.#updateStepCount = System138.Math.max(0, System138.Math.floor(updateStepCount));
+    this.#updateStepCount = System139.Math.max(0, System139.Math.floor(updateStepCount));
   }
   getUpdateStepCount() {
     return this.#updateStepCount;
@@ -57956,7 +58390,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
     return !this.#isDestroyed && this.#sphericalHarmonics !== null && this.#buildState === null && !this.#isReflectionOutdated();
   }
   build() {
-    this.update(System138.Number.POSITIVE_INFINITY);
+    this.update(System139.Number.POSITIVE_INFINITY);
   }
   update(stepCount = 1) {
     if (this.#isDestroyed) {
@@ -57988,20 +58422,20 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
     if (this.#sky !== null && this.#sky.isSunFollowing()) {
       const sunDirection = lightEnvironment.getSunDirection();
       const rotation = lightEnvironment.getEnvironmentRotation();
-      const cosine = System138.Math.cos(rotation);
-      const sine = System138.Math.sin(rotation);
+      const cosine = System139.Math.cos(rotation);
+      const sine = System139.Math.sin(rotation);
       this.#sky.applySunDirection([sunDirection[0] * cosine - sunDirection[2] * sine, sunDirection[1], sunDirection[0] * sine + sunDirection[2] * cosine]);
     }
     try {
       if (lightEnvironment.isReflectionEnabled() || lightEnvironment.getSkyBlur() > 0) {
-        this.update(this.#updateStepCount > 0 ? this.#updateStepCount : System138.Number.POSITIVE_INFINITY);
+        this.update(this.#updateStepCount > 0 ? this.#updateStepCount : System139.Number.POSITIVE_INFINITY);
       } else {
         this.#updateIrradiance();
       }
     } catch (error) {
       if (reportShaderBuildFailure(this.#webGL2RenderingContext, "EnvironmentMap", error)) {
         this.#isFailureReported = true;
-        System138.console.error("EnvironmentMap: \uD658\uACBD\uB9F5\uC744 \uC9D3\uC9C0 \uBABB\uD588\uB2E4.", error);
+        System139.console.error("EnvironmentMap: \uD658\uACBD\uB9F5\uC744 \uC9D3\uC9C0 \uBABB\uD588\uB2E4.", error);
       }
     }
   }
@@ -58042,7 +58476,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
   }
   #drawSource(texture, size, skyValues) {
     const isEquirectangular = this.#sourceKind === EnvironmentSource.equirectangular;
-    const sourceLevel = System138.Math.min(this.#sourceLevelCount - 1, System138.Math.max(0, System138.Math.log2(System138.Math.max(1, this.#sourceSize) / (isEquirectangular ? 4 * size : size))));
+    const sourceLevel = System139.Math.min(this.#sourceLevelCount - 1, System139.Math.max(0, System139.Math.log2(System139.Math.max(1, this.#sourceSize) / (isEquirectangular ? 4 * size : size))));
     for (let face = 0; face < 6; ++face) {
       const target = { texture, size, level: 0, face };
       if (this.#sourceKind === EnvironmentSource.sky) {
@@ -58086,7 +58520,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
       webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_CUBE_MAP);
     } else {
       const faceIndex = buildState.stepIndex - 1;
-      const level = System138.Math.floor(faceIndex / 6);
+      const level = System139.Math.floor(faceIndex / 6);
       const face = faceIndex % 6;
       const faceTarget = { texture: target.texture, size: target.resolution, level, face };
       if (level === 0) {
@@ -58127,7 +58561,7 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
     webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
     this.#sourceTexture = webGL2RenderingContext.createTexture();
     this.#sourceSize = width;
-    this.#sourceLevelCount = isMipmapped ? readFullLevelCount(System138.Math.max(width, height)) : 1;
+    this.#sourceLevelCount = isMipmapped ? readFullLevelCount(System139.Math.max(width, height)) : 1;
     webGL2RenderingContext.bindTexture(target, this.#sourceTexture);
     uploadCallback();
     if (isMipmapped) {
@@ -58144,14 +58578,14 @@ var EnvironmentMap = class _EnvironmentMap extends Object2 {
   }
   #uploadImage(target, image) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
-    if (System138.ArrayBuffer.isView(image.data)) {
-      webGL2RenderingContext.texImage2D(target, 0, webGL2RenderingContext.SRGB8_ALPHA8, image.width, image.height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System138.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength));
+    if (System139.ArrayBuffer.isView(image.data)) {
+      webGL2RenderingContext.texImage2D(target, 0, webGL2RenderingContext.SRGB8_ALPHA8, image.width, image.height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System139.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength));
       return;
     }
     webGL2RenderingContext.texImage2D(target, 0, webGL2RenderingContext.SRGB8_ALPHA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, image);
   }
 };
-var System139 = globalThis;
+var System140 = globalThis;
 var SKY_VERTEX_BODY = `out vec3 skyDirection;
 void main() {
 	vec2 position = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
@@ -58206,7 +58640,7 @@ var SkyRenderer = class _SkyRenderer {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#colorSpace = colorSpace;
     this.#vertexArray = webGL2RenderingContext.createVertexArray();
-    this.#programTable = new System139.Map();
+    this.#programTable = new System140.Map();
   }
   destroy() {
     for (const shaderProgram of this.#programTable.values()) {
@@ -58235,7 +58669,7 @@ var SkyRenderer = class _SkyRenderer {
     shaderProgram.useProgram();
     const rotation = lightEnvironment.getEnvironmentRotation();
     const level = isFiltered ? skyBlur * (1.7 - 0.7 * skyBlur) * (environmentMap.getReflectionLevelCount() - 1) : 0;
-    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("skySettings"), System139.Math.cos(rotation), System139.Math.sin(rotation), lightEnvironment.getEnvironmentExposure(), level);
+    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("skySettings"), System140.Math.cos(rotation), System140.Math.sin(rotation), lightEnvironment.getEnvironmentExposure(), level);
     if (sourceKind === EnvironmentSource.sky) {
       webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("proceduralSky"), environmentMap.getSky().readUniformValues());
     } else {
@@ -58258,7 +58692,7 @@ var SkyRenderer = class _SkyRenderer {
     }
   }
 };
-var System140 = globalThis;
+var System141 = globalThis;
 var TOON_MAXIMUM_JOINTS = JOINT_BLOCK_MAXIMUM;
 var TOON_MAXIMUM_MORPH_TARGETS = MORPH_TARGET_MAXIMUM;
 var TOON_INSTANCE_FLOAT_COUNT = 20;
@@ -58285,10 +58719,10 @@ var HAIR_DEPTH_TEXTURE_UNIT = 27;
 var UV_MOTION_MASK_TEXTURE_UNIT = 29;
 var MESH_TEXTURE_UNIT_LIST = [BASE_COLOR_TEXTURE_UNIT, EMISSIVE_TEXTURE_UNIT, DECAL_TEXTURE_UNIT, ANGEL_RING_TEXTURE_UNIT, NORMAL_TEXTURE_UNIT, MASK_TEXTURE_UNIT, SHADE_COLOR_TEXTURE_UNIT, FACE_SHADOW_TEXTURE_UNIT, CONTROL_TEXTURE_UNIT, MATCAP_NORMAL_TEXTURE_UNIT, HATCHING_TEXTURE_UNIT, RAMP_TEXTURE_UNIT, MATCAP_TEXTURE_UNIT];
 var MORPH_WEIGHT_EPSILON = 1e-4;
-var LIGHT_COLOR_SCALE = System140.Math.fround(3.14159265);
+var LIGHT_COLOR_SCALE = System141.Math.fround(3.14159265);
 var TOON_MAXIMUM_MATERIAL_TEXTURES = 8;
 var TOON_ATTRIBUTE_LOCATIONS = ATTRIBUTE_LOCATIONS_3D;
-var ToonProgramKind = System140.Object.freeze({ solid: "solid", outline: "outline", depth: "depth", fakeShadow: "fakeShadow", hairShadow: "hairShadow" });
+var ToonProgramKind = System141.Object.freeze({ solid: "solid", outline: "outline", depth: "depth", fakeShadow: "fakeShadow", hairShadow: "hairShadow" });
 var FRAME_BLOCK_CHUNK = `layout(std140) uniform ToonFrame {
 	mat4 viewProjectionMatrix;
 	mat4 lightViewProjectionMatrix;
@@ -58626,7 +59060,7 @@ var TOON_OUTLINE_FEATURE_BASE_COLOR = 4;
 var TOON_OUTLINE_FEATURE_DISSOLVE = 8;
 var TOON_OUTLINE_FEATURE_VERTEX_DEPTH = 16;
 var TOON_OUTLINE_FEATURE_UV_MOTION = 32;
-var TOON_OUTLINE_FEATURE_BIT_TABLE = System140.Object.freeze({ outlineWidthTexture: TOON_OUTLINE_FEATURE_WIDTH_TEXTURE, outlineColorTexture: TOON_OUTLINE_FEATURE_COLOR_TEXTURE, outlineBaseColor: TOON_OUTLINE_FEATURE_BASE_COLOR, dissolve: TOON_OUTLINE_FEATURE_DISSOLVE, outlineVertexDepth: TOON_OUTLINE_FEATURE_VERTEX_DEPTH, uvMotion: TOON_OUTLINE_FEATURE_UV_MOTION });
+var TOON_OUTLINE_FEATURE_BIT_TABLE = System141.Object.freeze({ outlineWidthTexture: TOON_OUTLINE_FEATURE_WIDTH_TEXTURE, outlineColorTexture: TOON_OUTLINE_FEATURE_COLOR_TEXTURE, outlineBaseColor: TOON_OUTLINE_FEATURE_BASE_COLOR, dissolve: TOON_OUTLINE_FEATURE_DISSOLVE, outlineVertexDepth: TOON_OUTLINE_FEATURE_VERTEX_DEPTH, uvMotion: TOON_OUTLINE_FEATURE_UV_MOTION });
 var TOON_DEPTH_FEATURE_LIST = ["dissolve", "uvMotion"];
 var DEPTH_VARIANT_ALPHA_TEST = 1;
 var DEPTH_VARIANT_DISSOLVE = 2;
@@ -58669,7 +59103,7 @@ function readRampFeatureMask(lightResponse, hasRampTexture, isSpecular) {
 }
 __name(readRampFeatureMask, "readRampFeatureMask");
 function readAmbientOcclusionColorValue(color) {
-  return [0, 1, 2].map((channel) => System140.Math.max(0, System140.Math.min(1, color[channel])));
+  return [0, 1, 2].map((channel) => System141.Math.max(0, System141.Math.min(1, color[channel])));
 }
 __name(readAmbientOcclusionColorValue, "readAmbientOcclusionColorValue");
 function isAmbientOcclusionColorUsed(color, isMultiBounce) {
@@ -58702,6 +59136,9 @@ function readPointFeatureMask(lightEnvironment) {
   if (pointLightCount <= 0) {
     return TOON_LIGHT_FEATURE_POINT_BITS;
   }
+  if (lightEnvironment.isPointLightListed()) {
+    return TOON_LIGHT_FEATURE_POINT_LIGHTS | TOON_LIGHT_FEATURE_POINT_BITS;
+  }
   let mask = TOON_LIGHT_FEATURE_POINT_LIGHTS;
   for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
     const pointLight = pointLights[lightIndex];
@@ -58725,6 +59162,14 @@ function readWidePointFeatureMask(lightFeatureMask) {
   return lightFeatureMask | TOON_LIGHT_FEATURE_POINT_BITS;
 }
 __name(readWidePointFeatureMask, "readWidePointFeatureMask");
+function readPointLightBounds(mesh) {
+  return mesh.probeBounds !== null && mesh.probeBounds !== void 0 ? mesh.probeBounds : mesh;
+}
+__name(readPointLightBounds, "readPointLightBounds");
+function readListedVariantKey(featureMask, lightFeatureMask) {
+  return -1 - (featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask);
+}
+__name(readListedVariantKey, "readListedVariantKey");
 function readRemovedPointParts(lightFeatureMask) {
   return ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_LIGHTS) !== 0 ? LIGHT_UPLOAD_NO_POINT_LIGHTS : 0) | ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_SPOT) !== 0 ? LIGHT_UPLOAD_NO_POINT_SPOT : 0) | ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_DECAY) !== 0 ? LIGHT_UPLOAD_NO_POINT_DECAY : 0) | ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_RANGE) !== 0 ? LIGHT_UPLOAD_NO_POINT_RANGE : 0);
 }
@@ -58750,8 +59195,8 @@ function applyShadowFilterFeatureBits(lightFeatureMask, shadowFilter) {
 }
 __name(applyShadowFilterFeatureBits, "applyShadowFilterFeatureBits");
 function readQualityFeatureMasks(toonFeatureMask) {
-  const value = typeof toonFeatureMask === "number" && System140.Number.isFinite(toonFeatureMask) && toonFeatureMask > 0 ? System140.Math.floor(toonFeatureMask) : 0;
-  const masks = Shader.readVariantKeywordMasks(System140.Math.min(value, System140.Number.MAX_SAFE_INTEGER));
+  const value = typeof toonFeatureMask === "number" && System141.Number.isFinite(toonFeatureMask) && toonFeatureMask > 0 ? System141.Math.floor(toonFeatureMask) : 0;
+  const masks = Shader.readVariantKeywordMasks(System141.Math.min(value, System141.Number.MAX_SAFE_INTEGER));
   let drawMask = masks.materialKeywordMask & (TOON_DRAW_FEATURE_ALL | TOON_DRAW_FEATURE_ADDED) & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
   let lightMask = masks.sceneKeywordMask & (TOON_LIGHT_FEATURE_ALL | TOON_LIGHT_FEATURE_ADDED) & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
   if ((lightMask & TOON_LIGHT_FEATURE_RAMP_TEXTURE) !== 0) {
@@ -58782,8 +59227,8 @@ ShaderLibrary.register(TOON_SHADER);
 var TOON_DRAW_FEATURE_ALL = TOON_SHADER.getFullMaterialKeywordMask() & ~TOON_DRAW_FEATURE_ADDED;
 var TOON_LIGHT_FEATURE_ALL = TOON_SHADER.getFullSceneKeywordMask() & ~TOON_LIGHT_FEATURE_ADDED;
 var TOON_DRAW_FEATURE_BIT_LIST = TOON_DRAW_FEATURE_LIST.map((name) => TOON_SHADER.readMaterialKeywordBit(name));
-var TOON_DRAW_FEATURE_BIT_TABLE = System140.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, TOON_DRAW_FEATURE_BIT_LIST[index]]));
-var TOON_LIGHT_FEATURE_BIT_TABLE = System140.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name) => [name, TOON_SHADER.readSceneKeywordBit(name)]));
+var TOON_DRAW_FEATURE_BIT_TABLE = System141.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, TOON_DRAW_FEATURE_BIT_LIST[index]]));
+var TOON_LIGHT_FEATURE_BIT_TABLE = System141.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name) => [name, TOON_SHADER.readSceneKeywordBit(name)]));
 var TOON_AMBIENT_OCCLUSION_SAMPLER_NAME = "ambientOcclusionTexture";
 var TOON_MAXIMUM_SOLID_SAMPLERS = SHADER_MAXIMUM_SAMPLERS;
 function readBuiltinSamplerCount(featureMask, lightFeatureMask) {
@@ -58804,7 +59249,7 @@ function readToonSolidSamplerCount(material, isAmbientOcclusion = false, disable
   let lightFeatureMask = TOON_LIGHT_FEATURE_ALL;
   for (const feature of enabledFeatures) {
     if (!TOON_ADDED_FEATURE_LIST.includes(feature)) {
-      throw new System140.Error(`unknown toon shader added feature: ${feature}`);
+      throw new System141.Error(`unknown toon shader added feature: ${feature}`);
     }
   }
   for (const feature of readActiveAddedFeatures(enabledFeatures, disabledFeatures)) {
@@ -58820,7 +59265,7 @@ function readToonSolidSamplerCount(material, isAmbientOcclusion = false, disable
     } else if (TOON_LIGHT_FEATURE_BIT_TABLE[feature] !== void 0) {
       lightFeatureMask &= ~TOON_LIGHT_FEATURE_BIT_TABLE[feature];
     } else {
-      throw new System140.Error(`unknown toon shader feature: ${feature}`);
+      throw new System141.Error(`unknown toon shader feature: ${feature}`);
     }
   }
   return readMaterialSamplerCount(material) + readBuiltinSamplerCount(featureMask, lightFeatureMask) + (isAmbientOcclusion ? 1 : 0);
@@ -59652,7 +60097,7 @@ var TOON_LOD_FADE_MAIN_TEXT = "\nvoid main() {\n";
 function insertLodFadeDither(fragmentShader) {
   const mainIndex = fragmentShader.lastIndexOf(TOON_LOD_FADE_MAIN_TEXT);
   if (mainIndex < 0) {
-    throw new System140.Error("toon fragment shader has no main for the LOD fade dither");
+    throw new System141.Error("toon fragment shader has no main for the LOD fade dither");
   }
   const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
   return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "	applyLodFade();\n" + fragmentShader.slice(bodyIndex);
@@ -59680,7 +60125,7 @@ function insertAddedFeatures(fragmentBody, enabledFeatures, glslTable = TOON_ADD
     }
     const anchorIndex = body.indexOf(glsl.anchor);
     if (anchorIndex < 0 || body.indexOf(glsl.anchor, anchorIndex + 1) >= 0) {
-      throw new System140.Error(`toon fragment shader has no single anchor for the feature: ${glsl.feature}`);
+      throw new System141.Error(`toon fragment shader has no single anchor for the feature: ${glsl.feature}`);
     }
     body = body.slice(0, anchorIndex) + glsl.text + body.slice(anchorIndex + glsl.anchor.length);
   }
@@ -59697,7 +60142,7 @@ function insertOutlineFeatures(vertexBody, fragmentShader, outlineFeatures) {
   }
   if (outlineFeatures.includes("uvMotion")) {
     const motionFeatureTable = { outlineWidthTexture: ["outlineWidthUvMotion"], outlineColorTexture: ["outlineSurfaceUvMotion", "outlineColorUvMotion"], outlineBaseColor: ["outlineSurfaceUvMotion", "outlineBaseUvMotion"] };
-    for (const [feature, motionFeatures] of System140.Object.entries(motionFeatureTable)) {
+    for (const [feature, motionFeatures] of System141.Object.entries(motionFeatureTable)) {
       if (outlineFeatures.includes(feature)) {
         featureList.push(...motionFeatures);
       }
@@ -59710,18 +60155,18 @@ function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion 
   const featureList = disabledFeatures;
   for (const feature of depthFeatures) {
     if (!TOON_DEPTH_FEATURE_LIST.includes(feature)) {
-      throw new System140.Error(`unknown toon shader depth feature: ${feature}`);
+      throw new System141.Error(`unknown toon shader depth feature: ${feature}`);
     }
   }
   for (const feature of outlineFeatures) {
     if (!TOON_OUTLINE_FEATURE_LIST.includes(feature)) {
-      throw new System140.Error(`unknown toon shader outline feature: ${feature}`);
+      throw new System141.Error(`unknown toon shader outline feature: ${feature}`);
     }
   }
   let fragmentDefines = isAmbientOcclusion ? "#define TOON_AMBIENT_OCCLUSION\n" : "";
   for (const feature of enabledFeatures) {
     if (!TOON_ADDED_FEATURE_LIST.includes(feature)) {
-      throw new System140.Error(`unknown toon shader added feature: ${feature}`);
+      throw new System141.Error(`unknown toon shader added feature: ${feature}`);
     }
   }
   for (const feature of featureList) {
@@ -59730,7 +60175,7 @@ function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion 
     }
     const defineName = TOON_FEATURE_DEFINE_TABLE[feature];
     if (defineName === void 0) {
-      throw new System140.Error(`unknown toon shader feature: ${feature}`);
+      throw new System141.Error(`unknown toon shader feature: ${feature}`);
     }
     fragmentDefines += `#define ${defineName}
 `;
@@ -59747,7 +60192,7 @@ ${fragmentDefines}`) : solidFragmentHead;
   const readSurfaceFragment = __name((fragmentShader) => exactChunks !== null ? liftSurfaceFields(fragmentShader, "ToonSurface") : fragmentShader, "readSurfaceFragment");
   const instanceChunk = instanceLayout !== null ? instanceLayout.readDeclarationSource() : "";
   const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + (isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK) + vertexChunk;
-  const attributeLocationTable = System140.Object.assign({}, TOON_ATTRIBUTE_LOCATIONS);
+  const attributeLocationTable = System141.Object.assign({}, TOON_ATTRIBUTE_LOCATIONS);
   if (instanceLayout !== null) {
     for (const attribute of instanceLayout.getAttributes()) {
       if (attribute.location >= 0) {
@@ -59771,17 +60216,17 @@ function composeDepthOverlaySources(depthSources, pass) {
   const fragmentShader = depthSources.fragmentShader;
   const mainIndex = vertexShader.lastIndexOf("void main() {\n");
   if (mainIndex < 0 || !vertexShader.includes(FAKE_SHADOW_POSITION_ANCHOR) || !fragmentShader.includes(FAKE_SHADOW_FRAGMENT_ANCHOR) || !fragmentShader.endsWith("}\n")) {
-    throw new System140.Error("depth shader has no anchor for the fake shadow");
+    throw new System141.Error("depth shader has no anchor for the fake shadow");
   }
   const isHairShadow = pass === ShaderPass.hairShadow;
   return { vertexShader: vertexShader.slice(0, mainIndex) + (isHairShadow ? "" : "uniform vec3 fakeShadowShift;\n") + vertexShader.slice(mainIndex).replace(FAKE_SHADOW_POSITION_ANCHOR, () => isHairShadow ? HAIR_SHADOW_POSITION_GLSL : FAKE_SHADOW_POSITION_GLSL), fragmentShader: fragmentShader.slice(0, -2).replace(FAKE_SHADOW_FRAGMENT_ANCHOR, () => isHairShadow ? HAIR_SHADOW_FRAGMENT_HEAD_GLSL : FAKE_SHADOW_FRAGMENT_HEAD_GLSL) + (isHairShadow ? HAIR_SHADOW_FRAGMENT_END_GLSL : FAKE_SHADOW_FRAGMENT_END_GLSL), attributeLocationTable: depthSources.attributeLocationTable };
 }
 __name(composeDepthOverlaySources, "composeDepthOverlaySources");
-var meshOverlayShaderTable = new System140.WeakMap();
+var meshOverlayShaderTable = new System141.WeakMap();
 function readMeshOverlayShader(shader) {
   let overlayShader = meshOverlayShaderTable.get(shader);
   if (overlayShader === void 0) {
-    overlayShader = new Shader({ name: `${shader.getName()}/shadowOverlay`, passList: [ShaderPass.fakeShadow, ShaderPass.hairShadow], composeSources: __name((request) => composeDepthOverlaySources(shader.readProgramSources(System140.Object.assign({}, request, { pass: ShaderPass.shadowCaster })), request.pass), "composeSources") });
+    overlayShader = new Shader({ name: `${shader.getName()}/shadowOverlay`, passList: [ShaderPass.fakeShadow, ShaderPass.hairShadow], composeSources: __name((request) => composeDepthOverlaySources(shader.readProgramSources(System141.Object.assign({}, request, { pass: ShaderPass.shadowCaster })), request.pass), "composeSources") });
     meshOverlayShaderTable.set(shader, overlayShader);
   }
   return overlayShader;
@@ -59927,14 +60372,14 @@ var DRAW_PART_OUTLINE = 1;
 var DRAW_PART_BODY = 2;
 var DRAW_PART_ALL = 3;
 var DRAW_PART_FAKE_SHADOW = 4;
-var WHITE_COLOR2 = System140.Object.freeze([1, 1, 1, 1]);
-var BLACK_COLOR = System140.Object.freeze([0, 0, 0]);
-var IDENTITY_UV_TRANSFORM3 = System140.Object.freeze([0, 0, 1, 1]);
-var HATCHING_LEVELS = System140.Object.freeze([0.75, 0.5, 0.25, 0]);
-var ZERO_SCROLL = System140.Object.freeze([0, 0]);
-var FAKE_SHADOW_COLOR = System140.Object.freeze([0.8, 0.7, 0.75]);
+var WHITE_COLOR2 = System141.Object.freeze([1, 1, 1, 1]);
+var BLACK_COLOR = System141.Object.freeze([0, 0, 0]);
+var IDENTITY_UV_TRANSFORM3 = System141.Object.freeze([0, 0, 1, 1]);
+var HATCHING_LEVELS = System141.Object.freeze([0.75, 0.5, 0.25, 0]);
+var ZERO_SCROLL = System141.Object.freeze([0, 0]);
+var FAKE_SHADOW_COLOR = System141.Object.freeze([0.8, 0.7, 0.75]);
 var FAKE_SHADOW_OFFSET = 0.02;
-var FAKE_SHADOW_DIRECTION = System140.Object.freeze([0, 0, 0]);
+var FAKE_SHADOW_DIRECTION = System141.Object.freeze([0, 0, 0]);
 var FAKE_SHADOW_SUN_DIRECTION = [0, -1, 0];
 var HAIR_SHADOW_DRAW_COVER = 0;
 var HAIR_SHADOW_DRAW_MARK = 1;
@@ -59942,21 +60387,24 @@ var HAIR_SHADOW_DRAW_CAST = 2;
 var HAIR_SHADOW_CAST_STENCIL = new StencilState({ reference: HAIR_SHADOW_STENCIL_BIT, compare: CompareFunction.equal, passOperation: StencilOperation.zero, readMask: HAIR_SHADOW_STENCIL_BIT, writeMask: HAIR_SHADOW_STENCIL_BIT });
 var HAIR_SHADOW_POLYGON_OFFSET_FACTOR = -0.1;
 var HAIR_SHADOW_POLYGON_OFFSET_UNITS = -8;
-var FACE_FORWARD = System140.Object.freeze([0, 0, 1]);
-var FACE_RIGHT = System140.Object.freeze([1, 0, 0]);
-var HAIR_HIGHLIGHT_SECONDARY_COLOR = System140.Object.freeze([1, 0.9, 0.8]);
+var FACE_FORWARD = System141.Object.freeze([0, 0, 1]);
+var FACE_RIGHT = System141.Object.freeze([1, 0, 0]);
+var HAIR_HIGHLIGHT_SECONDARY_COLOR = System141.Object.freeze([1, 0.9, 0.8]);
 var IDENTITY_ELEMENTS2 = new Matrix4().getElements();
 var INSTANCE_BUFFER_SPHERE2 = [0, 0, 0, 0];
+var POINT_LIGHT_SPHERE = [0, 0, 0, 0];
+var POINT_LIGHT_LIST_VALUES = [0, 0, 0, 0];
+var PLACED_POINT_LIGHTS = new System141.Int32Array(TOON_MAXIMUM_POINT_LIGHTS);
 var PROBE_SPHERE = [0, 0, 0, 0];
 var PROBE_SELECTION = { first: null, second: null };
 var PROBE_FEATURES = { isLightProbe: false, isReflectionProbe: false, isBlending: false, isLightmap: false };
-var DEFAULT_LIGHTMAP_SCALE_OFFSET = System140.Object.freeze([1, 1, 0, 0]);
+var DEFAULT_LIGHTMAP_SCALE_OFFSET = System141.Object.freeze([1, 1, 0, 0]);
 var BAKED_POINT_LIGHT_MASK = 255;
 var PROBE_BATCH_KEY_SCALE = 1048576;
 var SUN_OVERRIDE_DIRECTION = [0, -1, 0];
 var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], [], [], [], [], [], [], [], [], [], [], []];
-var EMPTY_DRAWABLE_OPTIONS_LIST = System140.Object.freeze([]);
-var EMPTY_OPTIONS = System140.Object.freeze({});
+var EMPTY_DRAWABLE_OPTIONS_LIST = System141.Object.freeze([]);
+var EMPTY_OPTIONS = System141.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR2;
   const emissiveColor = options.emissiveColor !== void 0 ? options.emissiveColor : BLACK_COLOR;
@@ -59991,7 +60439,7 @@ function writeMaterialBlockValues(values, options) {
   values[24] = isTextureGiven(options.baseColorTexture) ? 1 : 0;
   values[25] = isTextureGiven(options.emissiveTexture) ? 1 : 0;
   values[26] = isTextureGiven(options.decalTexture) ? 1 : 0;
-  values[27] = options.tintAmount !== void 0 && options.tintAmount !== null ? System140.Math.max(0, System140.Math.min(1, options.tintAmount)) : -1;
+  values[27] = options.tintAmount !== void 0 && options.tintAmount !== null ? System141.Math.max(0, System141.Math.min(1, options.tintAmount)) : -1;
   values[28] = isTextureGiven(options.matcapTexture) ? 1 : 0;
   values[29] = options.matcapStrength !== void 0 ? options.matcapStrength : 1;
   values[30] = options.matcapBlend === ToonMatcapBlend.add ? 1 : 0;
@@ -60000,8 +60448,8 @@ function writeMaterialBlockValues(values, options) {
   values[33] = angelRingColor[1];
   values[34] = angelRingColor[2];
   values[35] = options.glowScale !== void 0 ? options.glowScale : 1;
-  values[36] = options.specularScale !== void 0 ? System140.Math.max(0, options.specularScale) : 1;
-  values[37] = options.rimScale !== void 0 ? System140.Math.max(0, options.rimScale) : 1;
+  values[36] = options.specularScale !== void 0 ? System141.Math.max(0, options.specularScale) : 1;
+  values[37] = options.rimScale !== void 0 ? System141.Math.max(0, options.rimScale) : 1;
   values[38] = options.colorScale !== void 0 ? options.colorScale : 1;
   values[39] = options.softEdge !== void 0 ? options.softEdge : 0;
   values[40] = options.alphaCutoff !== void 0 ? options.alphaCutoff : 0;
@@ -60010,14 +60458,14 @@ function writeMaterialBlockValues(values, options) {
   values[43] = options.shadeOffset !== void 0 ? options.shadeOffset : 0;
   values[44] = isTextureGiven(options.normalTexture) ? isTwoChannelTexture(options.normalTexture) ? 2 : 1 : 0;
   values[45] = options.normalScale !== void 0 ? options.normalScale : 1;
-  values[46] = options.boxProjectionScale !== void 0 ? System140.Math.max(0, options.boxProjectionScale) : 0;
+  values[46] = options.boxProjectionScale !== void 0 ? System141.Math.max(0, options.boxProjectionScale) : 0;
   values[47] = readShadeGradeStrength(options);
   values[48] = isTextureGiven(options.maskTexture) ? 1 : 0;
-  values[49] = options.minimumBrightness !== void 0 ? System140.Math.max(0, options.minimumBrightness) : 0;
+  values[49] = options.minimumBrightness !== void 0 ? System141.Math.max(0, options.minimumBrightness) : 0;
   values[50] = isTextureGiven(options.shadeColorTexture) ? 1 : 0;
   values[51] = options.shadeColorBlend === ToonShadeColorBlend.replace ? 1 : 0;
   writeUnitVector(values, 52, options.faceForward !== void 0 ? options.faceForward : FACE_FORWARD, FACE_FORWARD);
-  values[55] = options.faceShadowSoftness !== void 0 ? System140.Math.max(1e-4, options.faceShadowSoftness) : 0.02;
+  values[55] = options.faceShadowSoftness !== void 0 ? System141.Math.max(1e-4, options.faceShadowSoftness) : 0.02;
   writeUnitVector(values, 56, options.faceRight !== void 0 ? options.faceRight : FACE_RIGHT, FACE_RIGHT);
   values[59] = isTextureGiven(options.faceShadowTexture) ? 1 : 0;
   const hairHighlightColor = options.hairHighlightColor !== void 0 ? options.hairHighlightColor : WHITE_COLOR2;
@@ -60026,23 +60474,23 @@ function writeMaterialBlockValues(values, options) {
   values[60] = hairHighlightColor[0];
   values[61] = hairHighlightColor[1];
   values[62] = hairHighlightColor[2];
-  values[63] = options.hairHighlightStrength !== void 0 ? System140.Math.max(0, options.hairHighlightStrength) : 0;
+  values[63] = options.hairHighlightStrength !== void 0 ? System141.Math.max(0, options.hairHighlightStrength) : 0;
   values[64] = hairHighlightSecondaryColor[0];
   values[65] = hairHighlightSecondaryColor[1];
   values[66] = hairHighlightSecondaryColor[2];
-  values[67] = options.hairHighlightSecondaryStrength !== void 0 ? System140.Math.max(0, options.hairHighlightSecondaryStrength) : 0;
-  values[68] = options.hairHighlightExponent !== void 0 ? System140.Math.max(1e-4, options.hairHighlightExponent) : 80;
+  values[67] = options.hairHighlightSecondaryStrength !== void 0 ? System141.Math.max(0, options.hairHighlightSecondaryStrength) : 0;
+  values[68] = options.hairHighlightExponent !== void 0 ? System141.Math.max(1e-4, options.hairHighlightExponent) : 80;
   values[69] = options.hairHighlightShift !== void 0 ? options.hairHighlightShift : 0.1;
-  values[70] = options.hairHighlightSecondaryExponent !== void 0 ? System140.Math.max(1e-4, options.hairHighlightSecondaryExponent) : 20;
+  values[70] = options.hairHighlightSecondaryExponent !== void 0 ? System141.Math.max(1e-4, options.hairHighlightSecondaryExponent) : 20;
   values[71] = options.hairHighlightSecondaryShift !== void 0 ? options.hairHighlightSecondaryShift : -0.1;
-  values[72] = options.hairHighlightFeather !== void 0 ? System140.Math.max(1e-4, options.hairHighlightFeather) : 0.1;
+  values[72] = options.hairHighlightFeather !== void 0 ? System141.Math.max(1e-4, options.hairHighlightFeather) : 0.1;
   values[73] = options.hairTangentAxis === "u" ? 1 : 0;
   values[74] = isHairHighlighted ? readHairShiftScale(options) : 0;
   values[75] = readMaximumBrightness(options);
 }
 __name(writeMaterialBlockValues, "writeMaterialBlockValues");
 function writeUnitVector(values, offset, vector, fallback) {
-  const length = System140.Math.sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+  const length = System141.Math.sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
   const source = length > 0 ? vector : fallback;
   const scale = length > 0 ? 1 / length : 1;
   values[offset] = source[0] * scale;
@@ -60068,19 +60516,19 @@ __name(readControlTexture, "readControlTexture");
 function readHairShiftScale(options) {
   if (isTextureGiven(options.controlTexture)) {
     const hairShiftScale = options.hairShiftScale;
-    return typeof hairShiftScale === "number" && System140.Number.isFinite(hairShiftScale) ? hairShiftScale : 0;
+    return typeof hairShiftScale === "number" && System141.Number.isFinite(hairShiftScale) ? hairShiftScale : 0;
   }
   return isTextureGiven(options.hairShiftTexture) ? 1 : 0;
 }
 __name(readHairShiftScale, "readHairShiftScale");
 function readShadeGradeStrength(options) {
   const shadeGradeStrength = options.shadeGradeStrength;
-  return isTextureGiven(options.maskTexture) && typeof shadeGradeStrength === "number" && System140.Number.isFinite(shadeGradeStrength) && shadeGradeStrength > 0 ? shadeGradeStrength : 0;
+  return isTextureGiven(options.maskTexture) && typeof shadeGradeStrength === "number" && System141.Number.isFinite(shadeGradeStrength) && shadeGradeStrength > 0 ? shadeGradeStrength : 0;
 }
 __name(readShadeGradeStrength, "readShadeGradeStrength");
 function readMaximumBrightness(options) {
   const maximumBrightness = options.maximumBrightness;
-  return typeof maximumBrightness === "number" && System140.Number.isFinite(maximumBrightness) && maximumBrightness > 0 ? maximumBrightness : 0;
+  return typeof maximumBrightness === "number" && System141.Number.isFinite(maximumBrightness) && maximumBrightness > 0 ? maximumBrightness : 0;
 }
 __name(readMaximumBrightness, "readMaximumBrightness");
 function readVertexDetailChannelIndex(channel) {
@@ -60100,7 +60548,7 @@ function readVertexDetailChannelIndex(channel) {
 __name(readVertexDetailChannelIndex, "readVertexDetailChannelIndex");
 function readVertexShadeOffsetScale(options) {
   const scale = options.vertexShadeOffsetScale;
-  return typeof scale === "number" && System140.Number.isFinite(scale) ? scale : 1;
+  return typeof scale === "number" && System141.Number.isFinite(scale) ? scale : 1;
 }
 __name(readVertexShadeOffsetScale, "readVertexShadeOffsetScale");
 function readVertexShadeOffsetChannel(options) {
@@ -60109,7 +60557,7 @@ function readVertexShadeOffsetChannel(options) {
 __name(readVertexShadeOffsetChannel, "readVertexShadeOffsetChannel");
 function readVertexDiffuseStrength(options) {
   const strength = options.vertexDiffuseStrength;
-  return typeof strength === "number" && System140.Number.isFinite(strength) ? System140.Math.min(1, System140.Math.max(0, strength)) : 1;
+  return typeof strength === "number" && System141.Number.isFinite(strength) ? System141.Math.min(1, System141.Math.max(0, strength)) : 1;
 }
 __name(readVertexDiffuseStrength, "readVertexDiffuseStrength");
 function readVertexDiffuseChannel(options) {
@@ -60124,7 +60572,7 @@ function readSunDirectionOverride(options) {
   const x = direction[0];
   const y = direction[1];
   const z = direction[2];
-  if (!System140.Number.isFinite(x) || !System140.Number.isFinite(y) || !System140.Number.isFinite(z) || x * x + y * y + z * z <= 0) {
+  if (!System141.Number.isFinite(x) || !System141.Number.isFinite(y) || !System141.Number.isFinite(z) || x * x + y * y + z * z <= 0) {
     return null;
   }
   return direction;
@@ -60274,8 +60722,8 @@ var DRAW_STATE_CULL_MODE = 100;
 var DRAW_STATE_IS_ALPHA_IGNORED = 101;
 var DRAW_STATE_UV_MOTION = 102;
 var DRAW_STATE_COUNT = 103;
-var DISSOLVE_UNIFORM_VALUES2 = new System140.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT);
-var UV_MOTION_VALUES2 = new System140.Float64Array(UV_MOTION_FLOAT_COUNT);
+var DISSOLVE_UNIFORM_VALUES2 = new System141.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT);
+var UV_MOTION_VALUES2 = new System141.Float64Array(UV_MOTION_FLOAT_COUNT);
 function isSameBatchState(state, other) {
   const isObjectSunOverride = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null && state[DRAW_STATE_SUN_DIRECTION_SPACE] === ToonSunDirectionSpace.object;
   if (state === other) {
@@ -60333,17 +60781,17 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_ANGEL_RING_TEXTURE] = readTexture2(options.angelRingTexture);
   state[DRAW_STATE_TEXTURES] = textures !== void 0 && textures !== null ? textures : null;
   state[DRAW_STATE_OUTLINE_COLOR] = outlineColor !== void 0 && outlineColor !== null ? outlineColor : null;
-  state[DRAW_STATE_OUTLINE_WIDTH_SCALE] = outlineWidthScale !== void 0 ? System140.Math.max(0, outlineWidthScale) : 1;
+  state[DRAW_STATE_OUTLINE_WIDTH_SCALE] = outlineWidthScale !== void 0 ? System141.Math.max(0, outlineWidthScale) : 1;
   state[DRAW_STATE_OUTLINE_OFFSET_Z] = options.outlineOffsetZ !== void 0 ? options.outlineOffsetZ : 0;
   const outlineVertexDepthScale = options.outlineVertexDepthScale;
-  state[DRAW_STATE_OUTLINE_VERTEX_DEPTH_SCALE] = typeof outlineVertexDepthScale === "number" && System140.Number.isFinite(outlineVertexDepthScale) ? outlineVertexDepthScale : 1;
+  state[DRAW_STATE_OUTLINE_VERTEX_DEPTH_SCALE] = typeof outlineVertexDepthScale === "number" && System141.Number.isFinite(outlineVertexDepthScale) ? outlineVertexDepthScale : 1;
   state[DRAW_STATE_OUTLINE_WIDTH_TEXTURE] = isTextureGiven(options.outlineWidthTexture) ? options.outlineWidthTexture : null;
   state[DRAW_STATE_OUTLINE_COLOR_TEXTURE] = isTextureGiven(options.outlineColorTexture) ? options.outlineColorTexture : null;
   const outlineBaseColorBlend = options.outlineBaseColorBlend;
-  state[DRAW_STATE_OUTLINE_BASE_COLOR_BLEND] = typeof outlineBaseColorBlend === "number" && System140.Number.isFinite(outlineBaseColorBlend) ? System140.Math.max(0, System140.Math.min(1, outlineBaseColorBlend)) : 0;
+  state[DRAW_STATE_OUTLINE_BASE_COLOR_BLEND] = typeof outlineBaseColorBlend === "number" && System141.Number.isFinite(outlineBaseColorBlend) ? System141.Math.max(0, System141.Math.min(1, outlineBaseColorBlend)) : 0;
   state[DRAW_STATE_OUTLINE_BASE_COLOR_MODE] = options.outlineBaseColorMode === ToonOutlineBaseColorMode.replace ? ToonOutlineBaseColorMode.replace : ToonOutlineBaseColorMode.multiply;
   const outlineBaseColorScale = options.outlineBaseColorScale;
-  state[DRAW_STATE_OUTLINE_BASE_COLOR_SCALE] = typeof outlineBaseColorScale === "number" && System140.Number.isFinite(outlineBaseColorScale) ? System140.Math.max(0, outlineBaseColorScale) : 1;
+  state[DRAW_STATE_OUTLINE_BASE_COLOR_SCALE] = typeof outlineBaseColorScale === "number" && System141.Number.isFinite(outlineBaseColorScale) ? System141.Math.max(0, outlineBaseColorScale) : 1;
   state[DRAW_STATE_OUTLINE_FEATURE_BITS] = (state[DRAW_STATE_OUTLINE_WIDTH_TEXTURE] !== null ? TOON_OUTLINE_FEATURE_WIDTH_TEXTURE : 0) | (state[DRAW_STATE_OUTLINE_COLOR_TEXTURE] !== null ? TOON_OUTLINE_FEATURE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_OUTLINE_BASE_COLOR_BLEND] > 0 ? TOON_OUTLINE_FEATURE_BASE_COLOR : 0);
   state[DRAW_STATE_PREMULTIPLIED_OUTPUT] = blendMode !== ToonBlendMode.alpha ? 1 : 0;
   state[DRAW_STATE_IS_CULLED] = options.isCulled !== false;
@@ -60365,7 +60813,7 @@ function writeDrawState(state, options) {
   const isHairShifted = controlTexture !== null && state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] && readHairShiftScale(options) !== 0;
   const isRampRowControlled = options.rampRowFromControl === true && isTextureGiven(options.controlTexture);
   state[DRAW_STATE_PARALLAX_SCALE] = readParallaxScale(options);
-  state[DRAW_STATE_PARALLAX_OFFSET] = typeof options.parallaxOffset === "number" && System140.Number.isFinite(options.parallaxOffset) ? options.parallaxOffset : 0.5;
+  state[DRAW_STATE_PARALLAX_OFFSET] = typeof options.parallaxOffset === "number" && System141.Number.isFinite(options.parallaxOffset) ? options.parallaxOffset : 0.5;
   state[DRAW_STATE_IS_PARALLAX_HEIGHT_FROM_CONTROL] = state[DRAW_STATE_PARALLAX_SCALE] !== 0 && options.isParallaxHeightFromControl === true && isTextureGiven(options.controlTexture);
   state[DRAW_STATE_CONTROL_TEXTURE] = isHairShifted || isRampRowControlled || state[DRAW_STATE_IS_PARALLAX_HEIGHT_FROM_CONTROL] || readDissolveMaskTexture(options) !== null ? controlTexture : null;
   const dissolveModeIndex = readDissolveModeIndex(options);
@@ -60391,23 +60839,23 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_SPECULAR_RAMP_OFFSET_STRENGTH] = readSpecularRampOffsetStrength(options);
   state[DRAW_STATE_MATCAP_BLUR] = readMatcapBlur(options);
   state[DRAW_STATE_MATCAP_UV_SCALE] = readMatcapUvScale(options);
-  state[DRAW_STATE_MATCAP_UV_ROTATION] = typeof options.matcapUvRotation === "number" && System140.Number.isFinite(options.matcapUvRotation) ? options.matcapUvRotation : 0;
+  state[DRAW_STATE_MATCAP_UV_ROTATION] = typeof options.matcapUvRotation === "number" && System141.Number.isFinite(options.matcapUvRotation) ? options.matcapUvRotation : 0;
   state[DRAW_STATE_IS_MATCAP_ROLL_STABILIZED] = options.isMatcapRollStabilized === true;
   state[DRAW_STATE_IS_MATCAP_MASK_INVERTED] = options.isMatcapMaskInverted === true;
   state[DRAW_STATE_MATCAP_NORMAL_TEXTURE] = state[DRAW_STATE_MATCAP_TEXTURE] !== null && isTextureGiven(options.matcapNormalTexture) ? options.matcapNormalTexture : null;
-  state[DRAW_STATE_MATCAP_NORMAL_SCALE] = typeof options.matcapNormalScale === "number" && System140.Number.isFinite(options.matcapNormalScale) ? options.matcapNormalScale : 1;
+  state[DRAW_STATE_MATCAP_NORMAL_SCALE] = typeof options.matcapNormalScale === "number" && System141.Number.isFinite(options.matcapNormalScale) ? options.matcapNormalScale : 1;
   state[DRAW_STATE_MATCAP_NORMAL_UV_TRANSFORM] = options.matcapNormalUvTransform !== void 0 && options.matcapNormalUvTransform !== null ? options.matcapNormalUvTransform : IDENTITY_UV_TRANSFORM3;
   state[DRAW_STATE_HATCHING_STRENGTH] = readHatchingStrength(options);
   state[DRAW_STATE_HATCHING_TEXTURE] = state[DRAW_STATE_HATCHING_STRENGTH] > 0 && isTextureGiven(options.hatchingTexture) ? options.hatchingTexture : null;
-  state[DRAW_STATE_HATCHING_SCALE] = typeof options.hatchingScale === "number" && System140.Number.isFinite(options.hatchingScale) ? options.hatchingScale : 1;
+  state[DRAW_STATE_HATCHING_SCALE] = typeof options.hatchingScale === "number" && System141.Number.isFinite(options.hatchingScale) ? options.hatchingScale : 1;
   state[DRAW_STATE_HATCHING_LEVELS] = readFiniteList(options.hatchingLevels, 4, HATCHING_LEVELS);
   state[DRAW_STATE_EMISSION_SCROLL] = readFiniteList(options.emissionScroll, 2, ZERO_SCROLL);
-  state[DRAW_STATE_EMISSION_ROTATION_SPEED] = typeof options.emissionRotationSpeed === "number" && System140.Number.isFinite(options.emissionRotationSpeed) ? options.emissionRotationSpeed : 0;
+  state[DRAW_STATE_EMISSION_ROTATION_SPEED] = typeof options.emissionRotationSpeed === "number" && System141.Number.isFinite(options.emissionRotationSpeed) ? options.emissionRotationSpeed : 0;
   state[DRAW_STATE_IS_EMISSION_PING_PONG] = options.isEmissionPingPong === true;
   state[DRAW_STATE_EMISSION_COLOR_SHIFT] = readFiniteList(options.emissionColorShift, 3, WHITE_COLOR2);
-  state[DRAW_STATE_EMISSION_COLOR_SHIFT_SPEED] = typeof options.emissionColorShiftSpeed === "number" && System140.Number.isFinite(options.emissionColorShiftSpeed) ? options.emissionColorShiftSpeed : 0;
+  state[DRAW_STATE_EMISSION_COLOR_SHIFT_SPEED] = typeof options.emissionColorShiftSpeed === "number" && System141.Number.isFinite(options.emissionColorShiftSpeed) ? options.emissionColorShiftSpeed : 0;
   state[DRAW_STATE_EMISSION_VIEW_SHIFT] = readFiniteList(options.emissionViewShift, 3, WHITE_COLOR2);
-  state[DRAW_STATE_EMISSION_VIEW_SHIFT_AMOUNT] = typeof options.emissionViewShiftAmount === "number" && System140.Number.isFinite(options.emissionViewShiftAmount) ? System140.Math.max(0, System140.Math.min(1, options.emissionViewShiftAmount)) : 0;
+  state[DRAW_STATE_EMISSION_VIEW_SHIFT_AMOUNT] = typeof options.emissionViewShiftAmount === "number" && System141.Number.isFinite(options.emissionViewShiftAmount) ? System141.Math.max(0, System141.Math.min(1, options.emissionViewShiftAmount)) : 0;
   const emissionScroll = state[DRAW_STATE_EMISSION_SCROLL];
   const isEmissionAnimated = emissionScroll[0] !== 0 || emissionScroll[1] !== 0 || state[DRAW_STATE_EMISSION_ROTATION_SPEED] !== 0 || state[DRAW_STATE_EMISSION_COLOR_SHIFT_SPEED] !== 0 || state[DRAW_STATE_EMISSION_VIEW_SHIFT_AMOUNT] > 0;
   const isMatcapTransformed = state[DRAW_STATE_MATCAP_TEXTURE] !== null && (state[DRAW_STATE_MATCAP_BLUR] !== 0 || state[DRAW_STATE_MATCAP_UV_SCALE] !== 1 || state[DRAW_STATE_MATCAP_UV_ROTATION] !== 0 || state[DRAW_STATE_IS_MATCAP_ROLL_STABILIZED] || state[DRAW_STATE_IS_MATCAP_MASK_INVERTED]);
@@ -60480,7 +60928,7 @@ function readHairShadowReceiverStencil(state, isMarked) {
 __name(readHairShadowReceiverStencil, "readHairShadowReceiverStencil");
 function writeFakeShadowShift(options, sunDirection, target) {
   const direction = readFiniteList(options.fakeShadowDirection, 3, FAKE_SHADOW_DIRECTION);
-  const offset = typeof options.fakeShadowOffset === "number" && System140.Number.isFinite(options.fakeShadowOffset) ? options.fakeShadowOffset : FAKE_SHADOW_OFFSET;
+  const offset = typeof options.fakeShadowOffset === "number" && System141.Number.isFinite(options.fakeShadowOffset) ? options.fakeShadowOffset : FAKE_SHADOW_OFFSET;
   const sunLength = readHypot(sunDirection[0], sunDirection[1], sunDirection[2]);
   const sunScale = sunLength > 0 ? 1 / sunLength : 0;
   const x = sunDirection[0] * sunScale + direction[0];
@@ -60496,27 +60944,27 @@ function writeFakeShadowShift(options, sunDirection, target) {
 __name(writeFakeShadowShift, "writeFakeShadowShift");
 function readRampRow(options) {
   const rampRow = options.rampRow;
-  return typeof rampRow === "number" && System140.Number.isFinite(rampRow) && rampRow > 0 ? System140.Math.round(rampRow) : 0;
+  return typeof rampRow === "number" && System141.Number.isFinite(rampRow) && rampRow > 0 ? System141.Math.round(rampRow) : 0;
 }
 __name(readRampRow, "readRampRow");
 function readSpecularRampOffsetStrength(options) {
   const specularRampOffsetStrength = options.specularRampOffsetStrength;
-  return typeof specularRampOffsetStrength === "number" && System140.Number.isFinite(specularRampOffsetStrength) ? specularRampOffsetStrength : 0;
+  return typeof specularRampOffsetStrength === "number" && System141.Number.isFinite(specularRampOffsetStrength) ? specularRampOffsetStrength : 0;
 }
 __name(readSpecularRampOffsetStrength, "readSpecularRampOffsetStrength");
 function readMatcapBlur(options) {
   const matcapBlur = options.matcapBlur;
-  return typeof matcapBlur === "number" && System140.Number.isFinite(matcapBlur) && matcapBlur > 0 ? matcapBlur : 0;
+  return typeof matcapBlur === "number" && System141.Number.isFinite(matcapBlur) && matcapBlur > 0 ? matcapBlur : 0;
 }
 __name(readMatcapBlur, "readMatcapBlur");
 function readHatchingStrength(options) {
   const hatchingStrength = options.hatchingStrength;
-  return typeof hatchingStrength === "number" && System140.Number.isFinite(hatchingStrength) ? System140.Math.max(0, System140.Math.min(1, hatchingStrength)) : 1;
+  return typeof hatchingStrength === "number" && System141.Number.isFinite(hatchingStrength) ? System141.Math.max(0, System141.Math.min(1, hatchingStrength)) : 1;
 }
 __name(readHatchingStrength, "readHatchingStrength");
 function readShadowExtinction(options, material) {
   const shadowExtinction = options.shadowExtinction;
-  if (typeof shadowExtinction === "number" && System140.Number.isFinite(shadowExtinction) && shadowExtinction > 0) {
+  if (typeof shadowExtinction === "number" && System141.Number.isFinite(shadowExtinction) && shadowExtinction > 0) {
     return shadowExtinction;
   }
   return material !== null ? material.readMeshShadowExtinction() : 0;
@@ -60524,7 +60972,7 @@ function readShadowExtinction(options, material) {
 __name(readShadowExtinction, "readShadowExtinction");
 function readParallaxScale(options) {
   const parallaxScale = options.parallaxScale;
-  return typeof parallaxScale === "number" && System140.Number.isFinite(parallaxScale) ? parallaxScale : 0;
+  return typeof parallaxScale === "number" && System141.Number.isFinite(parallaxScale) ? parallaxScale : 0;
 }
 __name(readParallaxScale, "readParallaxScale");
 function readFiniteList(list, count, defaultList) {
@@ -60532,7 +60980,7 @@ function readFiniteList(list, count, defaultList) {
     return defaultList;
   }
   for (let index = 0; index < count; ++index) {
-    if (typeof list[index] !== "number" || !System140.Number.isFinite(list[index])) {
+    if (typeof list[index] !== "number" || !System141.Number.isFinite(list[index])) {
       return defaultList;
     }
   }
@@ -60541,14 +60989,14 @@ function readFiniteList(list, count, defaultList) {
 __name(readFiniteList, "readFiniteList");
 function readMatcapUvScale(options) {
   const matcapUvScale = options.matcapUvScale;
-  return typeof matcapUvScale === "number" && System140.Number.isFinite(matcapUvScale) && matcapUvScale > 0 ? matcapUvScale : 1;
+  return typeof matcapUvScale === "number" && System141.Number.isFinite(matcapUvScale) && matcapUvScale > 0 ? matcapUvScale : 1;
 }
 __name(readMatcapUvScale, "readMatcapUvScale");
 function readLodFade(lodFade) {
-  if (typeof lodFade !== "number" || !System140.Number.isFinite(lodFade)) {
+  if (typeof lodFade !== "number" || !System141.Number.isFinite(lodFade)) {
     return 1;
   }
-  return System140.Math.min(System140.Math.max(lodFade, -1), 1);
+  return System141.Math.min(System141.Math.max(lodFade, -1), 1);
 }
 __name(readLodFade, "readLodFade");
 function readActiveMorphWeights(mesh, morphWeights) {
@@ -60560,9 +61008,9 @@ function readActiveMorphWeights(mesh, morphWeights) {
     return null;
   }
   const weights = morphWeights !== void 0 && morphWeights !== null ? morphWeights : mesh.morphWeights;
-  const count = System140.Math.min(weights.length, morph.targetCount);
+  const count = System141.Math.min(weights.length, morph.targetCount);
   for (let index = 0; index < count; ++index) {
-    if (System140.Math.abs(weights[index]) >= MORPH_WEIGHT_EPSILON) {
+    if (System141.Math.abs(weights[index]) >= MORPH_WEIGHT_EPSILON) {
       return weights;
     }
   }
@@ -60576,6 +61024,10 @@ function isMorphedProgramRequest(request) {
   return request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
 }
 __name(isMorphedProgramRequest, "isMorphedProgramRequest");
+function isListedProgramRequest(request) {
+  return request.isPointLightListed === true;
+}
+__name(isListedProgramRequest, "isListedProgramRequest");
 function isLodFadedProgramRequest(request) {
   if (request.isLodFaded !== void 0) {
     return request.isLodFaded === true;
@@ -60602,7 +61054,7 @@ var ToonRenderer = class extends Renderer3D {
   #emptyShadowTexture;
   #whiteTexture;
   #lightSet;
-  #skinnedOptionsTable = new System140.WeakMap();
+  #skinnedOptionsTable = new System141.WeakMap();
   #skinnedDrawList = [];
   #isInstancingReported = false;
   #outlineColor;
@@ -60650,20 +61102,24 @@ var ToonRenderer = class extends Renderer3D {
   #slotTableProgram;
   #slotTable;
   #batchModelElements;
-  #maskedMaterialBlocks = new System140.WeakMap();
+  #maskedMaterialBlocks = new System141.WeakMap();
   #outlineBlocks;
-  #meshPrograms = new System140.Map();
-  #fakeShadowPrograms = new System140.Map();
+  #meshPrograms = new System141.Map();
+  #fakeShadowPrograms = new System141.Map();
   #lastFakeShadowProgram = null;
   #hairShadowDraw = null;
   #hairShadowTarget = null;
   #lastMeshProgram = null;
-  #meshMaterialStates = new System140.WeakMap();
-  #meshShaderTables = new System140.WeakMap();
+  #meshMaterialStates = new System141.WeakMap();
+  #meshShaderTables = new System141.WeakMap();
+  #unlistedProgramKeys = new System141.Set();
+  #pointLightList = null;
+  #meshPointLights = new System141.Map();
+  #pointLightListData = new System141.Float32Array(0);
   #environmentBlockBuffer = null;
   #skyRenderer = null;
-  #reflectionProbeValues = new System140.Float32Array(REFLECTION_PROBE_FLOAT_COUNT * 2);
-  #lightProbeValues = new System140.Float32Array(36);
+  #reflectionProbeValues = new System141.Float32Array(REFLECTION_PROBE_FLOAT_COUNT * 2);
+  #lightProbeValues = new System141.Float32Array(36);
   #boundReflectionProbeTexture = null;
   #isProbeBatch = false;
   #ambientOcclusionColor = [0, 0, 0];
@@ -60674,24 +61130,24 @@ var ToonRenderer = class extends Renderer3D {
   #isBackfaceCapture = false;
   #lastProgramKey;
   #morphWeightValues;
-  #shiftedModelElements = new System140.Float32Array(16);
-  #instanceBufferShift = new System140.Float64Array(3);
+  #shiftedModelElements = new System141.Float32Array(16);
+  #instanceBufferShift = new System141.Float64Array(3);
   #hasInstanceBufferShift = false;
   #isInstanceOriginWritten = false;
   constructor(webGL2RenderingContext, options = null) {
     super(webGL2RenderingContext, options);
     this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
-    this.#uniformSlotTable = new System140.WeakMap();
+    this.#uniformSlotTable = new System141.WeakMap();
     this.#uniformSerial = 1;
     this.#slotTableProgram = null;
     this.#slotTable = null;
-    this.#batchModelElements = new System140.Float32Array(16);
+    this.#batchModelElements = new System141.Float32Array(16);
     this.#outlineBlocks = createBlockCache(OUTLINE_BLOCK_BINDING, OUTLINE_BLOCK_FLOAT_COUNT);
     this.#lastProgramKey = null;
     this.#programSets = /* @__PURE__ */ new Map();
     this.#programCache = new ShaderProgramCache(webGL2RenderingContext);
     this.#emptyShadowTexture = this.createEmptyShadowTexture();
-    this.#whiteTexture = this.createTexture({ width: 1, height: 1, data: new System140.Uint8Array([255, 255, 255, 255]) }, { isMipmapped: false });
+    this.#whiteTexture = this.createTexture({ width: 1, height: 1, data: new System141.Uint8Array([255, 255, 255, 255]) }, { isMipmapped: false });
     if (options === null || options.isToonProgramDeferred !== true) {
       this.readDefaultProgramSet();
     }
@@ -60710,19 +61166,19 @@ var ToonRenderer = class extends Renderer3D {
     this.#appliedQualityChangeSerial = -1;
     this.#shadowDepthSampler = null;
     this.#ambientOcclusionInput = null;
-    this.#instanceData = new System140.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
-    this.#shadePositionValues = new System140.Float32Array(TOON_MAXIMUM_BAND_STEPS);
-    this.#shadeFeatherValues = new System140.Float32Array(TOON_MAXIMUM_BAND_STEPS);
-    this.#shadeColorValues = new System140.Float32Array(TOON_MAXIMUM_BAND_STEPS * 3);
-    this.#specularPositionValues = new System140.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
-    this.#specularFeatherValues = new System140.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
-    this.#specularColorValues = new System140.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS * 3);
+    this.#instanceData = new System141.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
+    this.#shadePositionValues = new System141.Float32Array(TOON_MAXIMUM_BAND_STEPS);
+    this.#shadeFeatherValues = new System141.Float32Array(TOON_MAXIMUM_BAND_STEPS);
+    this.#shadeColorValues = new System141.Float32Array(TOON_MAXIMUM_BAND_STEPS * 3);
+    this.#specularPositionValues = new System141.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
+    this.#specularFeatherValues = new System141.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
+    this.#specularColorValues = new System141.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS * 3);
     this.#outlineDistanceScale = [0, 0.5, 4];
     this.#outlineFadeDistance = [0, 0];
     this.#localShadowInput = null;
     this.#batchSlots = [];
     this.#shadowBatchSlots = [];
-    this.#morphWeightValues = new System140.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
+    this.#morphWeightValues = new System141.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
   }
   readDefaultProgramSet() {
     if (this.#defaultProgramSet === null) {
@@ -60737,9 +61193,9 @@ var ToonRenderer = class extends Renderer3D {
     const request = { material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: featureMask >= 0 ? lightFeatureMask : -1, isMorphed: isMorphedProgram, isLodFaded: isLodFadedProgram, isAmbientOcclusion, colorSpace };
     const passList = [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster];
     const outlineFeatureMask = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_DISSOLVE) !== 0 ? TOON_OUTLINE_FEATURE_DISSOLVE : -1;
-    const sourceList = passList.map((pass) => TOON_SHADER.readProgramSources(System140.Object.assign({ pass }, request, pass === ShaderPass.outline ? { materialKeywordMask: outlineFeatureMask, sceneKeywordMask: -1 } : {})));
+    const sourceList = passList.map((pass) => TOON_SHADER.readProgramSources(System141.Object.assign({ pass }, request, pass === ShaderPass.outline ? { materialKeywordMask: outlineFeatureMask, sceneKeywordMask: -1 } : {})));
     if (isShadowAlphaTested === true) {
-      sourceList.push(TOON_SHADER.readProgramSources(System140.Object.assign({ pass: ShaderPass.shadowCaster, isAlphaTested: true }, request)));
+      sourceList.push(TOON_SHADER.readProgramSources(System141.Object.assign({ pass: ShaderPass.shadowCaster, isAlphaTested: true }, request)));
     }
     return sourceList;
   }
@@ -60790,10 +61246,10 @@ var ToonRenderer = class extends Renderer3D {
     const programList = [];
     try {
       const isSolidOverLimit = readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT + (isAmbientOcclusion ? 1 : 0) > TOON_MAXIMUM_SOLID_SAMPLERS;
-      programList.push(isSolidOverLimit ? null : this.#programCache.startProgram(TOON_SHADER, System140.Object.assign({ pass: ShaderPass.forward }, request), isDeferred));
+      programList.push(isSolidOverLimit ? null : this.#programCache.startProgram(TOON_SHADER, System141.Object.assign({ pass: ShaderPass.forward }, request), isDeferred));
       if (!isAmbientOcclusion) {
-        programList.push(this.#programCache.startProgram(TOON_SHADER, System140.Object.assign({ pass: ShaderPass.outline }, request), isDeferred));
-        programList.push(this.#programCache.startProgram(TOON_SHADER, System140.Object.assign({ pass: ShaderPass.shadowCaster }, request), isDeferred));
+        programList.push(this.#programCache.startProgram(TOON_SHADER, System141.Object.assign({ pass: ShaderPass.outline }, request), isDeferred));
+        programList.push(this.#programCache.startProgram(TOON_SHADER, System141.Object.assign({ pass: ShaderPass.shadowCaster }, request), isDeferred));
       }
     } catch (error) {
       for (const shaderProgram of programList) {
@@ -60805,8 +61261,8 @@ var ToonRenderer = class extends Renderer3D {
     }
     return programList;
   }
-  readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0) {
-    return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: featureMask >= 0 ? ShaderPass.forward : null, isAmbientOcclusion, isMorphed, isLodFaded, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask });
+  readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0, isPointLightListed = false) {
+    return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: featureMask >= 0 ? ShaderPass.forward : null, isAmbientOcclusion, isMorphed, isLodFaded, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isPointLightListed });
   }
   createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false, isLodFaded = false) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -60887,7 +61343,7 @@ var ToonRenderer = class extends Renderer3D {
       programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList, isMorphed, isLodFaded);
     } catch (error) {
       const name = material !== null && material.getName() !== "" ? material.getName() : key;
-      System140.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
+      System141.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
       if (!reportShaderBuildFailure(this.getWebGL2RenderingContext(), `ToonRenderer.${name}`, error)) {
         return null;
       }
@@ -60913,7 +61369,7 @@ var ToonRenderer = class extends Renderer3D {
       const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, material.readMeshAlphaCutoff() > 0, false, material.getBlendMode() === null && material.isMeshAlphaIgnored(), false);
       const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, this.#lightSet.getLightEnvironment(), true, material.readMeshShadowExtinction() > 0);
       const isAmbientOcclusion = this.readMeshAmbientOcclusion(shader, material, materialKeywordMask, sceneKeywordMask, this.#ambientOcclusionInput !== null);
-      return isAmbientOcclusion !== null && this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed === true, false, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) !== null;
+      return isAmbientOcclusion !== null && this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed === true, false, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode, this.#lightSet.getLightEnvironment().isPointLightListed()), material) !== null;
     }
     const programSet = this.readProgramSet(material, instanceLayout, isMorphed === true);
     if (programSet === null) {
@@ -60932,7 +61388,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     const materialSamplerCount = readMaterialSamplerCount(material);
     const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
-    System140.console.warn(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC740 \uBAA8\uB4E0 \uAE30\uB2A5\uC744 \uCF20 \uBAB8 \uC170\uC774\uB354\uC758 \uC0D8\uD50C\uB7EC\uAC00 ${materialSamplerCount + TOON_FULL_BUILTIN_SAMPLER_COUNT} \uAC1C\uB85C \uD55C\uB3C4 ${TOON_MAXIMUM_SOLID_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 \uADF8 \uBAB8\uC744 \uBBF8\uB9AC \uC9D3\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uCF20 \uAE30\uB2A5\uB9CC \uB123\uC740 \uBAB8\uC744 \uCC98\uC74C \uADF8\uB9B4 \uB54C \uC9C0\uC5B4 \uADF8\uB9BD\uB2C8\uB2E4. (\uBA38\uD2F0\uB9AC\uC5BC \uD14D\uC2A4\uCC98 ${materialSamplerCount} \uAC1C, \uB0B4\uC7A5 ${TOON_FULL_BUILTIN_SAMPLER_COUNT} \uAC1C)`);
+    System141.console.warn(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC740 \uBAA8\uB4E0 \uAE30\uB2A5\uC744 \uCF20 \uBAB8 \uC170\uC774\uB354\uC758 \uC0D8\uD50C\uB7EC\uAC00 ${materialSamplerCount + TOON_FULL_BUILTIN_SAMPLER_COUNT} \uAC1C\uB85C \uD55C\uB3C4 ${TOON_MAXIMUM_SOLID_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 \uADF8 \uBAB8\uC744 \uBBF8\uB9AC \uC9D3\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uCF20 \uAE30\uB2A5\uB9CC \uB123\uC740 \uBAB8\uC744 \uCC98\uC74C \uADF8\uB9B4 \uB54C \uC9C0\uC5B4 \uADF8\uB9BD\uB2C8\uB2E4. (\uBA38\uD2F0\uB9AC\uC5BC \uD14D\uC2A4\uCC98 ${materialSamplerCount} \uAC1C, \uB0B4\uC7A5 ${TOON_FULL_BUILTIN_SAMPLER_COUNT} \uAC1C)`);
     this.#programCache.addSamplerLimitReport(key);
   }
   reportSamplerLimit(material, featureMask, lightFeatureMask, isAmbientOcclusionDropped) {
@@ -60948,8 +61404,8 @@ var ToonRenderer = class extends Renderer3D {
     const totalCount = materialSamplerCount + builtinNames.length;
     const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
     const result = isAmbientOcclusionDropped ? "\uBAA8\uC11C\uB9AC \uC5B4\uB460 \uC5C6\uC774 \uADF8\uB9BD\uB2C8\uB2E4" : "\uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4";
-    const error = new System140.Error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uBAB8 \uC870\uAC01 \uC170\uC774\uB354 \uC0D8\uD50C\uB7EC ${totalCount} \uAC1C\uAC00 \uD55C\uB3C4 ${TOON_MAXIMUM_SOLID_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 ${result}. (\uBA38\uD2F0\uB9AC\uC5BC \uD14D\uC2A4\uCC98 ${materialSamplerCount} \uAC1C, \uB0B4\uC7A5 ${builtinNames.length} \uAC1C: ${builtinNames.join(", ")})`);
-    System140.console.error(error.message);
+    const error = new System141.Error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uBAB8 \uC870\uAC01 \uC170\uC774\uB354 \uC0D8\uD50C\uB7EC ${totalCount} \uAC1C\uAC00 \uD55C\uB3C4 ${TOON_MAXIMUM_SOLID_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 ${result}. (\uBA38\uD2F0\uB9AC\uC5BC \uD14D\uC2A4\uCC98 ${materialSamplerCount} \uAC1C, \uB0B4\uC7A5 ${builtinNames.length} \uAC1C: ${builtinNames.join(", ")})`);
+    System141.console.error(error.message);
     if (reportShaderBuildFailure(this.getWebGL2RenderingContext(), `ToonRenderer.${name}`, error)) {
       this.#programCache.addSamplerLimitReport(key);
     }
@@ -60995,7 +61451,7 @@ var ToonRenderer = class extends Renderer3D {
         const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed, isLodFaded);
         const bodyProgramSet = programSet !== null && request.featureMask >= 0 ? this.readBodyProgramSet(programSet, request.material, request.featureMask, request.lightFeatureMask, false) : null;
         if (bodyProgramSet !== null) {
-          this.readSolidVariant(bodyProgramSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
+          this.readSolidVariant(bodyProgramSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask, isListedProgramRequest(request));
         }
         const depthVariant = readRequestDepthVariant(request);
         const outlineFeatureMask = readRequestOutlineFeatureMask(request);
@@ -61047,7 +61503,8 @@ var ToonRenderer = class extends Renderer3D {
     for (const request of programRequests.requests) {
       const featureMask = request.featureMask;
       const lightFeatureMask = request.lightFeatureMask;
-      if (featureMask < 0 || isFullFeatureMask(featureMask, lightFeatureMask)) {
+      const isListed = isListedProgramRequest(request);
+      if (featureMask < 0 || isFullFeatureMask(featureMask, lightFeatureMask) && !isListed) {
         continue;
       }
       const isMorphed = (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
@@ -61059,17 +61516,17 @@ var ToonRenderer = class extends Renderer3D {
       const isAmbientOcclusionVariant = isAmbientOcclusion && samplerCount + 1 <= TOON_MAXIMUM_SOLID_SAMPLERS;
       const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, -1, 0, isMorphed, isLodFaded);
       const builtSet = this.#programSets.get(setKey);
-      if (builtSet === null || builtSet !== void 0 && (builtSet.isShared === true || builtSet.variants !== void 0 && builtSet.variants.has(featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask))) {
+      if (builtSet === null || builtSet !== void 0 && (builtSet.isShared === true || builtSet.variants !== void 0 && builtSet.variants.has(isListed ? readListedVariantKey(featureMask, lightFeatureMask) : featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask))) {
         continue;
       }
-      const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask);
-      const variantUnit = { isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed, isLodFaded, featureMask, lightFeatureMask };
+      const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask, void 0, void 0, isListed);
+      const variantUnit = { isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed, isLodFaded, featureMask, lightFeatureMask, isPointLightListed: isListed };
       if (this.#programCache.hasPendingBuild(key)) {
         unitList.push(variantUnit);
         continue;
       }
       try {
-        this.#programCache.setPendingBuild(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask, true));
+        this.#programCache.setPendingBuild(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask, true, isListed));
         unitList.push(variantUnit);
       } catch (error) {
       }
@@ -61094,11 +61551,11 @@ var ToonRenderer = class extends Renderer3D {
       try {
         if (depthVariant !== 0 && !isDepthBuilt && !this.#programCache.hasPendingBuild(depthKey)) {
           this.#programCache.setPendingBuild(depthKey, this.startDepthVariant(request.material, request.instanceLayout, isMorphed, isLodFaded, depthVariant, true));
-          unitList.push(System140.Object.assign({ isDepthVariant: true }, unit));
+          unitList.push(System141.Object.assign({ isDepthVariant: true }, unit));
         }
         if (outlineFeatureMask !== 0 && !isOutlineBuilt && !this.#programCache.hasPendingBuild(outlineKey)) {
           this.#programCache.setPendingBuild(outlineKey, this.startOutlineVariant(request.material, request.instanceLayout, isMorphed, isLodFaded, outlineFeatureMask, true));
-          unitList.push(System140.Object.assign({ isOutlineVariant: true }, unit));
+          unitList.push(System141.Object.assign({ isOutlineVariant: true }, unit));
         }
       } catch (error) {
       }
@@ -61129,8 +61586,8 @@ var ToonRenderer = class extends Renderer3D {
     const meshItemList = programRequests.meshItemList;
     const lineProgramList = programRequests.lineProgramList;
     const fakeShadowRequestList = programRequests.fakeShadowRequestList;
-    const keySet = new System140.Set();
-    const requestKey = __name((request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${readRequestDepthVariant(request)}/${readRequestOutlineFeatureMask(request)}/${isLodFadedProgramRequest(request) ? 1 : 0}`, "requestKey");
+    const keySet = new System141.Set();
+    const requestKey = __name((request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${readRequestDepthVariant(request)}/${readRequestOutlineFeatureMask(request)}/${isLodFadedProgramRequest(request) ? 1 : 0}/${isListedProgramRequest(request) ? 1 : 0}`, "requestKey");
     for (const request of requests) {
       keySet.add(requestKey(request));
     }
@@ -61159,7 +61616,8 @@ var ToonRenderer = class extends Renderer3D {
     const addedMaskList = [];
     if (options.lightSetList !== void 0) {
       for (const lightSet of options.lightSetList) {
-        lightMaskList.push(this.readLightFeatureMask(lightSet) & ~(TOON_LIGHT_FEATURE_SHADOW_BITS | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR));
+        const lightFeatureMask = this.readLightFeatureMask(lightSet) & ~(TOON_LIGHT_FEATURE_SHADOW_BITS | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR);
+        lightMaskList.push({ lightFeatureMask, isPointLightListed: this.isPointLightListedDraw(lightSet, lightFeatureMask) });
       }
     }
     if (options.lightFeatureList !== void 0) {
@@ -61168,7 +61626,7 @@ var ToonRenderer = class extends Renderer3D {
         for (const name of nameList) {
           const bit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
           if (bit === void 0) {
-            throw new System140.Error(`ToonRenderer.prewarmDrawQueue: \uC54C \uC218 \uC5C6\uB294 \uBE5B \uAE30\uB2A5 \uC774\uB984 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor)`);
+            throw new System141.Error(`ToonRenderer.prewarmDrawQueue: \uC54C \uC218 \uC5C6\uB294 \uBE5B \uAE30\uB2A5 \uC774\uB984 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor)`);
           }
           lightMask |= bit;
         }
@@ -61181,23 +61639,26 @@ var ToonRenderer = class extends Renderer3D {
       if (request.featureMask < 0) {
         continue;
       }
-      const lightFeatureMaskList = [];
-      for (const lightMask of lightMaskList) {
-        lightFeatureMaskList.push(lightMask | request.lightFeatureMask & (TOON_LIGHT_FEATURE_SHADOW_BITS | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR));
+      const lightVariantList = [];
+      const addLightVariant = __name((lightFeatureMask, isPointLightListed) => {
+        lightVariantList.push({ lightFeatureMask, isPointLightListed });
+      }, "addLightVariant");
+      for (const lightVariant of lightMaskList) {
+        addLightVariant(lightVariant.lightFeatureMask | request.lightFeatureMask & (TOON_LIGHT_FEATURE_SHADOW_BITS | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR), lightVariant.isPointLightListed);
       }
       for (const addedMask of addedMaskList) {
-        lightFeatureMaskList.push(request.lightFeatureMask | addedMask);
+        addLightVariant(request.lightFeatureMask | addedMask, isListedProgramRequest(request));
       }
       if (options.shadowFilterList !== void 0 && (request.featureMask & TOON_DRAW_FEATURE_SHADOW) !== 0) {
-        const baseMaskList = [request.lightFeatureMask, ...lightFeatureMaskList];
+        const baseVariantList = [{ lightFeatureMask: request.lightFeatureMask, isPointLightListed: isListedProgramRequest(request) }, ...lightVariantList];
         for (const shadowFilter of options.shadowFilterList) {
-          for (const baseMask of baseMaskList) {
-            lightFeatureMaskList.push(applyShadowFilterFeatureBits(baseMask, shadowFilter));
+          for (const baseVariant of baseVariantList) {
+            addLightVariant(applyShadowFilterFeatureBits(baseVariant.lightFeatureMask, shadowFilter), baseVariant.isPointLightListed);
           }
         }
       }
-      for (const lightFeatureMask of lightFeatureMaskList) {
-        const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: isLodFadedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true, isShadowDissolved: request.isShadowDissolved === true, outlineFeatureMask: readRequestOutlineFeatureMask(request) };
+      for (const { lightFeatureMask, isPointLightListed } of lightVariantList) {
+        const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isPointLightListed, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: isLodFadedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true, isShadowDissolved: request.isShadowDissolved === true, outlineFeatureMask: readRequestOutlineFeatureMask(request) };
         const key = requestKey(expanded);
         if (!keySet.has(key)) {
           keySet.add(key);
@@ -61212,7 +61673,7 @@ var ToonRenderer = class extends Renderer3D {
         if (request.featureMask < 0 || (request.featureMask & TOON_DRAW_FEATURE_SHADOW) === 0 || (request.featureMask & TOON_DRAW_FEATURE_CHARACTER_SHADOW) !== 0) {
           continue;
         }
-        const paired = System140.Object.assign({}, request, { featureMask: request.featureMask | TOON_DRAW_FEATURE_CHARACTER_SHADOW });
+        const paired = System141.Object.assign({}, request, { featureMask: request.featureMask | TOON_DRAW_FEATURE_CHARACTER_SHADOW });
         const key = requestKey(paired);
         if (!keySet.has(key)) {
           keySet.add(key);
@@ -61241,7 +61702,7 @@ var ToonRenderer = class extends Renderer3D {
           continue;
         }
         const fadedFeatureMask = request.featureMask >= 0 ? request.featureMask | TOON_DRAW_FEATURE_LOD_FADE : request.featureMask;
-        const faded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: fadedFeatureMask, lightFeatureMask: request.lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: true, isShadowAlphaTested: request.isShadowAlphaTested === true, isShadowDissolved: request.isShadowDissolved === true, outlineFeatureMask: readRequestOutlineFeatureMask(request) };
+        const faded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: fadedFeatureMask, lightFeatureMask: request.lightFeatureMask, isPointLightListed: isListedProgramRequest(request), isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: true, isShadowAlphaTested: request.isShadowAlphaTested === true, isShadowDissolved: request.isShadowDissolved === true, outlineFeatureMask: readRequestOutlineFeatureMask(request) };
         const key = requestKey(faded);
         if (!keySet.has(key)) {
           keySet.add(key);
@@ -61250,7 +61711,7 @@ var ToonRenderer = class extends Renderer3D {
       }
     }
     if (options.lodFade === true) {
-      fakeShadowRequestList.push(...fakeShadowRequestList.filter((request) => !request.isLodFaded).map((request) => System140.Object.assign({}, request, { isLodFaded: true })));
+      fakeShadowRequestList.push(...fakeShadowRequestList.filter((request) => !request.isLodFaded).map((request) => System141.Object.assign({}, request, { isLodFaded: true })));
     }
     return { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList };
   }
@@ -61338,7 +61799,7 @@ var ToonRenderer = class extends Renderer3D {
         }
         continue;
       }
-      const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed, unit.isLodFaded);
+      const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed, unit.isLodFaded, unit.isPointLightListed === true);
       const pending = this.#programCache.getPendingBuild(key);
       let isDone = false;
       if (pending === void 0) {
@@ -61359,7 +61820,7 @@ var ToonRenderer = class extends Renderer3D {
             this.deletePendingPrograms(this.takePendingBuild(key));
             isDone = true;
           } else if (finishBudget > 0 && pending.isBuildComplete()) {
-            this.readSolidVariant(programSet, unit.material, unit.instanceLayout, unit.featureMask, unit.lightFeatureMask);
+            this.readSolidVariant(programSet, unit.material, unit.instanceLayout, unit.featureMask, unit.lightFeatureMask, unit.isPointLightListed === true);
             finishBudget -= 1;
             isDone = true;
           }
@@ -61380,7 +61841,7 @@ var ToonRenderer = class extends Renderer3D {
     this.#lastProgramKey = null;
     const prefix = `${material.getId()}/`;
     this.#programCache.deleteMaterialPendingBuilds(material);
-    for (const [key, programSet] of System140.Array.from(this.#programSets.entries())) {
+    for (const [key, programSet] of System141.Array.from(this.#programSets.entries())) {
       if (!key.startsWith(prefix)) {
         continue;
       }
@@ -61388,14 +61849,14 @@ var ToonRenderer = class extends Renderer3D {
       this.#programSets.delete(key);
     }
     this.#lastMeshProgram = null;
-    for (const [key, entry] of System140.Array.from(this.#meshPrograms.entries())) {
+    for (const [key, entry] of System141.Array.from(this.#meshPrograms.entries())) {
       if (key.startsWith(prefix)) {
         ShaderProgramCache.deletePrograms(entry !== null ? entry.program : null);
         this.#meshPrograms.delete(key);
       }
     }
     this.#lastFakeShadowProgram = null;
-    for (const [key, entry] of System140.Array.from(this.#fakeShadowPrograms.entries())) {
+    for (const [key, entry] of System141.Array.from(this.#fakeShadowPrograms.entries())) {
       if (key.startsWith(prefix)) {
         ShaderProgramCache.deletePrograms(entry !== null ? entry.program : null);
         this.#fakeShadowPrograms.delete(key);
@@ -61412,13 +61873,16 @@ var ToonRenderer = class extends Renderer3D {
     const isCharacterShadow = shadowInput !== null ? shadowInput.characterInput !== null : state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW];
     return isCharacterShadow ? shadowMask | TOON_DRAW_FEATURE_CHARACTER_SHADOW : shadowMask;
   }
-  readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask) {
+  readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask, isPointLightListed = false) {
+    if (isPointLightListed) {
+      return this.readListedSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask);
+    }
     if (isFullFeatureMask(featureMask, lightFeatureMask) || programSet.isShared === true) {
       return programSet.solid;
     }
     let variants = programSet.variants;
     if (variants === void 0) {
-      variants = new System140.Map();
+      variants = new System141.Map();
       programSet.variants = variants;
     }
     const variantKey = featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask;
@@ -61456,10 +61920,10 @@ var ToonRenderer = class extends Renderer3D {
       entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0 || (featureMask & TOON_DRAW_FEATURE_SHADOW_EXTINCTION) !== 0, featureMask, lightFeatureMask };
     } catch (error) {
       if (isFallbackReady) {
-        System140.console.error(`ToonRenderer: \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uC758 \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBAB8 \uC170\uC774\uB354\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
+        System141.console.error(`ToonRenderer: \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uC758 \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBAB8 \uC170\uC774\uB354\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
       } else {
         const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
-        System140.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4.`, error);
+        System141.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4.`, error);
         if (!reportShaderBuildFailure(this.getWebGL2RenderingContext(), `ToonRenderer.${name}`, error)) {
           return null;
         }
@@ -61468,12 +61932,58 @@ var ToonRenderer = class extends Renderer3D {
     variants.set(variantKey, entry);
     return entry;
   }
-  startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, isDeferred) {
-    const request = { pass: ShaderPass.forward, material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded: (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0, colorSpace: this.getColorSpace() };
+  readListedSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask) {
+    if (programSet.isShared === true) {
+      return programSet.baseProgramSet !== void 0 ? this.readListedSolidVariant(programSet.baseProgramSet, material, instanceLayout, featureMask, lightFeatureMask) : programSet.solid;
+    }
+    if (programSet.variants === void 0) {
+      programSet.variants = new System141.Map();
+    }
+    const variants = programSet.variants;
+    const listedKey = readListedVariantKey(featureMask, lightFeatureMask);
+    let entry = variants.get(listedKey);
+    if (entry !== void 0) {
+      return entry !== null ? entry : this.readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask);
+    }
+    const isAmbientOcclusion = programSet.isAmbientOcclusion === true;
+    const pendingKey = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, void 0, void 0, true);
+    const plainEntry = variants.get(featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask);
+    const isAdded = (featureMask & TOON_DRAW_FEATURE_ADDED) !== 0 || (lightFeatureMask & TOON_LIGHT_FEATURE_ADDED) !== 0;
+    const fallbackEntry = plainEntry !== void 0 && plainEntry !== null ? plainEntry : isAdded ? null : programSet.solid;
+    entry = null;
+    try {
+      const isDeferred = fallbackEntry !== null && this.#programCache.isAsyncBuildActive();
+      const pendingProgram = this.#programCache.getPendingBuild(pendingKey);
+      if (isDeferred && pendingProgram !== void 0 && !pendingProgram.isBuildComplete()) {
+        return fallbackEntry;
+      }
+      if (isDeferred && pendingProgram === void 0 && this.#programCache.isParallelCompileSupported()) {
+        this.#programCache.setPendingBuild(pendingKey, this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, true, true));
+        return fallbackEntry;
+      }
+      let solidProgram = this.takePendingBuild(pendingKey);
+      if (solidProgram === null) {
+        solidProgram = this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, false, true);
+      }
+      solidProgram.finishBuild();
+      this.prepareSolidProgram(solidProgram, isAmbientOcclusion);
+      const isListed = PointLightList.bindProgramBlocks(this.getWebGL2RenderingContext(), solidProgram);
+      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0 || (featureMask & TOON_DRAW_FEATURE_SHADOW_EXTINCTION) !== 0, featureMask, lightFeatureMask, isPointLightListed: isListed };
+    } catch (error) {
+      if (this.getWebGL2RenderingContext().isContextLost()) {
+        return null;
+      }
+      System141.console.warn(`ToonRenderer: \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uC758 \uC810\uAD11 \uBC88\uD638 \uBAA9\uB85D \uBAB8\uC744 \uC9D3\uC9C0 \uBABB\uD574 \uBCF4\uD1B5 \uBAB8\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
+    }
+    variants.set(listedKey, entry);
+    return entry !== null ? entry : this.readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask);
+  }
+  startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, isDeferred, isPointLightListed = false) {
+    const request = { pass: ShaderPass.forward, material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded: (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0, colorSpace: this.getColorSpace(), isPointLightListed };
     return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
   }
   readDepthVariantKey(material, instanceLayout, isMorphed, isLodFaded, depthVariant) {
-    return ShaderProgramCache.readProgramKey(System140.Object.assign({ shader: TOON_SHADER }, this.createDepthVariantRequest(material, instanceLayout, isMorphed, isLodFaded, depthVariant)));
+    return ShaderProgramCache.readProgramKey(System141.Object.assign({ shader: TOON_SHADER }, this.createDepthVariantRequest(material, instanceLayout, isMorphed, isLodFaded, depthVariant)));
   }
   createDepthVariantRequest(material, instanceLayout, isMorphed, isLodFaded, depthVariant) {
     const keywordMask = ((depthVariant & DEPTH_VARIANT_DISSOLVE) !== 0 ? TOON_DRAW_FEATURE_DISSOLVE : 0) | ((depthVariant & DEPTH_VARIANT_UV_MOTION) !== 0 ? TOON_DRAW_FEATURE_UV_MOTION : 0);
@@ -61488,7 +61998,7 @@ var ToonRenderer = class extends Renderer3D {
       return depthProgramSet.depth;
     }
     if (depthProgramSet.depthVariants === void 0) {
-      depthProgramSet.depthVariants = new System140.Map();
+      depthProgramSet.depthVariants = new System141.Map();
     }
     const variantEntry = depthProgramSet.depthVariants.get(depthVariant);
     if (variantEntry !== void 0) {
@@ -61520,7 +62030,7 @@ var ToonRenderer = class extends Renderer3D {
       entry = { program: depthProgram, kind: ToonProgramKind.depth, lightSet: null, lightVersion: -1 };
     } catch (error) {
       const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
-      System140.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uADF8\uB9BC\uC790 \uAE4A\uC774 \uAC08\uB798 ${depthVariant} (1 \uC54C\uD30C \uC2DC\uD5D8, 2 \uB514\uC878\uBE0C, 4 \uD14D\uC2A4\uCC98 \uC88C\uD45C\uC758 \uC6C0\uC9C1\uC784) \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAC08\uB798 \uC5C6\uC774 \uADF8\uB9BC\uC790\uB97C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
+      System141.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uADF8\uB9BC\uC790 \uAE4A\uC774 \uAC08\uB798 ${depthVariant} (1 \uC54C\uD30C \uC2DC\uD5D8, 2 \uB514\uC878\uBE0C, 4 \uD14D\uC2A4\uCC98 \uC88C\uD45C\uC758 \uC6C0\uC9C1\uC784) \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAC08\uB798 \uC5C6\uC774 \uADF8\uB9BC\uC790\uB97C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
       if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
         return depthProgramSet.depth;
       }
@@ -61546,7 +62056,7 @@ var ToonRenderer = class extends Renderer3D {
       return outlineProgramSet.outline;
     }
     if (outlineProgramSet.outlineVariants === void 0) {
-      outlineProgramSet.outlineVariants = new System140.Map();
+      outlineProgramSet.outlineVariants = new System141.Map();
     }
     const variantEntry = outlineProgramSet.outlineVariants.get(outlineFeatureMask);
     if (variantEntry !== void 0) {
@@ -61578,7 +62088,7 @@ var ToonRenderer = class extends Renderer3D {
       entry = { program: outlineProgram, kind: ToonProgramKind.outline, lightSet: null, lightVersion: -1 };
     } catch (error) {
       const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
-      System140.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uBC14\uAE65\uC120 \uAC08\uB798 ${outlineFeatureMask} \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBC14\uAE65\uC120\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
+      System141.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uBC14\uAE65\uC120 \uAC08\uB798 ${outlineFeatureMask} \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBC14\uAE65\uC120\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
       if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
         return outlineProgramSet.outline;
       }
@@ -61669,7 +62179,7 @@ var ToonRenderer = class extends Renderer3D {
     const slot = this.readUniformSlot(shaderProgram, "morphWeights[0]");
     let isSame = slot.serial === this.#uniformSerial && slot.values !== null;
     for (let index = 0; index < morphWeightValues.length; ++index) {
-      const value = index < targetCount && index < morphWeights.length ? System140.Math.fround(morphWeights[index]) : 0;
+      const value = index < targetCount && index < morphWeights.length ? System141.Math.fround(morphWeights[index]) : 0;
       morphWeightValues[index] = value;
       if (isSame && slot.values[index] !== value) {
         isSame = false;
@@ -61677,7 +62187,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     if (!isSame && slot.location !== null) {
       if (slot.values === null) {
-        slot.values = new System140.Float32Array(morphWeightValues.length);
+        slot.values = new System141.Float32Array(morphWeightValues.length);
       }
       slot.values.set(morphWeightValues);
       slot.serial = this.#uniformSerial;
@@ -61690,7 +62200,7 @@ var ToonRenderer = class extends Renderer3D {
     const texture = webGL2RenderingContext.createTexture();
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + SHADOW_TEXTURE_UNIT);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, 1, 1, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, new System140.Uint32Array([4294967295]));
+    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, 1, 1, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, new System141.Uint32Array([4294967295]));
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
@@ -61724,6 +62234,14 @@ var ToonRenderer = class extends Renderer3D {
     this.#programCache.destroy();
     this.#lastProgramKey = null;
     this.clearBlockCache(this.#outlineBlocks);
+    if (this.#pointLightList !== null) {
+      this.#pointLightList.destroy();
+      this.#pointLightList = null;
+    }
+    for (const holder of this.#meshPointLights.values()) {
+      webGL2RenderingContext.deleteBuffer(holder.pointLightBuffer);
+    }
+    this.#meshPointLights.clear();
     if (this.#environmentBlockBuffer !== null) {
       this.#environmentBlockBuffer.destroy();
       this.#environmentBlockBuffer = null;
@@ -61756,6 +62274,11 @@ var ToonRenderer = class extends Renderer3D {
   deleteMeshBatches(mesh) {
     for (const slot of this.#batchSlots.concat(this.#shadowBatchSlots)) {
       this.deleteBatchVertexArrays(slot, mesh);
+    }
+    const holder = this.#meshPointLights.get(mesh);
+    if (holder !== void 0) {
+      this.getWebGL2RenderingContext().deleteBuffer(holder.pointLightBuffer);
+      this.#meshPointLights.delete(mesh);
     }
   }
   isDrawVisible(mesh, modelMatrix, options) {
@@ -61797,7 +62320,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     if (!this.#isInstancingReported) {
       this.#isInstancingReported = true;
-      System140.console.error("ToonRenderer: \uC2A4\uD0A8 \uBAA8\uD615\uC758 \uB4DC\uB85C\uC5B4\uBE14\uC740 \uC778\uC2A4\uD134\uC2A4 \uC5EC\uB7FF\uC73C\uB85C \uADF8\uB9B4 \uC218 \uC5C6\uC5B4 \uAC74\uB108\uB701\uB2C8\uB2E4. (\uD558\uB098\uC529 drawMesh, drawSkinnedModel \uB85C \uADF8\uB9BD\uB2C8\uB2E4)");
+      System141.console.error("ToonRenderer: \uC2A4\uD0A8 \uBAA8\uD615\uC758 \uB4DC\uB85C\uC5B4\uBE14\uC740 \uC778\uC2A4\uD134\uC2A4 \uC5EC\uB7FF\uC73C\uB85C \uADF8\uB9B4 \uC218 \uC5C6\uC5B4 \uAC74\uB108\uB701\uB2C8\uB2E4. (\uD558\uB098\uC529 drawMesh, drawSkinnedModel \uB85C \uADF8\uB9BD\uB2C8\uB2E4)");
     }
     return false;
   }
@@ -61852,7 +62375,7 @@ var ToonRenderer = class extends Renderer3D {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const isCulled = options.isCulled !== false;
     if (this.#instanceData.length < instances.length * TOON_INSTANCE_FLOAT_COUNT) {
-      this.#instanceData = new System140.Float32Array(instances.length * TOON_INSTANCE_FLOAT_COUNT);
+      this.#instanceData = new System141.Float32Array(instances.length * TOON_INSTANCE_FLOAT_COUNT);
     }
     const instanceData = this.#instanceData;
     let instanceCount = 0;
@@ -61893,8 +62416,8 @@ var ToonRenderer = class extends Renderer3D {
     if (mesh === null || instanceCount <= 0 || !this.isInstancingMesh(mesh)) {
       return;
     }
-    const maximumCount = System140.Math.floor(instanceBuffer.floatCount / System140.Math.max(1, instanceBuffer.layout.getFloatCount()));
-    const count = System140.Math.min(instanceCount, maximumCount);
+    const maximumCount = System141.Math.floor(instanceBuffer.floatCount / System141.Math.max(1, instanceBuffer.layout.getFloatCount()));
+    const count = System141.Math.min(instanceCount, maximumCount);
     if (count <= 0) {
       return;
     }
@@ -61960,7 +62483,7 @@ var ToonRenderer = class extends Renderer3D {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const floatCount = count * TOON_INSTANCE_FLOAT_COUNT;
     if (this.#instanceData.length < floatCount) {
-      this.#instanceData = new System140.Float32Array(floatCount);
+      this.#instanceData = new System141.Float32Array(floatCount);
     }
     const instanceData = this.#instanceData;
     const worldOffset = options.worldOffset;
@@ -61984,7 +62507,7 @@ var ToonRenderer = class extends Renderer3D {
     const slots = this.isShadowPass() ? this.#shadowBatchSlots : this.#batchSlots;
     let slot = slots[slotIndex];
     if (slot === void 0) {
-      slot = { buffer: webGL2RenderingContext.createBuffer(), values: new System140.Float32Array(0), count: 0, vertexArrays: /* @__PURE__ */ new Map() };
+      slot = { buffer: webGL2RenderingContext.createBuffer(), values: new System141.Float32Array(0), count: 0, serial: 0, vertexArrays: /* @__PURE__ */ new Map() };
       slots[slotIndex] = slot;
     }
     let isSame = slot.count === count;
@@ -61999,13 +62522,14 @@ var ToonRenderer = class extends Renderer3D {
     }
     if (!isSame) {
       if (slot.values.length < floatCount) {
-        slot.values = new System140.Float32Array(floatCount);
+        slot.values = new System141.Float32Array(floatCount);
       }
       const values = slot.values;
       for (let index = 0; index < floatCount; ++index) {
         values[index] = instanceData[index];
       }
       slot.count = count;
+      slot.serial += 1;
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, slot.buffer);
       webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, instanceData, webGL2RenderingContext.DYNAMIC_DRAW, 0, floatCount);
     }
@@ -62020,6 +62544,7 @@ var ToonRenderer = class extends Renderer3D {
       vertexArrays = this.createBatchVertexArrays(mesh, slot.buffer);
       slot.vertexArrays.set(mesh, vertexArrays);
     }
+    vertexArrays.slotSerial = slot.serial;
     const batchElements = this.#batchModelElements;
     for (let index = 0; index < 16; ++index) {
       batchElements[index] = instanceData[index];
@@ -62042,7 +62567,7 @@ var ToonRenderer = class extends Renderer3D {
       this.attachInstanceAttributes(buffer);
     }
     webGL2RenderingContext.bindVertexArray(null);
-    return { body, outline };
+    return { body, outline, slotSerial: 0, pointLightBuffer: null, pointLightVertexArray: null, pointLightKey: null };
   }
   deleteBatchVertexArrays(slot, mesh) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -62053,6 +62578,9 @@ var ToonRenderer = class extends Renderer3D {
       webGL2RenderingContext.deleteVertexArray(vertexArrays.body);
       if (vertexArrays.outline !== null) {
         webGL2RenderingContext.deleteVertexArray(vertexArrays.outline);
+      }
+      if (vertexArrays.pointLightBuffer !== null) {
+        webGL2RenderingContext.deleteBuffer(vertexArrays.pointLightBuffer);
       }
       slot.vertexArrays.delete(slotMesh);
     }
@@ -62080,7 +62608,7 @@ var ToonRenderer = class extends Renderer3D {
     values[59] = this.#outlineFadeDistance[1];
     if (shadowInput !== null) {
       values[60] = shadowInput.strength;
-      values[61] = 1 / System140.Math.max(1, shadowInput.resolution);
+      values[61] = 1 / System141.Math.max(1, shadowInput.resolution);
       const shadowBias = this.readShadowInputBias(shadowInput);
       values[164] = shadowBias[0];
       values[165] = shadowBias[1];
@@ -62181,6 +62709,7 @@ var ToonRenderer = class extends Renderer3D {
     entry.lightVersion = lightSet.getVersion();
     entry.lightOrigin = renderOrigin;
     entry.lightRemovedMask = removedLightMask;
+    entry.placedLightSerial = -1;
     entry.lightBakedMask = bakedLightMask;
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shaderProgram = entry.program;
@@ -62301,7 +62830,7 @@ var ToonRenderer = class extends Renderer3D {
   readUniformSlot(shaderProgram, uniformName) {
     let slotTable = shaderProgram === this.#slotTableProgram ? this.#slotTable : this.#uniformSlotTable.get(shaderProgram);
     if (slotTable === void 0) {
-      slotTable = new System140.Map();
+      slotTable = new System141.Map();
       this.#uniformSlotTable.set(shaderProgram, slotTable);
     }
     this.#slotTableProgram = shaderProgram;
@@ -62322,6 +62851,9 @@ var ToonRenderer = class extends Renderer3D {
     this.#boundReflectionProbeTexture = null;
     if (this.#environmentBlockBuffer !== null) {
       this.#environmentBlockBuffer.forgetBinding();
+    }
+    if (this.#pointLightList !== null) {
+      this.#pointLightList.forgetBinding();
     }
     super.forgetBlockBindings();
   }
@@ -62406,7 +62938,7 @@ var ToonRenderer = class extends Renderer3D {
   }
   uploadLightProbes(shaderProgram, lightSet) {
     const lightEnvironment = lightSet.getLightEnvironment();
-    const hemisphereScale = lightSet.getLightResponse().getLightModel().isEnergyNormalized ? 1 / System140.Math.PI : 1;
+    const hemisphereScale = lightSet.getLightResponse().getLightModel().isEnergyNormalized ? 1 / System141.Math.PI : 1;
     lightEnvironment.getLightProbes().writeIrradianceVectors(this.#lightProbeValues, PROBE_SPHERE, lightEnvironment.readBaseIrradianceVectors(hemisphereScale));
     this.#lightProbeValues[3] = lightEnvironment.getReflectionIntensity();
     this.getWebGL2RenderingContext().uniform4fv(shaderProgram.getUniformLocation(LIGHT_PROBE_VALUES_NAME), this.#lightProbeValues);
@@ -62548,7 +63080,7 @@ var ToonRenderer = class extends Renderer3D {
     }
   }
   createDrawState() {
-    return new System140.Array(DRAW_STATE_COUNT);
+    return new System141.Array(DRAW_STATE_COUNT);
   }
   writeDrawEntryState(state, options) {
     writeDrawState(state, options);
@@ -62616,7 +63148,7 @@ var ToonRenderer = class extends Renderer3D {
       return;
     }
     if (values === null) {
-      values = new System140.Float64Array(4);
+      values = new System141.Float64Array(4);
       slot.values = values;
     }
     values[0] = x;
@@ -62650,7 +63182,7 @@ var ToonRenderer = class extends Renderer3D {
       return;
     }
     if (slot.values === null) {
-      slot.values = new System140.Float64Array(1);
+      slot.values = new System141.Float64Array(1);
     }
     slot.values[0] = value;
     slot.serial = this.#uniformSerial;
@@ -62677,7 +63209,7 @@ var ToonRenderer = class extends Renderer3D {
       }
     }
     if (values === null || values.length < elementCount) {
-      values = new System140.Float32Array(elementCount);
+      values = new System141.Float32Array(elementCount);
       slot.values = values;
     }
     values.set(elements);
@@ -62770,10 +63302,10 @@ var ToonRenderer = class extends Renderer3D {
       bodyVertexArray = vertexArrays.body;
       outlineVertexArray = vertexArrays.outline;
     }
-    const indexStart = System140.Math.max(0, System140.Math.min(mesh.bodyIndexCount, state[DRAW_STATE_INDEX_START]));
-    const indexCount = state[DRAW_STATE_INDEX_COUNT] > 0 ? System140.Math.min(state[DRAW_STATE_INDEX_COUNT], mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
-    const outlineIndexStart = System140.Math.max(0, System140.Math.min(mesh.outlineIndexCount, state[DRAW_STATE_OUTLINE_INDEX_START]));
-    const outlineIndexCount = state[DRAW_STATE_OUTLINE_INDEX_COUNT] > 0 ? System140.Math.min(state[DRAW_STATE_OUTLINE_INDEX_COUNT], mesh.outlineIndexCount - outlineIndexStart) : mesh.outlineIndexCount - outlineIndexStart;
+    const indexStart = System141.Math.max(0, System141.Math.min(mesh.bodyIndexCount, state[DRAW_STATE_INDEX_START]));
+    const indexCount = state[DRAW_STATE_INDEX_COUNT] > 0 ? System141.Math.min(state[DRAW_STATE_INDEX_COUNT], mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
+    const outlineIndexStart = System141.Math.max(0, System141.Math.min(mesh.outlineIndexCount, state[DRAW_STATE_OUTLINE_INDEX_START]));
+    const outlineIndexCount = state[DRAW_STATE_OUTLINE_INDEX_COUNT] > 0 ? System141.Math.min(state[DRAW_STATE_OUTLINE_INDEX_COUNT], mesh.outlineIndexCount - outlineIndexStart) : mesh.outlineIndexCount - outlineIndexStart;
     const isMirroredDraw = state[DRAW_STATE_IS_MIRRORED] >= 0 ? state[DRAW_STATE_IS_MIRRORED] === 1 : isMirroredMesh(mesh, modelElements);
     const isMirrored = isMirroredDraw !== this.isFrameMirrored();
     this.applyFrontFace(isMirrored ? webGL2RenderingContext.CW : webGL2RenderingContext.CCW);
@@ -62904,7 +63436,7 @@ var ToonRenderer = class extends Renderer3D {
         outlineValues[20] = outlineTintColor[0];
         outlineValues[21] = outlineTintColor[1];
         outlineValues[22] = outlineTintColor[2];
-        outlineValues[23] = isOutlineSurfaceRead && options.tintAmount !== void 0 && options.tintAmount !== null ? System140.Math.max(0, System140.Math.min(1, options.tintAmount)) : -1;
+        outlineValues[23] = isOutlineSurfaceRead && options.tintAmount !== void 0 && options.tintAmount !== null ? System141.Math.max(0, System141.Math.min(1, options.tintAmount)) : -1;
         drawEntry.outlineBlock = this.readUniformBlock(outlineBlocks);
         drawEntry.outlineColor = this.#outlineColor;
         drawEntry.outlineLightSet = outlineLightSet;
@@ -62950,7 +63482,7 @@ var ToonRenderer = class extends Renderer3D {
       return;
     }
     if (meshShader !== null) {
-      const meshDraw = { mesh, modelElements, instanceCount, instanceBuffer, instanceLayout, instancedMode, instanceOrigin, isSkinned, jointMatrices, morphWeights, lodFade, vertexArray: bodyVertexArray, indexStart, indexCount, drawBoundsKind, isProbeBatch };
+      const meshDraw = { mesh, modelElements, instanceCount, instanceBuffer, instanceLayout, instancedMode, instanceOrigin, isSkinned, jointMatrices, morphWeights, lodFade, vertexArray: bodyVertexArray, indexStart, indexCount, drawBoundsKind, isProbeBatch, batch: vertexArrays };
       this.drawMeshMaterialBody(meshShader, material, lightSet, drawEntry, options, meshDraw);
       if (isTransparent) {
         webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
@@ -62958,7 +63490,8 @@ var ToonRenderer = class extends Renderer3D {
       this.applyFrontFace(webGL2RenderingContext.CCW);
       return;
     }
-    const solidEntry = this.readSolidVariant(bodyProgramSet, material, instanceLayout, featureMask, lightFeatureMask);
+    const isPointLightListed = this.isPointLightListedDraw(lightSet, lightFeatureMask);
+    const solidEntry = this.readSolidVariant(bodyProgramSet, material, instanceLayout, featureMask, lightFeatureMask, isPointLightListed);
     if (solidEntry === null) {
       if (isTransparent) {
         webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
@@ -62976,11 +63509,15 @@ var ToonRenderer = class extends Renderer3D {
     const isBakedReceived = (receivedLightMask & TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE) !== 0 || (receivedLightMask & TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE) !== 0 && lightSet.getLightEnvironment().getLightProbes().hasBakedLights();
     const bakedLightMask = isBakedReceived ? lightSet.getLightEnvironment().readBakedLightMask() : 0;
     this.uploadLightUniforms(solidEntry, lightSet, removedLightMask, bakedLightMask);
-    const pointLightCulledMask = this.readPointLightCulledMask(lightSet.getLightEnvironment(), drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
-    if (pointLightCulledMask !== 0) {
-      this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
+    if (isPointLightListed) {
+      this.applyDrawPointLights(solidEntry, lightSet.getLightEnvironment(), { mesh, modelElements, instanceCount, instanceBuffer, drawBoundsKind, material, isCulled: state[DRAW_STATE_IS_CULLED], vertexArray: bodyVertexArray, batch: vertexArrays }, bakedLightMask, readRemovedPointParts(removedLightMask));
+    } else {
+      const pointLightCulledMask = this.readPointLightCulledMask(lightSet.getLightEnvironment(), drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
+      if (pointLightCulledMask !== 0) {
+        this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
+      }
+      this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask | bakedLightMask & BAKED_POINT_LIGHT_MASK);
     }
-    this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask | bakedLightMask & BAKED_POINT_LIGHT_MASK);
     this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin, mesh.vertexBuffer === null);
     if (isMorphed) {
       this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
@@ -63018,7 +63555,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     if ((featureMask & TOON_DRAW_FEATURE_MATCAP_TRANSFORM) !== 0) {
       const matcapUvRotation = state[DRAW_STATE_MATCAP_UV_ROTATION];
-      this.writeUniformFloats(solidProgram, "matcapShape", 4, state[DRAW_STATE_MATCAP_BLUR], 1 / state[DRAW_STATE_MATCAP_UV_SCALE], System140.Math.cos(matcapUvRotation), System140.Math.sin(matcapUvRotation));
+      this.writeUniformFloats(solidProgram, "matcapShape", 4, state[DRAW_STATE_MATCAP_BLUR], 1 / state[DRAW_STATE_MATCAP_UV_SCALE], System141.Math.cos(matcapUvRotation), System141.Math.sin(matcapUvRotation));
       this.writeUniformFloats(solidProgram, "matcapOptions", 2, state[DRAW_STATE_IS_MATCAP_ROLL_STABILIZED] ? 1 : 0, state[DRAW_STATE_IS_MATCAP_MASK_INVERTED] ? 1 : 0);
     }
     if ((featureMask & TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE) !== 0) {
@@ -63086,7 +63623,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     if (state[DRAW_STATE_TEXTURES] !== null) {
       let unit = FIRST_MATERIAL_TEXTURE_UNIT;
-      for (const [uniformName, texture] of System140.Object.entries(state[DRAW_STATE_TEXTURES])) {
+      for (const [uniformName, texture] of System141.Object.entries(state[DRAW_STATE_TEXTURES])) {
         if (unit >= FIRST_MATERIAL_TEXTURE_UNIT + TOON_MAXIMUM_MATERIAL_TEXTURES) {
           break;
         }
@@ -63247,7 +63784,7 @@ var ToonRenderer = class extends Renderer3D {
     const shift = writeFakeShadowShift(options, worldSunDirection, FAKE_SHADOW_SUN_DIRECTION);
     const color = readFiniteList(options.fakeShadowColor, 3, FAKE_SHADOW_COLOR);
     this.writeUniformFloats(shaderProgram, "fakeShadowShift", 3, shift[0], shift[1], shift[2]);
-    this.writeUniformFloats(shaderProgram, "fakeShadowColor", 3, System140.Math.max(0, color[0]), System140.Math.max(0, color[1]), System140.Math.max(0, color[2]));
+    this.writeUniformFloats(shaderProgram, "fakeShadowColor", 3, System141.Math.max(0, color[0]), System141.Math.max(0, color[1]), System141.Math.max(0, color[2]));
   }
   createFakeShadowRequest(material, instanceLayout, isMorphed, isLodFaded, shadowVariant, pass, hasVertexColor) {
     const meshShader = material !== null ? material.getShader() : null;
@@ -63255,7 +63792,7 @@ var ToonRenderer = class extends Renderer3D {
       return this.createMeshProgramRequest(readMeshOverlayShader(meshShader), material, instanceLayout, pass, isMorphed, isLodFaded, true, false, this.readMeshDepthKeywordMask(meshShader, material, true, (shadowVariant & DEPTH_VARIANT_DISSOLVE) !== 0, hasVertexColor), 0);
     }
     const chunkMaterial = material !== null && material.getVertexChunk() !== "" ? material : null;
-    return System140.Object.assign(this.createDepthVariantRequest(chunkMaterial, instanceLayout, isMorphed, isLodFaded, shadowVariant), { shader: TOON_SHADER, pass });
+    return System141.Object.assign(this.createDepthVariantRequest(chunkMaterial, instanceLayout, isMorphed, isLodFaded, shadowVariant), { shader: TOON_SHADER, pass });
   }
   readFakeShadowEntry(material, instanceLayout, isMorphed, isLodFaded, shadowVariant, pass, hasVertexColor) {
     const last = this.#lastFakeShadowProgram;
@@ -63298,7 +63835,7 @@ var ToonRenderer = class extends Renderer3D {
           shaderProgram.destroy();
         }
         const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
-        System140.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 ${pass === ShaderPass.hairShadow ? "\uC55E\uBA38\uB9AC \uADF8\uB9BC\uC790" : "\uAC00\uC9DC \uADF8\uB9BC\uC790"} \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4.`, error);
+        System141.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 ${pass === ShaderPass.hairShadow ? "\uC55E\uBA38\uB9AC \uADF8\uB9BC\uC790" : "\uAC00\uC9DC \uADF8\uB9BC\uC790"} \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4.`, error);
         if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
           return null;
         }
@@ -63316,7 +63853,7 @@ var ToonRenderer = class extends Renderer3D {
   readMeshShaderTable(shader) {
     let table = this.#meshShaderTables.get(shader);
     if (table === void 0) {
-      table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), vertexColor: shader.readMaterialKeywordBit("vertexColor"), opaqueAlpha: shader.readMaterialKeywordBit("opaqueAlpha"), dissolve: shader.readMaterialKeywordBit("dissolve"), baseTexture: shader.readMaterialKeywordBit("baseTexture"), samplerUnitTable: new System140.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
+      table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), vertexColor: shader.readMaterialKeywordBit("vertexColor"), opaqueAlpha: shader.readMaterialKeywordBit("opaqueAlpha"), dissolve: shader.readMaterialKeywordBit("dissolve"), baseTexture: shader.readMaterialKeywordBit("baseTexture"), samplerUnitTable: new System141.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
       if (table.dissolve !== 0) {
         table.samplerUnitTable.set("controlTexture", CONTROL_TEXTURE_UNIT);
       }
@@ -63434,15 +63971,19 @@ var ToonRenderer = class extends Renderer3D {
     }
     return { sceneKeywordMask: this.limitMeshReflection(shader, material, materialKeywordMask, sceneKeywordMask), indirectMode };
   }
-  createMeshProgramRequest(shader, material, instanceLayout, pass, isMorphed, isLodFaded, isAlphaTested, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode = IndirectMode.hemisphere) {
+  createMeshProgramRequest(shader, material, instanceLayout, pass, isMorphed, isLodFaded, isAlphaTested, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode = IndirectMode.hemisphere, isPointLightListed = false) {
     const hasChunk = material.getVertexChunk() !== "" || pass !== ShaderPass.shadowCaster && (material.getUniformChunk() !== "" || material.getSurfaceChunk() !== "" || material.getLightChunk() !== "");
-    return { shader, material: hasChunk ? material : null, instanceLayout, pass, isMorphed, isLodFaded, isAlphaTested, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, colorSpace: this.getColorSpace(), indirectMode };
+    return { shader, material: hasChunk ? material : null, instanceLayout, pass, isMorphed, isLodFaded, isAlphaTested, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, colorSpace: this.getColorSpace(), indirectMode, isPointLightListed: isPointLightListed && (sceneKeywordMask & this.readMeshShaderTable(shader).pointLights) !== 0 };
   }
   readMeshProgramEntry(request, material) {
     const key = ShaderProgramCache.readProgramKey(request);
     let entry = this.#meshPrograms.get(key);
     if (entry !== void 0) {
       return entry;
+    }
+    if (this.#unlistedProgramKeys.has(key)) {
+      this.deletePendingPrograms(this.takePendingBuild(key));
+      return this.readMeshProgramEntry({ ...request, isPointLightListed: false }, material);
     }
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     entry = null;
@@ -63468,13 +64009,18 @@ var ToonRenderer = class extends Renderer3D {
         }
       }
       webGL2RenderingContext.useProgram(previousProgram);
-      entry = { program: shaderProgram, lightEnvironment: null, lightVersion: -1, lightOrigin: null, lightUnitScale: -1 };
+      entry = { program: shaderProgram, lightEnvironment: null, lightVersion: -1, lightOrigin: null, lightUnitScale: -1, isPointLightListed: request.isPointLightListed === true && PointLightList.bindProgramBlocks(webGL2RenderingContext, shaderProgram) };
     } catch (error) {
       if (shaderProgram !== null) {
         shaderProgram.destroy();
       }
       const name = material.getName() !== "" ? material.getName() : `${material.getId()}`;
-      System140.console.error(`ToonRenderer: \uC7AC\uC9C8 ${name} (${request.shader.getName()}) \uC758 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4.`, error);
+      if (request.isPointLightListed === true && !webGL2RenderingContext.isContextLost()) {
+        System141.console.warn(`ToonRenderer: \uC7AC\uC9C8 ${name} (${request.shader.getName()}) \uC758 \uC810\uAD11 \uBC88\uD638 \uBAA9\uB85D \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uBCF4\uD1B5 \uC170\uC774\uB354\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
+        this.#unlistedProgramKeys.add(key);
+        return this.readMeshProgramEntry(request, material);
+      }
+      System141.console.error(`ToonRenderer: \uC7AC\uC9C8 ${name} (${request.shader.getName()}) \uC758 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4.`, error);
       if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
         return null;
       }
@@ -63513,7 +64059,7 @@ var ToonRenderer = class extends Renderer3D {
       }
     }
     if (textures !== null) {
-      for (const [uniformName, texture] of System140.Object.entries(textures)) {
+      for (const [uniformName, texture] of System141.Object.entries(textures)) {
         bindFreeUnit(uniformName, texture);
       }
     }
@@ -63549,8 +64095,8 @@ var ToonRenderer = class extends Renderer3D {
       this.#programCache.addSamplerLimitReport(key);
       const name = material.getName() !== "" ? material.getName() : `${material.getId()}`;
       const result = samplerCount <= SHADER_MAXIMUM_SAMPLERS ? "\uBAA8\uC11C\uB9AC \uC5B4\uB460 \uC5C6\uC774 \uADF8\uB9BD\uB2C8\uB2E4" : "\uADF8\uB9AC\uAE30\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4";
-      const error = new System140.Error(`ToonRenderer: \uC7AC\uC9C8 ${name} \uC758 \uC870\uAC01 \uC170\uC774\uB354 \uC0D8\uD50C\uB7EC\uAC00 \uD55C\uB3C4 ${SHADER_MAXIMUM_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 ${result}. (\uC7AC\uC9C8 \uC870\uAC01 ${material.getSamplerCount()} \uAC1C, \uB0B4\uC7A5 ${shader.readSamplerNameList(materialKeywordMask, sceneKeywordMask).join(", ")})`);
-      System140.console.error(error.message);
+      const error = new System141.Error(`ToonRenderer: \uC7AC\uC9C8 ${name} \uC758 \uC870\uAC01 \uC170\uC774\uB354 \uC0D8\uD50C\uB7EC\uAC00 \uD55C\uB3C4 ${SHADER_MAXIMUM_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 ${result}. (\uC7AC\uC9C8 \uC870\uAC01 ${material.getSamplerCount()} \uAC1C, \uB0B4\uC7A5 ${shader.readSamplerNameList(materialKeywordMask, sceneKeywordMask).join(", ")})`);
+      System141.console.error(error.message);
       reportShaderBuildFailure(this.getWebGL2RenderingContext(), `ToonRenderer.${name}`, error);
     }
     return samplerCount <= SHADER_MAXIMUM_SAMPLERS ? false : null;
@@ -63587,11 +64133,12 @@ var ToonRenderer = class extends Renderer3D {
     if (indirectMode === IndirectMode.directionalLightmap && (sceneKeywordMask & table.lightmapDirection) === 0) {
       indirectMode = IndirectMode.lightmap;
     }
+    const isPointLightListed = (sceneKeywordMask & table.pointLights) !== 0 && lightEnvironment.isPointLightListed();
     let last = this.#lastMeshProgram;
-    if (last === null || last.material !== material || last.version !== material.getVersion() || last.instanceLayout !== meshDraw.instanceLayout || last.materialKeywordMask !== materialKeywordMask || last.sceneKeywordMask !== sceneKeywordMask || last.indirectMode !== indirectMode || last.isMorphed !== isMorphed || last.isLodFaded !== isLodFaded || last.pass !== this.#meshBodyPass || last.ambientOcclusionInput !== this.#ambientOcclusionInput) {
+    if (last === null || last.isPointLightListed !== isPointLightListed || last.material !== material || last.version !== material.getVersion() || last.instanceLayout !== meshDraw.instanceLayout || last.materialKeywordMask !== materialKeywordMask || last.sceneKeywordMask !== sceneKeywordMask || last.indirectMode !== indirectMode || last.isMorphed !== isMorphed || last.isLodFaded !== isLodFaded || last.pass !== this.#meshBodyPass || last.ambientOcclusionInput !== this.#ambientOcclusionInput) {
       const isAmbientOcclusion = this.readMeshAmbientOcclusion(shader, material, materialKeywordMask, sceneKeywordMask, this.#ambientOcclusionInput !== null);
-      const entry2 = isAmbientOcclusion !== null ? this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, meshDraw.instanceLayout, this.#meshBodyPass, isMorphed, isLodFaded, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) : null;
-      last = { material, version: material.getVersion(), instanceLayout: meshDraw.instanceLayout, materialKeywordMask, sceneKeywordMask, indirectMode, isMorphed, isLodFaded, pass: this.#meshBodyPass, ambientOcclusionInput: this.#ambientOcclusionInput, entry: entry2 };
+      const entry2 = isAmbientOcclusion !== null ? this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, meshDraw.instanceLayout, this.#meshBodyPass, isMorphed, isLodFaded, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode, isPointLightListed), material) : null;
+      last = { isPointLightListed, material, version: material.getVersion(), instanceLayout: meshDraw.instanceLayout, materialKeywordMask, sceneKeywordMask, indirectMode, isMorphed, isLodFaded, pass: this.#meshBodyPass, ambientOcclusionInput: this.#ambientOcclusionInput, entry: entry2 };
       this.#lastMeshProgram = entry2 !== null ? last : null;
     }
     const entry = last.entry;
@@ -63603,7 +64150,9 @@ var ToonRenderer = class extends Renderer3D {
     shaderProgram.useProgram();
     this.uploadFrameBlock();
     this.uploadMeshLightUniforms(entry, lightSet, bakedLightMask);
-    if ((sceneKeywordMask & table.pointLights) !== 0) {
+    if (isPointLightListed) {
+      this.applyDrawPointLights(entry, lightEnvironment, { mesh: meshDraw.mesh, modelElements: meshDraw.modelElements, instanceCount: meshDraw.instanceCount, instanceBuffer: meshDraw.instanceBuffer, drawBoundsKind: meshDraw.drawBoundsKind, material, isCulled: state[DRAW_STATE_IS_CULLED], vertexArray: meshDraw.vertexArray, batch: meshDraw.batch }, bakedLightMask, 0);
+    } else if ((sceneKeywordMask & table.pointLights) !== 0) {
       const pointLightCulledMask = this.readPointLightCulledMask(lightEnvironment, meshDraw.drawBoundsKind, meshDraw.mesh, meshDraw.modelElements, meshDraw.instanceCount, meshDraw.instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
       if (pointLightCulledMask !== 0) {
         this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
@@ -63656,7 +64205,7 @@ var ToonRenderer = class extends Renderer3D {
       this.uploadLightmap(shaderProgram, lightmap, options.lightmapScaleOffset, lightEnvironment.getReflectionIntensity(), (sceneKeywordMask & table.lightmapDirection) !== 0);
     }
     if (PROBE_FEATURES.isReflectionProbe || isLightProbe || isLightmap ? isProbeEnvironmentBlockUsed(isHarmonics, isReflection, PROBE_FEATURES) : isReflection || isHarmonics) {
-      this.bindEnvironment(lightEnvironment, isReflection, lightSet.getLightResponse().getLightModel().isEnergyNormalized ? 1 / System140.Math.PI : 1);
+      this.bindEnvironment(lightEnvironment, isReflection, lightSet.getLightResponse().getLightModel().isEnergyNormalized ? 1 / System141.Math.PI : 1);
     }
     const onBeforeDraw = state[DRAW_STATE_ON_BEFORE_DRAW];
     if (onBeforeDraw !== null) {
@@ -63694,6 +64243,160 @@ var ToonRenderer = class extends Renderer3D {
       webGL2RenderingContext.depthMask(true);
     }
   }
+  isPointLightListedDraw(lightSet, lightFeatureMask) {
+    return (lightFeatureMask & TOON_LIGHT_FEATURE_POINT_LIGHTS) !== 0 && lightSet.getLightEnvironment().isPointLightListed();
+  }
+  applyDrawPointLights(entry, lightEnvironment, draw, bakedLightMask, removedPointParts) {
+    if (this.#pointLightList === null) {
+      this.#pointLightList = new PointLightList(this.getWebGL2RenderingContext());
+    }
+    const localShadowInput = this.readActiveLocalShadowInput();
+    const record = this.#pointLightList.readRecord(lightEnvironment, this.getRenderOrigin(), localShadowInput !== null ? localShadowInput.lights : null);
+    const limit = lightEnvironment.getPointLightCount();
+    const isBakedSkipped = bakedLightMask !== 0;
+    const isBoundsTrusted = draw.isCulled && draw.drawBoundsKind !== DRAW_BOUNDS_UNKNOWN3 && (draw.material === null || draw.material.getVertexChunk() === "");
+    const frameStatistics = this.getFrameStatistics();
+    if (entry.isPointLightListed === true) {
+      this.#pointLightList.bind(record);
+      if (draw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_DATA2) {
+        frameStatistics.culledPointLightCount += record.lightCount - this.applyInstancePointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped);
+        this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
+        return;
+      }
+    }
+    const sphere = POINT_LIGHT_SPHERE;
+    const isSphereTrusted = this.writePointLightSphere(sphere, draw) && isBoundsTrusted;
+    const selectedCount = PointLightList.selectPointLights(record, sphere[0], sphere[1], sphere[2], sphere[3], limit, isSphereTrusted, isBakedSkipped);
+    frameStatistics.culledPointLightCount += record.lightCount - selectedCount;
+    if (entry.isPointLightListed === true) {
+      const listValues = POINT_LIGHT_LIST_VALUES;
+      PointLightList.writeSelectedList(listValues, 0, selectedCount);
+      this.writeUniformFloats(entry.program, "drawPointLights", 4, listValues[0], listValues[1], listValues[2], listValues[3]);
+      return;
+    }
+    const placedIndices = PLACED_POINT_LIGHTS;
+    PointLightList.writePlacedIndices(placedIndices, selectedCount, record.shadowSlots);
+    let culledMask = 0;
+    let isSame = entry.placedLightSerial === record.serial;
+    if (entry.placedLightIndices === void 0) {
+      entry.placedLightIndices = new System141.Int32Array(TOON_MAXIMUM_POINT_LIGHTS);
+      isSame = false;
+    }
+    for (let place = 0; place < TOON_MAXIMUM_POINT_LIGHTS; ++place) {
+      culledMask |= placedIndices[place] < 0 ? 1 << place : 0;
+      isSame = isSame && entry.placedLightIndices[place] === placedIndices[place];
+    }
+    if (!isSame) {
+      entry.placedLightSerial = record.serial;
+      entry.placedLightIndices.set(placedIndices);
+      uploadPointLights(this.getWebGL2RenderingContext(), entry.program, lightEnvironment.getPointLights(), placedIndices, TOON_MAXIMUM_POINT_LIGHTS, this.getRenderOrigin(), removedPointParts);
+    }
+    this.writeUniform1i(entry.program, "pointLightCulledMask", culledMask);
+  }
+  writePointLightSphere(sphere, draw) {
+    const mesh = draw.mesh;
+    const bounds = readPointLightBounds(mesh);
+    if (draw.drawBoundsKind === DRAW_BOUNDS_MODEL2) {
+      writeTransformedSphere(sphere, bounds.boundingCenter, bounds.boundingRadius, draw.modelElements, 0);
+      return true;
+    }
+    if (draw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_DATA2) {
+      const instanceData = this.#instanceData;
+      let minimumX = System141.Infinity;
+      let minimumY = System141.Infinity;
+      let minimumZ = System141.Infinity;
+      let maximumX = -System141.Infinity;
+      let maximumY = -System141.Infinity;
+      let maximumZ = -System141.Infinity;
+      let radius = 0;
+      for (let index = 0; index < draw.instanceCount; ++index) {
+        writeTransformedSphere(sphere, bounds.boundingCenter, bounds.boundingRadius, instanceData, index * TOON_INSTANCE_FLOAT_COUNT);
+        minimumX = System141.Math.min(minimumX, sphere[0]);
+        minimumY = System141.Math.min(minimumY, sphere[1]);
+        minimumZ = System141.Math.min(minimumZ, sphere[2]);
+        maximumX = System141.Math.max(maximumX, sphere[0]);
+        maximumY = System141.Math.max(maximumY, sphere[1]);
+        maximumZ = System141.Math.max(maximumZ, sphere[2]);
+        radius = System141.Math.max(radius, sphere[3]);
+      }
+      sphere[0] = (minimumX + maximumX) * 0.5;
+      sphere[1] = (minimumY + maximumY) * 0.5;
+      sphere[2] = (minimumZ + maximumZ) * 0.5;
+      sphere[3] = radius + readHypot(maximumX - minimumX, maximumY - minimumY, maximumZ - minimumZ) * 0.5;
+      return true;
+    }
+    if (draw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER2 && draw.instanceBuffer !== null && writeInstanceBufferSphere(sphere, mesh, draw.instanceBuffer)) {
+      if (this.#hasInstanceBufferShift) {
+        for (let axis = 0; axis < 3; ++axis) {
+          sphere[axis] += this.#instanceBufferShift[axis];
+        }
+      }
+      return true;
+    }
+    const cameraPosition = this.getFrameCamera().position;
+    const renderOrigin = this.getRenderOrigin();
+    for (let axis = 0; axis < 3; ++axis) {
+      sphere[axis] = cameraPosition[axis] - renderOrigin[axis];
+    }
+    sphere[3] = 0;
+    return false;
+  }
+  applyInstancePointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const mesh = draw.mesh;
+    const bounds = readPointLightBounds(mesh);
+    let holder = draw.batch;
+    if (holder === null) {
+      holder = this.#meshPointLights.get(mesh);
+      if (holder === void 0) {
+        holder = { slotSerial: 0, pointLightBuffer: null, pointLightVertexArray: null, pointLightKey: null };
+        this.#meshPointLights.set(mesh, holder);
+      }
+    }
+    let key = holder.pointLightKey;
+    if (draw.batch !== null && key !== null && key.recordSerial === record.serial && key.slotSerial === holder.slotSerial && key.limit === limit && key.isBoundsTrusted === isBoundsTrusted && key.isBakedSkipped === isBakedSkipped && key.boundingRadius === bounds.boundingRadius) {
+      return key.maximumCount;
+    }
+    if (key === null) {
+      key = {};
+      holder.pointLightKey = key;
+    }
+    const instanceCount = draw.instanceCount;
+    if (this.#pointLightListData.length < instanceCount * 4) {
+      this.#pointLightListData = new System141.Float32Array(instanceCount * 4);
+    }
+    const listData = this.#pointLightListData;
+    const instanceData = this.#instanceData;
+    const sphere = POINT_LIGHT_SPHERE;
+    let maximumCount = 0;
+    for (let index = 0; index < instanceCount; ++index) {
+      writeTransformedSphere(sphere, bounds.boundingCenter, bounds.boundingRadius, instanceData, index * TOON_INSTANCE_FLOAT_COUNT);
+      const selectedCount = PointLightList.selectPointLights(record, sphere[0], sphere[1], sphere[2], sphere[3], limit, isBoundsTrusted, isBakedSkipped);
+      PointLightList.writeSelectedList(listData, index * 4, selectedCount);
+      maximumCount = System141.Math.max(maximumCount, selectedCount);
+    }
+    key.recordSerial = record.serial;
+    key.slotSerial = holder.slotSerial;
+    key.limit = limit;
+    key.isBoundsTrusted = isBoundsTrusted;
+    key.isBakedSkipped = isBakedSkipped;
+    key.boundingRadius = bounds.boundingRadius;
+    key.maximumCount = maximumCount;
+    if (holder.pointLightBuffer === null) {
+      holder.pointLightBuffer = webGL2RenderingContext.createBuffer();
+    }
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, holder.pointLightBuffer);
+    webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, listData, webGL2RenderingContext.DYNAMIC_DRAW, 0, instanceCount * 4);
+    if (holder.pointLightVertexArray !== draw.vertexArray) {
+      holder.pointLightVertexArray = draw.vertexArray;
+      webGL2RenderingContext.bindVertexArray(draw.vertexArray);
+      webGL2RenderingContext.enableVertexAttribArray(POINT_LIGHT_LIST_ATTRIBUTE_LOCATION);
+      webGL2RenderingContext.vertexAttribPointer(POINT_LIGHT_LIST_ATTRIBUTE_LOCATION, 4, webGL2RenderingContext.FLOAT, false, 16, 0);
+      webGL2RenderingContext.vertexAttribDivisor(POINT_LIGHT_LIST_ATTRIBUTE_LOCATION, 1);
+      webGL2RenderingContext.bindVertexArray(null);
+    }
+    return maximumCount;
+  }
   uploadMeshLightUniforms(entry, lightSet, bakedLightMask = 0) {
     const lightEnvironment = lightSet.getLightEnvironment();
     const renderOrigin = this.getRenderOrigin();
@@ -63705,6 +64408,7 @@ var ToonRenderer = class extends Renderer3D {
     entry.lightVersion = lightEnvironment.getVersion();
     entry.lightOrigin = renderOrigin;
     entry.lightUnitScale = lightUnitScale;
+    entry.placedLightSerial = -1;
     entry.lightBakedMask = bakedLightMask;
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shaderProgram = entry.program;
@@ -63714,7 +64418,7 @@ var ToonRenderer = class extends Renderer3D {
     const sunRadianceLocation = shaderProgram.getUniformLocation("sunRadiance");
     if (sunRadianceLocation !== null) {
       const sunColor = (bakedLightMask & BAKED_SUN_BIT) !== 0 ? BLACK_COLOR : lightEnvironment.getSunColor();
-      webGL2RenderingContext.uniform3f(sunRadianceLocation, System140.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE, System140.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE, System140.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE);
+      webGL2RenderingContext.uniform3f(sunRadianceLocation, System141.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE, System141.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE, System141.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE);
     }
     const fog = lightEnvironment.getFog();
     if (fog !== null) {
@@ -63754,9 +64458,9 @@ var ToonRenderer = class extends Renderer3D {
         for (const mask of sceneKeywordMaskList) {
           const samplerCount = material.getSamplerCount() + shader.readSamplerCount(materialKeywordMask, mask);
           if (samplerCount <= SHADER_MAXIMUM_SAMPLERS) {
-            requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed, isLodFaded, false, isAmbientOcclusion && samplerCount < SHADER_MAXIMUM_SAMPLERS, materialKeywordMask, mask, indirectMode), material });
+            requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed, isLodFaded, false, isAmbientOcclusion && samplerCount < SHADER_MAXIMUM_SAMPLERS, materialKeywordMask, mask, indirectMode, lightEnvironment.isPointLightListed()), material });
             if (item.isSubsurfaceDrawn) {
-              requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.subsurface, isMorphed, isLodFaded, false, isAmbientOcclusion && samplerCount < SHADER_MAXIMUM_SAMPLERS, materialKeywordMask, mask, indirectMode), material });
+              requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.subsurface, isMorphed, isLodFaded, false, isAmbientOcclusion && samplerCount < SHADER_MAXIMUM_SAMPLERS, materialKeywordMask, mask, indirectMode, lightEnvironment.isPointLightListed()), material });
             }
           }
         }
@@ -63787,7 +64491,7 @@ var ToonRenderer = class extends Renderer3D {
       maskList.push(this.limitMeshReflection(shader, material, materialKeywordMask, (isBlending ? maskList[0] : maskList[0] & ~table.environmentReflection) | probeMask));
     }
     return maskList.map((mask) => {
-      return { request: this.createMeshProgramRequest(shader, material, null, ShaderPass.forward, true, false, false, false, materialKeywordMask, mask, plannedScene.indirectMode), material };
+      return { request: this.createMeshProgramRequest(shader, material, null, ShaderPass.forward, true, false, false, false, materialKeywordMask, mask, plannedScene.indirectMode, lightEnvironment.isPointLightListed()), material };
     });
   }
   readDirectDepthRequest(material) {
@@ -63880,11 +64584,11 @@ var ToonRenderer = class extends Renderer3D {
     this.markFrameChanged();
   }
   setOutlineDistanceScale(referenceDistance, minimumScale = 0.5, maximumScale = 4) {
-    this.#outlineDistanceScale = [System140.Math.max(0, referenceDistance), System140.Math.max(0, minimumScale), System140.Math.max(System140.Math.max(0, minimumScale), maximumScale)];
+    this.#outlineDistanceScale = [System141.Math.max(0, referenceDistance), System141.Math.max(0, minimumScale), System141.Math.max(System141.Math.max(0, minimumScale), maximumScale)];
     this.markFrameChanged();
   }
   setOutlineFadeDistance(nearDistance, farDistance) {
-    this.#outlineFadeDistance = [System140.Math.max(0, nearDistance), System140.Math.max(0, farDistance)];
+    this.#outlineFadeDistance = [System141.Math.max(0, nearDistance), System141.Math.max(0, farDistance)];
     this.markFrameChanged();
   }
   getOutlineFadeDistance() {
@@ -63902,7 +64606,7 @@ var ToonRenderer = class extends Renderer3D {
       this.#localShadowInput = null;
       return;
     }
-    this.#localShadowInput = { shadowAtlas, receivedVersion: 0, depthTexture: null, lights: null, gridSize: 1, tileSize: 1, texelSize: 1, strength: System140.Math.max(0, System140.Math.min(1, strength)) };
+    this.#localShadowInput = { shadowAtlas, receivedVersion: 0, depthTexture: null, lights: null, gridSize: 1, tileSize: 1, texelSize: 1, strength: System141.Math.max(0, System141.Math.min(1, strength)) };
     this.writeLocalShadowInputValues(this.#localShadowInput);
   }
   writeLocalShadowInputValues(localShadowInput) {
@@ -63979,7 +64683,7 @@ var ToonRenderer = class extends Renderer3D {
     this.applyShadowFilter(shadowFilter);
   }
   applyShadowFilter(shadowFilter) {
-    const nextShadowFilter = System140.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+    const nextShadowFilter = System141.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
     if (nextShadowFilter === this.#shadowFilter) {
       return;
     }
@@ -64049,7 +64753,7 @@ var ToonRenderer = class extends Renderer3D {
       const drawBit = TOON_SHADER.readMaterialKeywordBit(name);
       const lightBit = TOON_SHADER.readSceneKeywordBit(name);
       if (drawBit === 0 && lightBit === 0) {
-        throw new System140.Error(`ToonRenderer.readFeatureQualityMask: \uC54C \uC218 \uC5C6\uB294 \uAE30\uB2A5 \uC774\uB984 ${name}`);
+        throw new System141.Error(`ToonRenderer.readFeatureQualityMask: \uC54C \uC218 \uC5C6\uB294 \uAE30\uB2A5 \uC774\uB984 ${name}`);
       }
       drawMask |= drawBit;
       lightMask |= lightBit;
@@ -64170,7 +64874,7 @@ var ToonRenderer = class extends Renderer3D {
   writeTextureShadowInput(shadow, strength) {
     let shadowInput = this.#textureShadowInput;
     if (shadowInput === null) {
-      const elements2 = new System140.Float32Array(16);
+      const elements2 = new System141.Float32Array(16);
       shadowInput = { shadowMap: null, receivedVersion: 0, depthTexture: null, strength: 0, characterInput: null, isEmpty: true, texelSize: 0, ...createShadowRegionInput() };
       shadowInput.lightViewProjectionMatrix = { getElements: __name(() => elements2, "getElements") };
       shadowInput.depthBias = DEFAULT_SHADOW_DEPTH_BIAS;
@@ -64185,7 +64889,7 @@ var ToonRenderer = class extends Renderer3D {
     const elements = shadowInput.lightViewProjectionMatrix.getElements();
     let isSame = shadowInput.depthTexture === depthTexture && shadowInput.strength === shadowStrength && shadowInput.texelSize === texelSize && shadowInput.lightAngularRadius === lightAngularRadius;
     for (let index = 0; isSame && !isEmpty && index < 16; ++index) {
-      isSame = elements[index] === System140.Math.fround(shadow.lightElements[index]);
+      isSame = elements[index] === System141.Math.fround(shadow.lightElements[index]);
     }
     if (isSame) {
       return;
@@ -64198,7 +64902,7 @@ var ToonRenderer = class extends Renderer3D {
     shadowInput.strength = shadowStrength;
     shadowInput.isEmpty = isEmpty;
     shadowInput.texelSize = texelSize;
-    shadowInput.resolution = 1 / System140.Math.max(1e-6, texelSize);
+    shadowInput.resolution = 1 / System141.Math.max(1e-6, texelSize);
     shadowInput.lightAngularRadius = lightAngularRadius;
     shadowInput.biasRadius = 0;
     shadowInput.filterSettingsFilter = null;
@@ -64234,7 +64938,7 @@ var ToonRenderer = class extends Renderer3D {
   setAmbientOcclusionTexture(texture, directLightingStrength = 0) {
     this.markFrameChanged();
     this.#lastProgramKey = null;
-    this.#ambientOcclusionInput = texture !== null && texture !== void 0 ? { texture, origin: [0, 0], directLightingStrength: System140.Math.max(0, System140.Math.min(1, directLightingStrength)) } : null;
+    this.#ambientOcclusionInput = texture !== null && texture !== void 0 ? { texture, origin: [0, 0], directLightingStrength: System141.Math.max(0, System141.Math.min(1, directLightingStrength)) } : null;
     if (this.#ambientOcclusionInput === null) {
       this.#ambientOcclusionColor = [0, 0, 0];
       this.#isAmbientOcclusionMultiBounce = false;
@@ -64290,27 +64994,27 @@ var ToonProgramPrewarm = class extends ShaderProgramPrewarm {
     super((pendingUnitList) => renderer.advancePrewarm(pendingUnitList), unitList);
   }
 };
-var System141 = globalThis;
+var System142 = globalThis;
 function createCanvasFromPremultipliedPixels(width, height, pixels) {
-  const straightPixels = new System141.Uint8ClampedArray(pixels.length);
+  const straightPixels = new System142.Uint8ClampedArray(pixels.length);
   for (let offset = 0; offset < pixels.length; offset += 4) {
     const red = pixels[offset];
     const green = pixels[offset + 1];
     const blue = pixels[offset + 2];
-    const alpha = System141.Math.max(pixels[offset + 3], red, green, blue);
+    const alpha = System142.Math.max(pixels[offset + 3], red, green, blue);
     if (alpha === 0) {
       continue;
     }
-    straightPixels[offset] = System141.Math.floor((red * 510 + alpha) / (alpha * 2));
-    straightPixels[offset + 1] = System141.Math.floor((green * 510 + alpha) / (alpha * 2));
-    straightPixels[offset + 2] = System141.Math.floor((blue * 510 + alpha) / (alpha * 2));
+    straightPixels[offset] = System142.Math.floor((red * 510 + alpha) / (alpha * 2));
+    straightPixels[offset + 1] = System142.Math.floor((green * 510 + alpha) / (alpha * 2));
+    straightPixels[offset + 2] = System142.Math.floor((blue * 510 + alpha) / (alpha * 2));
     straightPixels[offset + 3] = alpha;
   }
   let canvas = null;
-  if (System141.document === void 0) {
-    canvas = new System141.OffscreenCanvas(width, height);
+  if (System142.document === void 0) {
+    canvas = new System142.OffscreenCanvas(width, height);
   } else {
-    canvas = System141.document.createElement("canvas");
+    canvas = System142.document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
   }
@@ -64318,12 +65022,12 @@ function createCanvasFromPremultipliedPixels(width, height, pixels) {
   if (canvasRenderingContext === null) {
     return null;
   }
-  const imageData = new System141.ImageData(straightPixels, width, height);
+  const imageData = new System142.ImageData(straightPixels, width, height);
   canvasRenderingContext.putImageData(imageData, 0, 0);
   return canvas;
 }
 __name(createCanvasFromPremultipliedPixels, "createCanvasFromPremultipliedPixels");
-var ZERO_STENCIL_VALUE_LIST2 = new System141.Int32Array([0]);
+var ZERO_STENCIL_VALUE_LIST2 = new System142.Int32Array([0]);
 var RenderTarget = class _RenderTarget extends Object2 {
   static {
     __name(this, "RenderTarget");
@@ -64361,7 +65065,7 @@ var RenderTarget = class _RenderTarget extends Object2 {
     this.#colorAttachmentCount = options && options.colorAttachmentCount ? options.colorAttachmentCount : 1;
     this.#useFloatColor = options ? options.useFloatColor === true : false;
     this.#useDepthTexture = options ? options.useDepthTexture === true : false;
-    this.#requestedSampleCount = options && options.sampleCount ? System141.Math.max(0, System141.Math.floor(options.sampleCount)) : 0;
+    this.#requestedSampleCount = options && options.sampleCount ? System142.Math.max(0, System142.Math.floor(options.sampleCount)) : 0;
     this.#sampleCount = 0;
     this.#useStencil = useDepth && options !== null && options !== void 0 && options.useStencil === true;
     this.#depthBits = this.#useStencil || options && options.depthBits === 24 ? 24 : 16;
@@ -64600,13 +65304,13 @@ var RenderTarget = class _RenderTarget extends Object2 {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const framebuffer = this.getResolveFramebuffer();
     if (framebuffer === null || this.getColorTexture(attachmentIndex) === null) {
-      return { width: 0, height: 0, pixels: new System141.Uint8Array(0) };
+      return { width: 0, height: 0, pixels: new System142.Uint8Array(0) };
     }
     const width = this.getWidth();
     const height = this.getHeight();
     const rowValueCount = width * 4;
     const useFloatColor = this.getUseFloatColor();
-    const bottomUpValues = useFloatColor ? new System141.Float32Array(rowValueCount * height) : new System141.Uint8Array(rowValueCount * height);
+    const bottomUpValues = useFloatColor ? new System142.Float32Array(rowValueCount * height) : new System142.Uint8Array(rowValueCount * height);
     const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
     webGL2RenderingContext.readBuffer(webGL2RenderingContext.COLOR_ATTACHMENT0 + attachmentIndex);
@@ -64614,14 +65318,14 @@ var RenderTarget = class _RenderTarget extends Object2 {
     webGL2RenderingContext.readPixels(0, 0, width, height, webGL2RenderingContext.RGBA, useFloatColor ? webGL2RenderingContext.FLOAT : webGL2RenderingContext.UNSIGNED_BYTE, bottomUpValues);
     webGL2RenderingContext.readBuffer(webGL2RenderingContext.COLOR_ATTACHMENT0);
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
-    const pixels = new System141.Uint8Array(rowValueCount * height);
+    const pixels = new System142.Uint8Array(rowValueCount * height);
     for (let rowIndex = 0; rowIndex < height; ++rowIndex) {
       const sourceStart = (height - 1 - rowIndex) * rowValueCount;
       const destinationStart = rowIndex * rowValueCount;
       if (useFloatColor) {
         for (let valueIndex = 0; valueIndex < rowValueCount; ++valueIndex) {
-          const value = System141.Math.max(0, System141.Math.min(1, bottomUpValues[sourceStart + valueIndex]));
-          pixels[destinationStart + valueIndex] = System141.Math.floor(value * 255 + 0.5);
+          const value = System142.Math.max(0, System142.Math.min(1, bottomUpValues[sourceStart + valueIndex]));
+          pixels[destinationStart + valueIndex] = System142.Math.floor(value * 255 + 0.5);
         }
       } else {
         pixels.set(bottomUpValues.subarray(sourceStart, sourceStart + rowValueCount), destinationStart);
@@ -64743,7 +65447,7 @@ var RenderTarget = class _RenderTarget extends Object2 {
     return this.#height;
   }
 };
-var System142 = globalThis;
+var System143 = globalThis;
 var ToonView3D = class extends Component {
   static {
     __name(this, "ToonView3D");
@@ -64793,11 +65497,11 @@ var ToonView3D = class extends Component {
     this.#applyRenderScale(renderScale);
   }
   #applyRenderScale(renderScale) {
-    if (typeof renderScale !== "number" || !System142.Number.isFinite(renderScale)) {
+    if (typeof renderScale !== "number" || !System143.Number.isFinite(renderScale)) {
       this.#renderScale = 1;
       return;
     }
-    this.#renderScale = System142.Math.max(0.05, System142.Math.min(4, renderScale));
+    this.#renderScale = System143.Math.max(0.05, System143.Math.min(4, renderScale));
   }
   getRenderScale() {
     return this.#renderScale;
@@ -64889,7 +65593,7 @@ var ToonView3D = class extends Component {
       this.#renderer = new ToonRenderer(webGL2RenderingContext);
       this.#isRendererOwned = true;
     } catch (error) {
-      System142.console.error("[ToonView3D] \uD230 \uB80C\uB354\uB7EC\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uB300\uCCB4 \uADF8\uB9AC\uAE30\uB85C \uAC11\uB2C8\uB2E4.", error);
+      System143.console.error("[ToonView3D] \uD230 \uB80C\uB354\uB7EC\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uB300\uCCB4 \uADF8\uB9AC\uAE30\uB85C \uAC11\uB2C8\uB2E4.", error);
       this.#renderer = null;
       if (reportShaderBuildFailure(graphic.getWebGL2RenderingContext(), "ToonRenderer", error)) {
         this.#isRendererFailed = true;
@@ -64902,19 +65606,19 @@ var ToonView3D = class extends Component {
     const transformMatrix = graphic.getTransformMatrix();
     const cornerXList = [0, contentSize.x, 0, contentSize.x];
     const cornerYList = [0, 0, contentSize.y, contentSize.y];
-    let minimumX = System142.Infinity;
-    let minimumY = System142.Infinity;
-    let maximumX = -System142.Infinity;
-    let maximumY = -System142.Infinity;
+    let minimumX = System143.Infinity;
+    let minimumY = System143.Infinity;
+    let maximumX = -System143.Infinity;
+    let maximumY = -System143.Infinity;
     for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
       const cornerX = cornerXList[cornerIndex];
       const cornerY = cornerYList[cornerIndex];
       const screenX = transformMatrix.a * cornerX + transformMatrix.c * cornerY + transformMatrix.e;
       const screenY = transformMatrix.b * cornerX + transformMatrix.d * cornerY + transformMatrix.f;
-      minimumX = System142.Math.min(minimumX, screenX);
-      minimumY = System142.Math.min(minimumY, screenY);
-      maximumX = System142.Math.max(maximumX, screenX);
-      maximumY = System142.Math.max(maximumY, screenY);
+      minimumX = System143.Math.min(minimumX, screenX);
+      minimumY = System143.Math.min(minimumY, screenY);
+      maximumX = System143.Math.max(maximumX, screenX);
+      maximumY = System143.Math.max(maximumY, screenY);
     }
     const screenRect = this.#screenRect;
     screenRect.position.x = minimumX;
@@ -64986,11 +65690,11 @@ var ToonView3D = class extends Component {
     const output = this.#output;
     const viewport = graphic.getCurrentViewport();
     output.outputFramebuffer = graphic.getCurrentFramebuffer();
-    const outputWidth = System142.Math.max(1, System142.Math.round(width));
-    const outputHeight = System142.Math.max(1, System142.Math.round(height));
+    const outputWidth = System143.Math.max(1, System143.Math.round(width));
+    const outputHeight = System143.Math.max(1, System143.Math.round(height));
     const outputViewport = output.outputViewport;
-    outputViewport[0] = viewport.position.x + System142.Math.round(x);
-    outputViewport[1] = viewport.position.y + viewport.height - System142.Math.round(y) - outputHeight;
+    outputViewport[0] = viewport.position.x + System143.Math.round(x);
+    outputViewport[1] = viewport.position.y + viewport.height - System143.Math.round(y) - outputHeight;
     outputViewport[2] = outputWidth;
     outputViewport[3] = outputHeight;
   }
@@ -65005,7 +65709,7 @@ var ToonView3D = class extends Component {
       try {
         target = new RenderTarget(webGL2RenderingContext, width, height, true, { sampleCount, depthBits: 24, useStencil: this.#isStencilEnabled });
       } catch (error) {
-        System142.console.error("[ToonView3D] \uB80C\uB354 \uC2A4\uCF00\uC77C \uD310\uC744 \uC9D3\uC9C0 \uBABB\uD574 \uD654\uBA74\uC5D0 \uBC14\uB85C \uADF8\uB9BD\uB2C8\uB2E4.", error);
+        System143.console.error("[ToonView3D] \uB80C\uB354 \uC2A4\uCF00\uC77C \uD310\uC744 \uC9D3\uC9C0 \uBABB\uD574 \uD654\uBA74\uC5D0 \uBC14\uB85C \uADF8\uB9BD\uB2C8\uB2E4.", error);
         this.#renderScale = 1;
         return null;
       }
@@ -65026,17 +65730,17 @@ var ToonView3D = class extends Component {
     let compositeY = screenRect.position.y;
     let compositeWidth = screenRect.size.x;
     let compositeHeight = screenRect.size.y;
-    let targetWidth = System142.Math.max(1, System142.Math.round(compositeWidth * renderScale));
-    let targetHeight = System142.Math.max(1, System142.Math.round(compositeHeight * renderScale));
+    let targetWidth = System143.Math.max(1, System143.Math.round(compositeWidth * renderScale));
+    let targetHeight = System143.Math.max(1, System143.Math.round(compositeHeight * renderScale));
     let drawX = 0;
     let drawY = 0;
     let drawWidth = targetWidth;
     let drawHeight = targetHeight;
     if (renderScale === 1) {
-      compositeX = System142.Math.floor(screenRect.position.x);
-      compositeY = System142.Math.floor(screenRect.position.y);
-      targetWidth = System142.Math.ceil(screenRect.size.x) + 1;
-      targetHeight = System142.Math.ceil(screenRect.size.y) + 1;
+      compositeX = System143.Math.floor(screenRect.position.x);
+      compositeY = System143.Math.floor(screenRect.position.y);
+      targetWidth = System143.Math.ceil(screenRect.size.x) + 1;
+      targetHeight = System143.Math.ceil(screenRect.size.y) + 1;
       compositeWidth = targetWidth;
       compositeHeight = targetHeight;
       drawX = screenRect.position.x - compositeX;
@@ -65130,7 +65834,7 @@ var Visual = class extends Component {
     return rootNode;
   }
 };
-var System143 = globalThis;
+var System144 = globalThis;
 var UILineChart = class extends Component {
   static {
     __name(this, "UILineChart");
@@ -65189,27 +65893,27 @@ var UILineChart = class extends Component {
     const contentSize = node.getContentSize();
     const width = contentSize.x;
     const height = contentSize.y;
-    let minimumX = System143.Math.min(0, width);
-    let maximumX = System143.Math.max(0, width);
-    let minimumY = System143.Math.min(0, height);
-    let maximumY = System143.Math.max(0, height);
-    let margin = System143.Math.max(1, this.#lineWidth * 5) + 1;
+    let minimumX = System144.Math.min(0, width);
+    let maximumX = System144.Math.max(0, width);
+    let minimumY = System144.Math.min(0, height);
+    let maximumY = System144.Math.max(0, height);
+    let margin = System144.Math.max(1, this.#lineWidth * 5) + 1;
     const valueList = this.#valueList;
     if (valueList.length >= 2 && (this.#minValue !== null || this.#maxValue !== null)) {
       let lowValue = valueList[0];
       let highValue = valueList[0];
       for (const value of valueList) {
-        lowValue = System143.Math.min(lowValue, value);
-        highValue = System143.Math.max(highValue, value);
+        lowValue = System144.Math.min(lowValue, value);
+        highValue = System144.Math.max(highValue, value);
       }
       const rangeLowValue = this.#minValue !== null ? this.#minValue : lowValue;
       const rangeHighValue = this.#maxValue !== null ? this.#maxValue : highValue;
-      const valueRange = System143.Math.max(rangeHighValue - rangeLowValue, 1e-4);
+      const valueRange = System144.Math.max(rangeHighValue - rangeLowValue, 1e-4);
       const lowY = height - (lowValue - rangeLowValue) / valueRange * (height - 4) - 2;
       const highY = height - (highValue - rangeLowValue) / valueRange * (height - 4) - 2;
-      minimumY = System143.Math.min(minimumY, lowY, highY);
-      maximumY = System143.Math.max(maximumY, lowY, highY);
-      margin = System143.Math.max(1, this.#lineWidth) + 1;
+      minimumY = System144.Math.min(minimumY, lowY, highY);
+      maximumY = System144.Math.max(maximumY, lowY, highY);
+      margin = System144.Math.max(1, this.#lineWidth) + 1;
       const points = this.calculatePoints(width, height);
       for (let pointIndex = 1; pointIndex < points.length - 1; ++pointIndex) {
         const point = points[pointIndex];
@@ -65217,19 +65921,19 @@ var UILineChart = class extends Component {
         const previousY = point.y - points[pointIndex - 1].y;
         const nextX = points[pointIndex + 1].x - point.x;
         const nextY = points[pointIndex + 1].y - point.y;
-        const previousLength = System143.Math.sqrt(previousX * previousX + previousY * previousY);
-        const nextLength = System143.Math.sqrt(nextX * nextX + nextY * nextY);
+        const previousLength = System144.Math.sqrt(previousX * previousX + previousY * previousY);
+        const nextLength = System144.Math.sqrt(nextX * nextX + nextY * nextY);
         const cosine = (previousX * nextX + previousY * nextY) / (previousLength * nextLength);
         if (!(cosine < 0 && cosine >= MITER_MINIMUM_COSINE)) {
           continue;
         }
-        const scale = this.#lineWidth * 0.5 / System143.Math.sqrt(1 - cosine * cosine);
+        const scale = this.#lineWidth * 0.5 / System144.Math.sqrt(1 - cosine * cosine);
         const tipX = point.x + (previousX / previousLength - nextX / nextLength) * scale;
         const tipY = point.y + (previousY / previousLength - nextY / nextLength) * scale;
-        minimumX = System143.Math.min(minimumX, tipX);
-        maximumX = System143.Math.max(maximumX, tipX);
-        minimumY = System143.Math.min(minimumY, tipY);
-        maximumY = System143.Math.max(maximumY, tipY);
+        minimumX = System144.Math.min(minimumX, tipX);
+        maximumX = System144.Math.max(maximumX, tipX);
+        minimumY = System144.Math.min(minimumY, tipY);
+        maximumY = System144.Math.max(maximumY, tipY);
       }
     }
     rect.position.set(minimumX - margin, minimumY - margin);
@@ -65247,8 +65951,8 @@ var UILineChart = class extends Component {
       let autoLow = this.#valueList[0];
       let autoHigh = this.#valueList[0];
       for (const value of this.#valueList) {
-        autoLow = System143.Math.min(autoLow, value);
-        autoHigh = System143.Math.max(autoHigh, value);
+        autoLow = System144.Math.min(autoLow, value);
+        autoHigh = System144.Math.max(autoHigh, value);
       }
       if (lowValue === null) {
         lowValue = autoLow;
@@ -65257,7 +65961,7 @@ var UILineChart = class extends Component {
         highValue = autoHigh;
       }
     }
-    const valueRange = System143.Math.max(highValue - lowValue, 1e-4);
+    const valueRange = System144.Math.max(highValue - lowValue, 1e-4);
     const points = [];
     for (let sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
       const ratio = sampleIndex / (this.#maxSampleCount - 1);
@@ -65267,7 +65971,7 @@ var UILineChart = class extends Component {
     return points;
   }
   setMaxSampleCount(maxSampleCount) {
-    this.#maxSampleCount = System143.Math.max(2, maxSampleCount);
+    this.#maxSampleCount = System144.Math.max(2, maxSampleCount);
     const excessCount = this.#valueList.length - this.#maxSampleCount;
     if (excessCount > 0) {
       this.#valueList.splice(0, excessCount);
@@ -65347,10 +66051,10 @@ var UIBarChart = class extends Component {
     const width = contentSize.x;
     const height = contentSize.y;
     const barWidth = (width - this.#barGap * (barCount - 1)) / barCount;
-    const minimumX = System143.Math.min(0, barWidth, width);
-    const maximumX = System143.Math.max(width, width - barWidth, 0);
-    const minimumY = System143.Math.min(0, height - 1);
-    const maximumY = System143.Math.max(height, 0);
+    const minimumX = System144.Math.min(0, barWidth, width);
+    const maximumX = System144.Math.max(width, width - barWidth, 0);
+    const minimumY = System144.Math.min(0, height - 1);
+    const maximumY = System144.Math.max(height, 0);
     rect.position.set(minimumX - 1, minimumY - 1);
     rect.size.set(maximumX - minimumX + 2, maximumY - minimumY + 2);
     return true;
@@ -65364,14 +66068,14 @@ var UIBarChart = class extends Component {
     if (highValue === null) {
       highValue = 1e-4;
       for (const value of this.#valueList) {
-        highValue = System143.Math.max(highValue, value);
+        highValue = System144.Math.max(highValue, value);
       }
     }
     const barWidth = (width - this.#barGap * (barCount - 1)) / barCount;
     const barRects = [];
     for (let barIndex = 0; barIndex < barCount; ++barIndex) {
-      const valueRatio = System143.Math.max(0, System143.Math.min(1, this.#valueList[barIndex] / highValue));
-      const barHeight = System143.Math.max(1, valueRatio * height);
+      const valueRatio = System144.Math.max(0, System144.Math.min(1, this.#valueList[barIndex] / highValue));
+      const barHeight = System144.Math.max(1, valueRatio * height);
       const barX = barIndex * (barWidth + this.#barGap);
       barRects.push(Rect.create(barX, height - barHeight, barWidth, barHeight));
     }
@@ -65403,7 +66107,7 @@ var UIBarChart = class extends Component {
     this.markDrawnRectDirty();
   }
 };
-var System144 = globalThis;
+var System145 = globalThis;
 var UIDraggable = class extends UIControl {
   static {
     __name(this, "UIDraggable");
@@ -65483,7 +66187,7 @@ var UIDraggable = class extends UIControl {
     }
     const node = this.getNode();
     const localPosition = node.getLocalPosition();
-    const blend = System144.Math.min(this.#snapBackSpeed * timeDelta, 1);
+    const blend = System145.Math.min(this.#snapBackSpeed * timeDelta, 1);
     const nextX = localPosition.x + (this.#homePosition.x - localPosition.x) * blend;
     const nextY = localPosition.y + (this.#homePosition.y - localPosition.y) * blend;
     node.setLocalPosition(Vector2.create(nextX, nextY));
@@ -65529,7 +66233,7 @@ var UIDraggable = class extends UIControl {
     return this.#homePosition ? Vector2.create(this.#homePosition.x, this.#homePosition.y) : null;
   }
 };
-var System145 = globalThis;
+var System146 = globalThis;
 var UIListView = class extends Component {
   static {
     __name(this, "UIListView");
@@ -65563,7 +66267,7 @@ var UIListView = class extends Component {
     this.#reachEndEvent = null;
     this.#reachEndThreshold = 120;
     this.#isReachEndArmed = true;
-    this.#activeItemMap = new System145.Map();
+    this.#activeItemMap = new System146.Map();
     this.#freeItemList = [];
   }
   require() {
@@ -65591,7 +66295,7 @@ var UIListView = class extends Component {
   }
   setItemCount(itemCount) {
     const previousItemCount = this.#itemCount;
-    this.#itemCount = System145.Math.max(0, itemCount);
+    this.#itemCount = System146.Math.max(0, itemCount);
     if (this.#itemCount > previousItemCount) {
       this.#isReachEndArmed = true;
     }
@@ -65626,10 +66330,10 @@ var UIListView = class extends Component {
     if (pitch <= 0) {
       return;
     }
-    let firstIndex = System145.Math.floor(scrolled / pitch) - this.#bufferItemCount;
-    let lastIndex = System145.Math.ceil((scrolled + viewLength) / pitch) + this.#bufferItemCount - 1;
-    firstIndex = System145.Math.max(0, firstIndex);
-    lastIndex = System145.Math.min(this.#itemCount - 1, lastIndex);
+    let firstIndex = System146.Math.floor(scrolled / pitch) - this.#bufferItemCount;
+    let lastIndex = System146.Math.ceil((scrolled + viewLength) / pitch) + this.#bufferItemCount - 1;
+    firstIndex = System146.Math.max(0, firstIndex);
+    lastIndex = System146.Math.min(this.#itemCount - 1, lastIndex);
     for (const [itemIndex, itemNode] of [...this.#activeItemMap]) {
       if (itemIndex < firstIndex || itemIndex > lastIndex) {
         itemNode.setActive(false);
@@ -65742,7 +66446,7 @@ var UIListView = class extends Component {
     this.updateScrollContentSize();
   }
   setBufferItemCount(bufferItemCount) {
-    this.#bufferItemCount = System145.Math.max(0, bufferItemCount);
+    this.#bufferItemCount = System146.Math.max(0, bufferItemCount);
   }
   getItemCount() {
     return this.#itemCount;
@@ -65760,7 +66464,7 @@ var UIListView = class extends Component {
     return this.#activeItemMap.size;
   }
 };
-var System146 = globalThis;
+var System147 = globalThis;
 var UISnapScrollView = class extends UIScrollView {
   static {
     __name(this, "UISnapScrollView");
@@ -65849,8 +66553,8 @@ var UISnapScrollView = class extends UIScrollView {
     const snapOffsets = this.computeSnapOffsets();
     const snapCurrentIndex = this.getSnapCurrentIndex();
     const maxIndex = children.length - 1;
-    const prevIndex = System146.Math.max(0, snapCurrentIndex - 1);
-    const nextIndex = System146.Math.min(maxIndex, snapCurrentIndex + 1);
+    const prevIndex = System147.Math.max(0, snapCurrentIndex - 1);
+    const nextIndex = System147.Math.min(maxIndex, snapCurrentIndex + 1);
     const isHorizontal = this.isHorizontal();
     const currentOffset = this.getScrollOffset();
     if (isHorizontal) {
@@ -65911,9 +66615,9 @@ var UISnapScrollView = class extends UIScrollView {
     const currentAxisOffset = isHorizontal ? currentOffset.x : currentOffset.y;
     if (this.getSnapToNearest()) {
       let nearestIndex = 0;
-      let nearestDistance = System146.Math.abs(snapOffsets[0] - currentAxisOffset);
+      let nearestDistance = System147.Math.abs(snapOffsets[0] - currentAxisOffset);
       for (let snapOffsetIndex = 1; snapOffsetIndex < snapOffsets.length; ++snapOffsetIndex) {
-        const distance = System146.Math.abs(snapOffsets[snapOffsetIndex] - currentAxisOffset);
+        const distance = System147.Math.abs(snapOffsets[snapOffsetIndex] - currentAxisOffset);
         if (distance < nearestDistance) {
           nearestDistance = distance;
           nearestIndex = snapOffsetIndex;
@@ -65927,7 +66631,7 @@ var UISnapScrollView = class extends UIScrollView {
     const dragAmount = currentAxisOffset - currentSnapOffset;
     const dragVelocity = this.getDragVelocity();
     const velocityThreshold = this.getVelocityThreshold();
-    const isFling = System146.Math.abs(dragVelocity) >= velocityThreshold && dragVelocity !== 0;
+    const isFling = System147.Math.abs(dragVelocity) >= velocityThreshold && dragVelocity !== 0;
     let direction;
     if (isFling) {
       direction = dragVelocity < 0 ? 1 : -1;
@@ -65941,7 +66645,7 @@ var UISnapScrollView = class extends UIScrollView {
       const candidateChildContentSize = candidateChild.getContentSize();
       const targetItemSize = isHorizontal ? candidateChildContentSize.x : candidateChildContentSize.y;
       const pageChangeThreshold = this.getPageChangeThreshold();
-      if (isFling || System146.Math.abs(dragAmount) >= targetItemSize * pageChangeThreshold) {
+      if (isFling || System147.Math.abs(dragAmount) >= targetItemSize * pageChangeThreshold) {
         targetIndex = candidateIndex;
       } else {
         targetIndex = snapCurrentIndex;
@@ -66024,7 +66728,7 @@ var UISnapScrollView = class extends UIScrollView {
     return this.#snapCurrentIndex;
   }
 };
-var System147 = globalThis;
+var System148 = globalThis;
 var CONFIRM_PADDING = 24;
 var CONFIRM_ROW_GAP = 16;
 var CONFIRM_TITLE_HEIGHT = 32;
@@ -66192,10 +66896,10 @@ var UIConfirmWindow = class _UIConfirmWindow extends UIWindow {
     this.#messageLabel.setWordWrapWidth(textWidth);
     const messageText = this.#messageNode.getComponent(Text);
     const wrappedSize = messageText.measureWrappedSize();
-    return System147.Math.ceil(wrappedSize.height);
+    return System148.Math.ceil(wrappedSize.height);
   }
   layoutContent(panelWidth) {
-    const innerWidth = System147.Math.max(1, panelWidth - CONFIRM_PADDING * 2);
+    const innerWidth = System148.Math.max(1, panelWidth - CONFIRM_PADDING * 2);
     let top = CONFIRM_PADDING;
     if (this.#titleNode.isActive()) {
       this.#titleNode.setLocalPosition(Vector2.create(CONFIRM_PADDING, top));
@@ -66205,9 +66909,9 @@ var UIConfirmWindow = class _UIConfirmWindow extends UIWindow {
     const buttonsHeight = CONFIRM_ROW_GAP + CONFIRM_BUTTON_HEIGHT + CONFIRM_PADDING;
     const viewHeight = this.getViewHeight();
     const margin = this.getMargin();
-    const availableHeight = System147.Math.max(CONFIRM_MINIMUM_MESSAGE_HEIGHT, viewHeight - margin * 2 - top - buttonsHeight);
-    const messageHeight = System147.Math.max(1, this.measureMessageHeight(innerWidth));
-    const scrollHeight = System147.Math.min(messageHeight, availableHeight);
+    const availableHeight = System148.Math.max(CONFIRM_MINIMUM_MESSAGE_HEIGHT, viewHeight - margin * 2 - top - buttonsHeight);
+    const messageHeight = System148.Math.max(1, this.measureMessageHeight(innerWidth));
+    const scrollHeight = System148.Math.min(messageHeight, availableHeight);
     this.#messageNode.setLocalPosition(Vector2.create(0, 0));
     this.#messageNode.setContentSize(Vector2.create(innerWidth, messageHeight));
     this.#messageScrollNode.setLocalPosition(Vector2.create(CONFIRM_PADDING, top));
@@ -66215,7 +66919,7 @@ var UIConfirmWindow = class _UIConfirmWindow extends UIWindow {
     this.#messageScrollView.setScrollContentSize(Vector2.create(innerWidth, messageHeight));
     this.#messageScrollView.setScrollOffset(Vector2.zero());
     top += scrollHeight + CONFIRM_ROW_GAP;
-    const buttonWidth = System147.Math.max(1, (innerWidth - CONFIRM_BUTTON_GAP) * 0.5);
+    const buttonWidth = System148.Math.max(1, (innerWidth - CONFIRM_BUTTON_GAP) * 0.5);
     const leftButtonLeft = CONFIRM_PADDING;
     const rightButtonLeft = CONFIRM_PADDING + buttonWidth + CONFIRM_BUTTON_GAP;
     const cancelLeft = this.isRightToLeft() ? rightButtonLeft : leftButtonLeft;
@@ -66228,7 +66932,7 @@ var UIConfirmWindow = class _UIConfirmWindow extends UIWindow {
     return top;
   }
 };
-var System148 = globalThis;
+var System149 = globalThis;
 var UIContextMenu = class extends WorldNode {
   static {
     __name(this, "UIContextMenu");
@@ -66321,8 +67025,8 @@ var UIContextMenu = class extends WorldNode {
     }
     this.setContentSize(Vector2.create(areaWidth, areaHeight));
     this.#overlayNode.setContentSize(Vector2.create(areaWidth, areaHeight));
-    const menuX = System148.Math.min(position.x, areaWidth - this.#menuWidth - 4);
-    const menuY = System148.Math.min(position.y, areaHeight - panelHeight - 4);
+    const menuX = System149.Math.min(position.x, areaWidth - this.#menuWidth - 4);
+    const menuY = System149.Math.min(position.y, areaHeight - panelHeight - 4);
     this.#panelNode.setLocalPosition(Vector2.create(menuX, menuY));
     this.setActive(true);
   }
@@ -66526,7 +67230,7 @@ var UIDialog = class extends WorldNode {
     return this.#cancelNode;
   }
 };
-var System149 = globalThis;
+var System150 = globalThis;
 var UIDropdown = class extends WorldNode {
   static {
     __name(this, "UIDropdown");
@@ -66597,7 +67301,7 @@ var UIDropdown = class extends WorldNode {
   }
   setOptionList(optionList) {
     this.#optionList = optionList.slice();
-    this.#selectedIndex = System149.Math.min(this.#selectedIndex, System149.Math.max(0, this.#optionList.length - 1));
+    this.#selectedIndex = System150.Math.min(this.#selectedIndex, System150.Math.max(0, this.#optionList.length - 1));
     const childList = this.#popupNode.getChildren().slice();
     for (const childNode of childList) {
       this.#popupNode.removeChild(childNode);
@@ -66714,7 +67418,7 @@ var UIDropdown = class extends WorldNode {
     this.#changedEvent = changedEvent;
   }
   setSelectedIndex(selectedIndex) {
-    this.#selectedIndex = System149.Math.max(0, System149.Math.min(selectedIndex, this.#optionList.length - 1));
+    this.#selectedIndex = System150.Math.max(0, System150.Math.min(selectedIndex, this.#optionList.length - 1));
     this.refreshHeader();
     this.refreshHighlight();
   }
@@ -66738,7 +67442,7 @@ var UIDropdown = class extends WorldNode {
     return this.#popupNode.getChildren().slice();
   }
 };
-var System150 = globalThis;
+var System151 = globalThis;
 var UISpinner = class extends WorldNode {
   static {
     __name(this, "UISpinner");
@@ -66763,13 +67467,13 @@ var UISpinner = class extends WorldNode {
     this.setContentSize(Vector2.create((radius + dotRadius) * 2, (radius + dotRadius) * 2));
     const center = radius + dotRadius;
     for (let dotIndex = 0; dotIndex < this.#dotCount; ++dotIndex) {
-      const angle = dotIndex / this.#dotCount * System150.Math.PI * 2;
+      const angle = dotIndex / this.#dotCount * System151.Math.PI * 2;
       const dotNode = new WorldNode();
       dotNode.setName("SpinnerDot" + dotIndex);
       dotNode.setPivot(Pivot.middleCenter.clone());
       dotNode.setAnchor(Pivot.topLeft.clone());
       dotNode.setContentSize(Vector2.create(dotRadius * 2, dotRadius * 2));
-      dotNode.setLocalPosition(Vector2.create(center + System150.Math.cos(angle) * radius, center + System150.Math.sin(angle) * radius));
+      dotNode.setLocalPosition(Vector2.create(center + System151.Math.cos(angle) * radius, center + System151.Math.sin(angle) * radius));
       const paint = dotNode.addComponent(Paint);
       paint.setColor(this.#dotColor.clone());
       paint.setRoundSize(dotRadius);
@@ -66819,7 +67523,7 @@ var UISpinner = class extends WorldNode {
     this.#rotationSpeed = rotationSpeed;
   }
 };
-var System151 = globalThis;
+var System152 = globalThis;
 var UIToast = class extends WorldNode {
   static {
     __name(this, "UIToast");
@@ -66883,7 +67587,7 @@ var UIToast = class extends WorldNode {
     }
     this.#phaseSeconds += timeDelta;
     if (this.#phase === "enter") {
-      const ratio = System151.Math.min(1, this.#phaseSeconds / 0.24);
+      const ratio = System152.Math.min(1, this.#phaseSeconds / 0.24);
       const eased = 1 - (1 - ratio) * (1 - ratio);
       this.setLocalOpacity(eased);
       this.updatePosition(eased);
@@ -66897,7 +67601,7 @@ var UIToast = class extends WorldNode {
         this.#phaseSeconds = 0;
       }
     } else if (this.#phase === "exit") {
-      const ratio = System151.Math.min(1, this.#phaseSeconds / 0.2);
+      const ratio = System152.Math.min(1, this.#phaseSeconds / 0.2);
       this.setLocalOpacity(1 - ratio);
       this.updatePosition(1 + ratio * 0.4);
       if (ratio >= 1) {
@@ -66932,18 +67636,18 @@ var UIToast = class extends WorldNode {
     return this.#phase !== "hidden";
   }
 };
-var System152 = globalThis;
+var System153 = globalThis;
 var UIDOCUMENT_VERSION = 1;
 var DEFAULT_NODE_TYPE_TABLE = { WorldNode };
 var NODE_REFERENCE_KEY = "$nodeRef";
-var REFLECTED_PROPERTY_EXCLUDE_NAMES = new System152.Set(["Parent", "Node", "Owner", "Scene", "Content", "Children", "AllComponents", "Component", "Components", "Root", "Graphic", "Camera", "Target", "ImagePath"]);
+var REFLECTED_PROPERTY_EXCLUDE_NAMES = new System153.Set(["Parent", "Node", "Owner", "Scene", "Content", "Children", "AllComponents", "Component", "Components", "Root", "Graphic", "Camera", "Target", "ImagePath"]);
 var DEFAULT_COMPONENT_TYPE_TABLE = { Paint, Sprite, Text, RichText, Mask, Outline, BoxShadow, BackdropBlur, SoftShade, ShadowText, UIProgressRing, UILabel, UIImageView, UIButton, UIToggleButton, UIProgressView, UISlider, UIScrollView, ShadowImage };
 function collectReflectedProperties(targetObject) {
   const propertyList = [];
-  const visitedNameSet = new System152.Set();
-  let prototypeObject = System152.Object.getPrototypeOf(targetObject);
-  while (prototypeObject && prototypeObject !== System152.Object.prototype) {
-    for (const memberName of System152.Object.getOwnPropertyNames(prototypeObject)) {
+  const visitedNameSet = new System153.Set();
+  let prototypeObject = System153.Object.getPrototypeOf(targetObject);
+  while (prototypeObject && prototypeObject !== System153.Object.prototype) {
+    for (const memberName of System153.Object.getOwnPropertyNames(prototypeObject)) {
       let baseName = "";
       if (memberName.indexOf("get") === 0) {
         baseName = memberName.substring(3);
@@ -66965,13 +67669,13 @@ function collectReflectedProperties(targetObject) {
       visitedNameSet.add(baseName);
       propertyList.push({ name: baseName, getterName: memberName, setterName: "set" + baseName });
     }
-    prototypeObject = System152.Object.getPrototypeOf(prototypeObject);
+    prototypeObject = System153.Object.getPrototypeOf(prototypeObject);
   }
   return propertyList;
 }
 __name(collectReflectedProperties, "collectReflectedProperties");
 function findRegisteredTypeName(typeTable, targetType) {
-  for (const typeName of System152.Object.keys(typeTable)) {
+  for (const typeName of System153.Object.keys(typeTable)) {
     if (typeTable[typeName] === targetType) {
       return typeName;
     }
@@ -66980,7 +67684,7 @@ function findRegisteredTypeName(typeTable, targetType) {
 }
 __name(findRegisteredTypeName, "findRegisteredTypeName");
 function collectImagePaths(value, imagePathList) {
-  if (System152.Array.isArray(value)) {
+  if (System153.Array.isArray(value)) {
     for (const childValue of value) {
       collectImagePaths(childValue, imagePathList);
     }
@@ -66989,7 +67693,7 @@ function collectImagePaths(value, imagePathList) {
   if (!value || typeof value !== "object") {
     return;
   }
-  for (const key of System152.Object.keys(value)) {
+  for (const key of System153.Object.keys(value)) {
     const childValue = value[key];
     if (key === "imagePath") {
       if (typeof childValue === "string" && childValue.length > 0 && !imagePathList.includes(childValue)) {
@@ -67024,9 +67728,9 @@ function dataToLinearGradient(data) {
   if (typeof data.angle === "number") {
     linearGradient.setAngle(data.angle);
   }
-  if (System152.Array.isArray(data.colorStops)) {
+  if (System153.Array.isArray(data.colorStops)) {
     for (const colorStop of data.colorStops) {
-      if (System152.Array.isArray(colorStop) && colorStop.length === 5) {
+      if (System153.Array.isArray(colorStop) && colorStop.length === 5) {
         linearGradient.addColorStop(colorStop[0], new Color(colorStop[1], colorStop[2], colorStop[3], colorStop[4]));
       }
     }
@@ -67108,7 +67812,7 @@ var COMPONENT_PROPERTY_TABLE = { Paint: { save(component) {
     component.setImagePath(data.imagePath);
     loadContext.bindImage(component, data.imagePath);
   }
-  if (System152.Array.isArray(data.nineSlice) && data.nineSlice.length === 4) {
+  if (System153.Array.isArray(data.nineSlice) && data.nineSlice.length === 4) {
     const nineSliceLeft = data.nineSlice[0];
     const nineSliceTop = data.nineSlice[1];
     const nineSliceRight = data.nineSlice[2] - nineSliceLeft;
@@ -67199,7 +67903,7 @@ var COMPONENT_PROPERTY_TABLE = { Paint: { save(component) {
   }
 } }, ShadowImage: { save(component, document2) {
   const componentData = { imagePath: component.getImagePath() };
-  System152.Object.assign(componentData, document2.saveByReflection(component));
+  System153.Object.assign(componentData, document2.saveByReflection(component));
   return componentData;
 }, load(component, data, loadContext) {
   if (data.imagePath) {
@@ -67245,11 +67949,11 @@ var UIDocument = class _UIDocument extends Object2 {
   #loadContext;
   constructor() {
     super();
-    this.#componentTypeTable = System152.Object.assign({}, DEFAULT_COMPONENT_TYPE_TABLE);
-    this.#nodeTypeTable = System152.Object.assign({}, DEFAULT_NODE_TYPE_TABLE);
+    this.#componentTypeTable = System153.Object.assign({}, DEFAULT_COMPONENT_TYPE_TABLE);
+    this.#nodeTypeTable = System153.Object.assign({}, DEFAULT_NODE_TYPE_TABLE);
     this.#imageResolver = null;
-    this.#imageAssetMap = new System152.Map();
-    this.#serializedImageMap = new System152.Map();
+    this.#imageAssetMap = new System153.Map();
+    this.#serializedImageMap = new System153.Map();
     this.#pendingImageList = [];
     this.#pendingNodeReferenceList = [];
     this.#serializeRootNode = null;
@@ -67287,7 +67991,7 @@ var UIDocument = class _UIDocument extends Object2 {
   loadImages(jsonText) {
     let documentData = null;
     try {
-      documentData = System152.JSON.parse(jsonText);
+      documentData = System153.JSON.parse(jsonText);
     } catch (exception) {
       return [];
     }
@@ -67327,7 +68031,7 @@ var UIDocument = class _UIDocument extends Object2 {
       } else if (imageLookup.isWaiting) {
         this.#pendingImageList.push(pendingImage);
       } else {
-        System152.console.warn(`UIDocument: \uADF8\uB9BC\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (${pendingImage.imagePath})`);
+        System153.console.warn(`UIDocument: \uADF8\uB9BC\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (${pendingImage.imagePath})`);
       }
     }
     return this.#pendingImageList.length;
@@ -67356,7 +68060,7 @@ var UIDocument = class _UIDocument extends Object2 {
     nodeData.children = [];
     const componentList = node.getAllComponents();
     const generatedTypeSet = this.collectGeneratedComponentTypes(componentList);
-    const widgetContentNodeSet = new System152.Set();
+    const widgetContentNodeSet = new System153.Set();
     for (const component of componentList) {
       const componentTypeName = findRegisteredTypeName(this.#componentTypeTable, component.constructor);
       const propertyHandler = COMPONENT_PROPERTY_TABLE[componentTypeName];
@@ -67401,7 +68105,7 @@ var UIDocument = class _UIDocument extends Object2 {
     }
   }
   collectGeneratedComponentTypes(componentList) {
-    const generatedTypeSet = new System152.Set();
+    const generatedTypeSet = new System153.Set();
     for (const component of componentList) {
       if (!(component instanceof UIView)) {
         continue;
@@ -67439,7 +68143,7 @@ var UIDocument = class _UIDocument extends Object2 {
     let nodeType = this.#nodeTypeTable[nodeData.type];
     if (!nodeType) {
       if (nodeData.type !== void 0) {
-        System152.console.warn(`UIDocument: unregistered node type "${nodeData.type}" is read as WorldNode. (call registerEditorTypes() on the document for documents saved by the editor)`);
+        System153.console.warn(`UIDocument: unregistered node type "${nodeData.type}" is read as WorldNode. (call registerEditorTypes() on the document for documents saved by the editor)`);
       }
       nodeType = WorldNode;
     }
@@ -67482,7 +68186,7 @@ var UIDocument = class _UIDocument extends Object2 {
     const currentComponentList = node.getAllComponents().slice();
     let generatedTypeSet = this.collectGeneratedComponentTypes(currentComponentList);
     const existingComponentList = [];
-    const widgetContentNodeSet = new System152.Set();
+    const widgetContentNodeSet = new System153.Set();
     let widgetComponent = null;
     for (const component of currentComponentList) {
       const componentTypeName = findRegisteredTypeName(this.#componentTypeTable, component.constructor);
@@ -67508,7 +68212,7 @@ var UIDocument = class _UIDocument extends Object2 {
       } else {
         const componentType = this.#componentTypeTable[componentData.type];
         if (!componentType) {
-          System152.console.warn(`UIDocument: unregistered component type "${componentData.type}" is skipped. (call registerEditorTypes() on the document for documents saved by the editor)`);
+          System153.console.warn(`UIDocument: unregistered component type "${componentData.type}" is skipped. (call registerEditorTypes() on the document for documents saved by the editor)`);
           continue;
         }
         const previousComponentCount = node.getAllComponents().length;
@@ -67560,11 +68264,11 @@ var UIDocument = class _UIDocument extends Object2 {
   }
   toJsonText(rootNode, isPretty = true) {
     const documentData = { version: UIDOCUMENT_VERSION, root: this.serializeNode(rootNode) };
-    const jsonText = isPretty ? System152.JSON.stringify(documentData, null, "	") : System152.JSON.stringify(documentData);
+    const jsonText = isPretty ? System153.JSON.stringify(documentData, null, "	") : System153.JSON.stringify(documentData);
     return jsonText;
   }
   fromJsonText(jsonText) {
-    const documentData = System152.JSON.parse(jsonText);
+    const documentData = System153.JSON.parse(jsonText);
     if (!documentData || !documentData.root) {
       throw new Error("UIDocument: invalid document.");
     }
@@ -67572,11 +68276,11 @@ var UIDocument = class _UIDocument extends Object2 {
     return rootNode;
   }
   getComponentTypeNames() {
-    const typeNames = System152.Object.keys(this.#componentTypeTable);
+    const typeNames = System153.Object.keys(this.#componentTypeTable);
     return typeNames;
   }
   createComponent(node, typeName) {
-    if (!System152.Object.hasOwn(this.#componentTypeTable, typeName)) {
+    if (!System153.Object.hasOwn(this.#componentTypeTable, typeName)) {
       return null;
     }
     const componentType = this.#componentTypeTable[typeName];
@@ -67610,12 +68314,12 @@ var UIDocument = class _UIDocument extends Object2 {
     const rootNode = this.#serializeRootNode;
     const referencePath = _UIDocument.findNodePath(rootNode, node);
     if (referencePath !== null && referencePath !== void 0 && _UIDocument.findNodeByPath(rootNode, referencePath) !== node) {
-      System152.console.warn(`UIDocument: \uB178\uB4DC \uCC38\uC870 ${referencePath} \uB294 \uC774\uB984\uC774 \uAC19\uC740 \uC55E \uD615\uC81C\uAC00 \uC788\uC5B4 \uB2E4\uC2DC \uC77D\uC73C\uBA74 \uC55E \uD615\uC81C\uC5D0 \uC774\uC5B4\uC9D1\uB2C8\uB2E4 (\uD615\uC81C \uC774\uB984\uC744 \uB2E4\uB974\uAC8C \uC9C0\uC73C\uC138\uC694)`);
+      System153.console.warn(`UIDocument: \uB178\uB4DC \uCC38\uC870 ${referencePath} \uB294 \uC774\uB984\uC774 \uAC19\uC740 \uC55E \uD615\uC81C\uAC00 \uC788\uC5B4 \uB2E4\uC2DC \uC77D\uC73C\uBA74 \uC55E \uD615\uC81C\uC5D0 \uC774\uC5B4\uC9D1\uB2C8\uB2E4 (\uD615\uC81C \uC774\uB984\uC744 \uB2E4\uB974\uAC8C \uC9C0\uC73C\uC138\uC694)`);
     }
     return referencePath;
   }
   #loadNodeReferences(component, componentData) {
-    for (const propertyName of System152.Object.keys(componentData)) {
+    for (const propertyName of System153.Object.keys(componentData)) {
       const storedValue = componentData[propertyName];
       if (!storedValue || typeof storedValue !== "object" || storedValue[NODE_REFERENCE_KEY] === void 0) {
         continue;
@@ -67676,12 +68380,12 @@ var UIDocument = class _UIDocument extends Object2 {
     const editorComponentTypeList = [["BackdropBlur", BackdropBlur], ["BoxShadow", BoxShadow], ["ButtonMotion", ButtonMotion], ["HeatHazeEffect", HeatHazeEffect], ["Mask", Mask], ["Outline", Outline], ["Paint", Paint], ["ParticleSystem", ParticleSystem], ["PlatformerBody", PlatformerBody], ["RichText", RichText], ["ShaderSprite", ShaderSprite], ["ShadowImage", ShadowImage], ["ShadowText", ShadowText], ["SoftShade", SoftShade], ["Sprite", Sprite], ["SpriteAnimator", SpriteAnimator], ["Text", Text], ["ToastMotion", ToastMotion], ["ToonView3D", ToonView3D], ["TrailRenderer", TrailRenderer], ["UIBarChart", UIBarChart], ["UIButton", UIButton], ["UIControl", UIControl], ["UIDraggable", UIDraggable], ["UIHitArea", UIHitArea], ["UIImageView", UIImageView], ["UILabel", UILabel], ["UILineChart", UILineChart], ["UIListView", UIListView], ["UIProgressRing", UIProgressRing], ["UIProgressView", UIProgressView], ["UIScrollView", UIScrollView], ["UISlider", UISlider], ["UISnapScrollView", UISnapScrollView], ["UIToggleButton", UIToggleButton], ["UIView", UIView], ["Visual", Visual]];
     const editorNodeTypeList = [["FloatingText", FloatingText], ["TouchEffect", TouchEffect], ["UIConfirmWindow", UIConfirmWindow], ["UIContextMenu", UIContextMenu], ["UIDialog", UIDialog], ["UIDropdown", UIDropdown], ["UIInputField", UIInputField], ["UIScrollBar", UIScrollBar], ["UISpinner", UISpinner], ["UIToast", UIToast], ["UIWindow", UIWindow], ["UIWindowLayer", UIWindowLayer]];
     for (const [typeName, componentType] of editorComponentTypeList) {
-      if (!System152.Object.hasOwn(this.#componentTypeTable, typeName)) {
+      if (!System153.Object.hasOwn(this.#componentTypeTable, typeName)) {
         this.#componentTypeTable[typeName] = componentType;
       }
     }
     for (const [typeName, nodeType] of editorNodeTypeList) {
-      if (!System152.Object.hasOwn(this.#nodeTypeTable, typeName)) {
+      if (!System153.Object.hasOwn(this.#nodeTypeTable, typeName)) {
         this.#nodeTypeTable[typeName] = nodeType;
       }
     }
@@ -67727,7 +68431,7 @@ var UIDocument = class _UIDocument extends Object2 {
         continue;
       }
       const isCurrentEmpty = currentValue === null || currentValue === void 0;
-      if (System152.Array.isArray(storedValue)) {
+      if (System153.Array.isArray(storedValue)) {
         if ((currentValue instanceof Color || isCurrentEmpty) && storedValue.length === 4) {
           component[property.setterName](arrayToColor(storedValue));
         } else if ((currentValue instanceof Vector2 || isCurrentEmpty) && storedValue.length === 2) {
@@ -67746,7 +68450,7 @@ var UIDocument = class _UIDocument extends Object2 {
     }
   }
 };
-var System153 = globalThis;
+var System154 = globalThis;
 var AnimationClip = class _AnimationClip extends Object2 {
   static {
     __name(this, "AnimationClip");
@@ -67765,7 +68469,7 @@ var AnimationClip = class _AnimationClip extends Object2 {
     const frameRects = [];
     for (const frameId of frameIds) {
       let frameData = null;
-      if (System153.Array.isArray(atlasJson)) {
+      if (System154.Array.isArray(atlasJson)) {
         frameData = atlasJson[frameId];
       } else if (atlasJson && atlasJson.frames) {
         frameData = atlasJson.frames[frameId];
@@ -67808,7 +68512,7 @@ var AnimationClip = class _AnimationClip extends Object2 {
     return this.#duration;
   }
 };
-var System154 = globalThis;
+var System155 = globalThis;
 var BlobAsset = class extends Asset {
   static {
     __name(this, "BlobAsset");
@@ -67825,24 +68529,24 @@ var BlobAsset = class extends Asset {
       return Promise.resolve();
     }
     await super.load(assetPath);
-    const response = await System154.fetch(assetPath);
+    const response = await System155.fetch(assetPath);
     if (!isResponseSuccess(response, assetPath)) {
       console.error(`Error loading blob: ${assetPath}`);
-      throw new System154.Error(`HTTP ${response.status}`);
+      throw new System155.Error(`HTTP ${response.status}`);
     }
     this.#blob = await response.blob();
     this.setLoaded(true);
   }
   loadFromBytes(assetPath, bytes) {
     this.setAssetPath(assetPath);
-    this.#blob = bytes instanceof System154.Blob ? bytes : new System154.Blob([bytes]);
+    this.#blob = bytes instanceof System155.Blob ? bytes : new System155.Blob([bytes]);
     this.setLoaded(true);
   }
   getBlob() {
     return this.#blob;
   }
 };
-var System155 = globalThis;
+var System156 = globalThis;
 var TextAsset = class extends Asset {
   static {
     __name(this, "TextAsset");
@@ -67862,13 +68566,13 @@ var TextAsset = class extends Asset {
   async load(assetPath) {
     const isLoaded = this.isLoaded();
     if (isLoaded) {
-      return System155.Promise.resolve();
+      return System156.Promise.resolve();
     }
     try {
       await super.load(assetPath);
-      const response = await System155.fetch(assetPath, this.isNoCache() ? { cache: "no-cache" } : void 0);
+      const response = await System156.fetch(assetPath, this.isNoCache() ? { cache: "no-cache" } : void 0);
       if (!isResponseSuccess(response, assetPath)) {
-        throw new System155.Error(`HTTP ${response.status}`);
+        throw new System156.Error(`HTTP ${response.status}`);
       }
       this.text = await response.text();
       this.setLoaded(true);
@@ -67879,7 +68583,7 @@ var TextAsset = class extends Asset {
   }
   loadFromBytes(assetPath, bytes) {
     this.setAssetPath(assetPath);
-    const textDecoder = new System155.TextDecoder("utf-8");
+    const textDecoder = new System156.TextDecoder("utf-8");
     this.text = textDecoder.decode(bytes);
     this.setLoaded(true);
   }
@@ -67888,7 +68592,7 @@ var TextAsset = class extends Asset {
     this.text = "";
   }
 };
-var System156 = globalThis;
+var System157 = globalThis;
 var JsonAsset = class extends TextAsset {
   static {
     __name(this, "JsonAsset");
@@ -67902,7 +68606,7 @@ var JsonAsset = class extends TextAsset {
   async load(assetPath) {
     const isLoaded = this.isLoaded();
     if (isLoaded) {
-      return System156.Promise.resolve();
+      return System157.Promise.resolve();
     }
     try {
       await super.load(assetPath);
@@ -67930,7 +68634,7 @@ var JsonAsset = class extends TextAsset {
     this.data = null;
   }
 };
-var System157 = globalThis;
+var System158 = globalThis;
 var VisualAsset = class _VisualAsset extends Asset {
   static {
     __name(this, "VisualAsset");
@@ -67944,13 +68648,13 @@ var VisualAsset = class _VisualAsset extends Asset {
   async load(assetPath) {
     const isLoaded = this.isLoaded();
     if (isLoaded) {
-      return System157.Promise.resolve();
+      return System158.Promise.resolve();
     }
     try {
       await super.load(assetPath);
-      const response = await System157.fetch(assetPath);
+      const response = await System158.fetch(assetPath);
       if (!isResponseSuccess(response, assetPath)) {
-        throw new System157.Error(`HTTP ${response.status}`);
+        throw new System158.Error(`HTTP ${response.status}`);
       }
       const documentText = await response.text();
       const visual = _VisualAsset.createVisualFromText(documentText);
@@ -67966,10 +68670,10 @@ var VisualAsset = class _VisualAsset extends Asset {
     return super.unload();
   }
   static createVisualFromText(documentText) {
-    const documentData = System157.JSON.parse(documentText);
-    const isDocumentObject = documentData !== null && typeof documentData === "object" && !System157.Array.isArray(documentData);
-    if (!isDocumentObject || documentData.root === null || typeof documentData.root !== "object" || System157.Array.isArray(documentData.root)) {
-      throw new System157.Error("VisualAsset: invalid document.");
+    const documentData = System158.JSON.parse(documentText);
+    const isDocumentObject = documentData !== null && typeof documentData === "object" && !System158.Array.isArray(documentData);
+    if (!isDocumentObject || documentData.root === null || typeof documentData.root !== "object" || System158.Array.isArray(documentData.root)) {
+      throw new System158.Error("VisualAsset: invalid document.");
     }
     const visual = new Visual();
     visual.setDocumentText(documentText);
@@ -68224,7 +68928,7 @@ var VirtualPad = class extends Object2 {
     return this.#ballColor;
   }
 };
-var System158 = globalThis;
+var System159 = globalThis;
 var NodeLayout = class _NodeLayout extends Object2 {
   static {
     __name(this, "NodeLayout");
@@ -68247,14 +68951,14 @@ var NodeLayout = class _NodeLayout extends Object2 {
       return;
     }
     const angleStepRadian = options.angleStepRadian !== void 0 ? options.angleStepRadian : 0.12;
-    const baseAngleRadian = options.baseAngleRadian !== void 0 ? options.baseAngleRadian : -System158.Math.PI / 2;
+    const baseAngleRadian = options.baseAngleRadian !== void 0 ? options.baseAngleRadian : -System159.Math.PI / 2;
     const rotateNodes = options.rotateNodes !== void 0 ? options.rotateNodes : true;
     const middleIndex = (count - 1) / 2;
     for (let index = 0; index < count; ++index) {
       const node = nodeList[index];
       const angleRadian = baseAngleRadian + (index - middleIndex) * angleStepRadian;
-      const positionX = options.centerX + System158.Math.cos(angleRadian) * options.radius;
-      const positionY = options.centerY + System158.Math.sin(angleRadian) * options.radius;
+      const positionX = options.centerX + System159.Math.cos(angleRadian) * options.radius;
+      const positionY = options.centerY + System159.Math.sin(angleRadian) * options.radius;
       node.setLocalPosition(Vector2.create(positionX, positionY));
       if (rotateNodes) {
         const rotationDegree = radianToDegree(angleRadian - baseAngleRadian);
@@ -68356,7 +69060,7 @@ var NodeLayout = class _NodeLayout extends Object2 {
     return this.#node;
   }
 };
-var System159 = globalThis;
+var System160 = globalThis;
 var Set2 = class _Set extends Object2 {
   static {
     __name(this, "Set");
@@ -68364,7 +69068,7 @@ var Set2 = class _Set extends Object2 {
   #items;
   constructor() {
     super();
-    this.#items = new System159.Set();
+    this.#items = new System160.Set();
   }
   add(item) {
     this.#items.add(item);
@@ -68562,8 +69266,8 @@ var Dictionary = class extends Object2 {
     return Array.from(items.values());
   }
 };
-var System160 = globalThis;
-var AnimationConditionMode = System160.Object.freeze({ if: "if", ifNot: "ifNot", greater: "greater", less: "less", equals: "equals", notEqual: "notEqual" });
+var System161 = globalThis;
+var AnimationConditionMode = System161.Object.freeze({ if: "if", ifNot: "ifNot", greater: "greater", less: "less", equals: "equals", notEqual: "notEqual" });
 var AnimationState = class extends Object2 {
   static {
     __name(this, "AnimationState");
@@ -68632,11 +69336,11 @@ var AnimationState = class extends Object2 {
     const normalizedTime = time / duration;
     let cycleTime = 0;
     if (this.isLoop()) {
-      cycleTime = normalizedTime - System160.Math.floor(normalizedTime);
+      cycleTime = normalizedTime - System161.Math.floor(normalizedTime);
     } else {
-      cycleTime = System160.Math.min(System160.Math.max(normalizedTime, 0), 1);
+      cycleTime = System161.Math.min(System161.Math.max(normalizedTime, 0), 1);
     }
-    return System160.Math.min(System160.Math.floor(cycleTime * frameCount), frameCount - 1);
+    return System161.Math.min(System161.Math.floor(cycleTime * frameCount), frameCount - 1);
   }
 };
 var AnimationTransition = class extends Object2 {
@@ -68711,7 +69415,7 @@ var AnimationTransition = class extends Object2 {
     let crossingTime = exitTime;
     const isLoop = state.isLoop();
     if (isLoop && exitTime < 1) {
-      crossingTime = exitTime + System160.Math.max(0, System160.Math.ceil(previousNormalizedTime - exitTime));
+      crossingTime = exitTime + System161.Math.max(0, System161.Math.ceil(previousNormalizedTime - exitTime));
     }
     return previousNormalizedTime <= crossingTime && crossingTime < currentNormalizedTime;
   }
@@ -68777,7 +69481,7 @@ var Animator = class extends Object2 {
   play(stateIndex) {
     const states = this.getStates();
     const stateCount = states.getCount();
-    if (!System160.Number.isInteger(stateIndex) || stateIndex < 0 || stateIndex >= stateCount) {
+    if (!System161.Number.isInteger(stateIndex) || stateIndex < 0 || stateIndex >= stateCount) {
       return;
     }
     this.#currentStateIndex = stateIndex;
@@ -68837,7 +69541,7 @@ var Animator = class extends Object2 {
   startTransition(transitionIndex) {
     const transitions = this.getTransitions();
     const transitionCount = transitions.getCount();
-    if (!System160.Number.isInteger(transitionIndex) || transitionIndex < 0 || transitionIndex >= transitionCount) {
+    if (!System161.Number.isInteger(transitionIndex) || transitionIndex < 0 || transitionIndex >= transitionCount) {
       return;
     }
     const transition = transitions.getAt(transitionIndex);
@@ -68908,7 +69612,7 @@ var Animator = class extends Object2 {
     return parameter.value;
   }
   setInteger(name, value) {
-    this.#parameters.add(name, { type: "int", value: System160.Math.trunc(value) });
+    this.#parameters.add(name, { type: "int", value: System161.Math.trunc(value) });
   }
   getInteger(name) {
     const parameters = this.getParameters();
@@ -69026,7 +69730,7 @@ var Animator = class extends Object2 {
     if (nextStateIndex === null || this.#transitionDuration <= 0) {
       return 0;
     }
-    return System160.Math.min(System160.Math.max(this.#transitionElapsed / this.#transitionDuration, 0), 1);
+    return System161.Math.min(System161.Math.max(this.#transitionElapsed / this.#transitionDuration, 0), 1);
   }
 };
 var Action = class extends Object2 {
@@ -69295,8 +69999,8 @@ var ShaderWarmer = class {
     return this.#parallelExtension;
   }
 };
-var System161 = globalThis;
-var ZERO_CLEAR_FLOAT_VALUE2 = new System161.Float32Array(4);
+var System162 = globalThis;
+var ZERO_CLEAR_FLOAT_VALUE2 = new System162.Float32Array(4);
 var BRIGHTPASS_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -69382,13 +70086,13 @@ var BloomEffect = class extends Object2 {
     this.#sceneWidth = sceneWidth;
     this.#sceneHeight = sceneHeight;
     const resolutionScale = this.#resolutionScale;
-    const targetWidth = System161.Math.max(1, System161.Math.floor(sceneWidth * resolutionScale));
-    const targetHeight = System161.Math.max(1, System161.Math.floor(sceneHeight * resolutionScale));
+    const targetWidth = System162.Math.max(1, System162.Math.floor(sceneWidth * resolutionScale));
+    const targetHeight = System162.Math.max(1, System162.Math.floor(sceneHeight * resolutionScale));
     this.#pingRenderTarget.resize(targetWidth, targetHeight);
     this.#pongRenderTarget.resize(targetWidth, targetHeight);
   }
   setResolutionScale(resolutionScale) {
-    const safeResolutionScale = System161.Math.max(RESOLUTION_SCALE_MINIMUM, System161.Math.min(RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+    const safeResolutionScale = System162.Math.max(RESOLUTION_SCALE_MINIMUM, System162.Math.min(RESOLUTION_SCALE_MAXIMUM, resolutionScale));
     if (safeResolutionScale === this.#resolutionScale) {
       return;
     }
@@ -69471,8 +70175,8 @@ var BloomEffect = class extends Object2 {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const pingRenderTarget = this.getPingRenderTarget();
     const pongRenderTarget = this.getPongRenderTarget();
-    const width = System161.Math.max(1, pingRenderTarget.getWidth());
-    const height = System161.Math.max(1, pingRenderTarget.getHeight());
+    const width = System162.Math.max(1, pingRenderTarget.getWidth());
+    const height = System162.Math.max(1, pingRenderTarget.getHeight());
     pingRenderTarget.destroy();
     pongRenderTarget.destroy();
     this.#pingRenderTarget = new RenderTarget(webGL2RenderingContext, width, height, false, { useFloatColor });
@@ -69511,10 +70215,10 @@ var BloomEffect = class extends Object2 {
     return this.#pongRenderTarget;
   }
 };
-var System162 = globalThis;
-var TEXTURE_SLOT_TABLE = System162.Object.freeze({ baseColorTexture: "baseColorTexture", normalTexture: "normalMapTexture", metallicRoughnessTexture: "metallicRoughnessTexture", glossinessTexture: "glossinessTexture", occlusionTexture: "occlusionTexture", emissiveTexture: "emissiveTexture", specularTexture: "specularTexture", opacityTexture: "opacityTexture" });
+var System163 = globalThis;
+var TEXTURE_SLOT_TABLE = System163.Object.freeze({ baseColorTexture: "baseColorTexture", normalTexture: "normalMapTexture", metallicRoughnessTexture: "metallicRoughnessTexture", glossinessTexture: "glossinessTexture", occlusionTexture: "occlusionTexture", emissiveTexture: "emissiveTexture", specularTexture: "specularTexture", opacityTexture: "opacityTexture" });
 var ALPHA_CUTOUT_CUTOFF2 = 0.5;
-var followingMaterialTable = new System162.WeakMap();
+var followingMaterialTable = new System163.WeakMap();
 var LegacyLitMaterial = class _LegacyLitMaterial extends LitMaterial {
   static {
     __name(this, "LegacyLitMaterial");
@@ -69642,7 +70346,7 @@ var LegacyLitMaterial = class _LegacyLitMaterial extends LitMaterial {
   readMeshTextureList(webGL2RenderingContext = null) {
     const origin = this.#sourceMaterial !== null ? this.#sourceMaterial : this;
     const isUnboundBlack = origin.getWebGL2RenderingContext() !== null;
-    const textureTable = new System162.Map();
+    const textureTable = new System163.Map();
     for (const [bindingName, , glTexture] of this.getTextureBindings()) {
       const samplerName = TEXTURE_SLOT_TABLE[bindingName] !== void 0 ? TEXTURE_SLOT_TABLE[bindingName] : bindingName;
       const isEmpty = glTexture === null || glTexture === void 0;
@@ -69662,14 +70366,14 @@ var LegacyLitMaterial = class _LegacyLitMaterial extends LitMaterial {
     values[23] = 0;
   }
 };
-var System163 = globalThis;
-var EMPTY_DRAWABLE_OPTIONS_LIST2 = System163.Object.freeze([]);
+var System164 = globalThis;
+var EMPTY_DRAWABLE_OPTIONS_LIST2 = System164.Object.freeze([]);
 var MORPH_TEXTURE_UNIT2 = 15;
 var LOCAL_SHADOW_TEXTURE_UNIT2 = 16;
-var DEFAULT_SUN_COLOR = System163.Object.freeze([1.15, 1.05, 0.9]);
-var DEFAULT_SKY_COLOR = System163.Object.freeze([0.52, 0.58, 0.66]);
-var DEFAULT_GROUND_COLOR = System163.Object.freeze([0.3, 0.33, 0.36]);
-var LIGHT_COLOR_SCALE2 = System163.Math.fround(3.14159265);
+var DEFAULT_SUN_COLOR = System164.Object.freeze([1.15, 1.05, 0.9]);
+var DEFAULT_SKY_COLOR = System164.Object.freeze([0.52, 0.58, 0.66]);
+var DEFAULT_GROUND_COLOR = System164.Object.freeze([0.3, 0.33, 0.36]);
+var LIGHT_COLOR_SCALE2 = System164.Math.fround(3.14159265);
 var LIT_LIGHT_DECLARATION = "uniform vec3 sunRadiance;";
 var FILL_LIGHT_DEFINE_NAME = "LIT_FILL_LIGHT";
 var POINT_LIGHTS_DEFINE_NAME = "LIT_POINT_LIGHTS";
@@ -69688,11 +70392,12 @@ var SHADOW_EXTINCTION_DEFINE_NAME = "TOON_SHADOW_EXTINCTION";
 var SKINNED_RENDER_QUEUE_OPAQUE = 2e3;
 var SKINNED_RENDER_QUEUE_ALPHA_TEST = 2450;
 var SKINNED_RENDER_QUEUE_TRANSPARENT = 3e3;
-var LOCAL_SHADOW_POSITION_VALUES = new System163.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
-var LOCAL_SHADOW_FORWARD_VALUES = new System163.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
-var LOCAL_SHADOW_UP_VALUES = new System163.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
-var LOCAL_SHADOW_TILE_VALUES = new System163.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS);
-var LOCAL_SHADOW_SLOT_VALUES = new System163.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS);
+var LOCAL_SHADOW_POSITION_VALUES = new System164.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
+var LOCAL_SHADOW_FORWARD_VALUES = new System164.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
+var LOCAL_SHADOW_UP_VALUES = new System164.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
+var LOCAL_SHADOW_TILE_VALUES = new System164.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS);
+var PLACED_POINT_LIGHTS2 = new System164.Int32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS);
+var LOCAL_SHADOW_SLOT_VALUES = new System164.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS);
 var SKINNED_WIREFRAME_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
 layout(location = 5) in vec4 vertexJoints;
@@ -69774,7 +70479,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
   #commonRenderer = null;
   #referenceUse = { isOwnUse: false, isTouched: false };
   #prewarmMaterial = null;
-  #drawPlanTable = new System163.WeakMap();
+  #drawPlanTable = new System164.WeakMap();
   #directPass = { cameraPosition: [0, 0, 0], renderOrigin: null, isDepthOnly: false, isDepthSolid: false, isPlain: false, probeSphere: null, shadow: null, shadowStrength: 0 };
   #modelMatrixHolder = { elements: null, getElements() {
     return this.elements;
@@ -69801,7 +70506,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
   #fogRange;
   #renderOrigin = ZERO_RENDER_ORIGIN;
   #isRelativePass = false;
-  #shiftedModelElements = new System163.Float32Array(16);
+  #shiftedModelElements = new System164.Float32Array(16);
   #isSurfaceLifted;
   #fragmentShaderSource;
   #vertexShaderSource;
@@ -69815,12 +70520,14 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
   #probeAnchor = null;
   #drawReflectionProbes = null;
   #drawLightProbes = null;
-  #lightProbeValues = new System163.Float32Array(36);
+  #lightProbeValues = new System164.Float32Array(36);
   #probeSelection = { first: null, second: null };
+  #pointLightList = null;
+  #pointLightSphere = [0, 0, 0, 0];
   #probeSphere = [0, 0, 0, 0];
-  #reflectionProbeValues = new System163.Float32Array(REFLECTION_PROBE_FLOAT_COUNT * 2);
+  #reflectionProbeValues = new System164.Float32Array(REFLECTION_PROBE_FLOAT_COUNT * 2);
   #lightDefineNameSet;
-  #filterShaderPrograms = new System163.Map();
+  #filterShaderPrograms = new System164.Map();
   #shadowFilter = ShadowFilter.pcf3x3;
   #isShadowFilterQualityFollowing = true;
   #isShadowEnabled = true;
@@ -69829,11 +70536,11 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
   #isShadowExtinctionQualityFollowing = true;
   #shadowRegion;
   #isCharacterShadowSupported;
-  #shadowDepthReadPrograms = new System163.WeakSet();
+  #shadowDepthReadPrograms = new System164.WeakSet();
   #appliedQualityChangeSerial = -1;
   #lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
   #shadowDepthSampler = null;
-  #vertexLayoutTable = new System163.WeakMap();
+  #vertexLayoutTable = new System164.WeakMap();
   constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null, shader = null) {
     super();
     const isSourceReplaced = Boolean(fragmentShaderSource) || Boolean(vertexShaderSource);
@@ -69854,7 +70561,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     this.#shadowRegion = findSkinnedShadowRegion(this.#fragmentShaderSource);
     this.#isCharacterShadowSupported = this.#shadowRegion !== null && isSkinnedCharacterShadowSupported(this.#vertexShaderSource);
     this.#environmentBlockBuffer = null;
-    this.#lightDefineNameSet = new System163.Set([FILL_LIGHT_DEFINE_NAME, POINT_LIGHTS_DEFINE_NAME].filter((defineName) => this.#fragmentShaderSource.includes(defineName)));
+    this.#lightDefineNameSet = new System164.Set([FILL_LIGHT_DEFINE_NAME, POINT_LIGHTS_DEFINE_NAME].filter((defineName) => this.#fragmentShaderSource.includes(defineName)));
     const isCommon = !isSourceReplaced && shader === null;
     this.#shaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, drawnFragmentShaderSource, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, drawnFragmentShaderSource);
     this.#depthShaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader);
@@ -69865,7 +70572,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     }
     this.#shadowMapTexture = null;
     this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
-    this.#morphWeightValues = new System163.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
+    this.#morphWeightValues = new System164.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
     this.#emptyShadowTexture = this.createEmptyShadowTexture();
     this.#lightViewProjectionElements = null;
     this.#shadowStrength = 0;
@@ -69887,7 +70594,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     const texture = webGL2RenderingContext.createTexture();
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE1);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, 1, 1, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, new System163.Uint32Array([4294967295]));
+    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, 1, 1, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, new System164.Uint32Array([4294967295]));
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
     webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
@@ -69922,6 +70629,9 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
     this.selectDrawProbes(skinnedModel, shiftedModelElements);
+    if (this.#lightEnvironment.isPointLightListed()) {
+      this.writeJointSphere(this.#pointLightSphere, skinnedModel, shiftedModelElements);
+    }
     const renderOrigin = this.#renderOrigin;
     this.drawDrawables(skinnedModel, skinnedModel.getDrawableList(), readDefaultRenderQueue, (shaderProgram) => {
       webGL2RenderingContext.uniformMatrix4fv(shaderProgram.getUniformLocation("viewProjectionMatrix"), false, viewProjectionElements);
@@ -69987,7 +70697,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     const drawableList = skinnedModel.getDrawableList();
     const nodeList = skinnedModel.getNodeList();
     return drawPlan.entryList.map((entry, index) => {
-      const entryOptions = System163.Object.assign({}, entry.options, { worldOffset });
+      const entryOptions = System164.Object.assign({}, entry.options, { worldOffset });
       if (isQueued) {
         entryOptions.isCulled = void 0;
         entryOptions.renderQueue = drawableList[index].material.getRenderQueue() >= 0 ? entryOptions.renderQueue : void 0;
@@ -70165,7 +70875,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
         return null;
       }
       const elements = this.#lightViewProjectionElements;
-      return { depthTexture: this.#shadowMapTexture, lightElements: elements, sourceElements: elements, texelSize: this.#shadowTexelSize, resolution: 1 / System163.Math.max(1e-6, this.#shadowTexelSize), lightAngularRadius: this.#lightAngularRadius, depthRange: readShadowDepthRange(elements), regions: null, characterInput: null };
+      return { depthTexture: this.#shadowMapTexture, lightElements: elements, sourceElements: elements, texelSize: this.#shadowTexelSize, resolution: 1 / System164.Math.max(1e-6, this.#shadowTexelSize), lightAngularRadius: this.#lightAngularRadius, depthRange: readShadowDepthRange(elements), regions: null, characterInput: null };
     }
     const receivedShadow = this.#receivedShadow;
     if (receivedShadow.receivedVersion !== receivedShadow.shadowMap.getReceivedVersion()) {
@@ -70281,8 +70991,16 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
   }
   writeProbeSphere(skinnedModel, modelElements) {
     const sphere = this.#probeSphere;
-    const minimum = [System163.Infinity, System163.Infinity, System163.Infinity];
-    const maximum = [-System163.Infinity, -System163.Infinity, -System163.Infinity];
+    this.writeJointSphere(sphere, skinnedModel, modelElements);
+    const renderOrigin = this.#renderOrigin;
+    for (let axis = 0; axis < 3; ++axis) {
+      sphere[axis] = this.#probeAnchor !== null ? this.#probeAnchor[axis] : renderOrigin[axis] + sphere[axis];
+    }
+    return sphere;
+  }
+  writeJointSphere(sphere, skinnedModel, modelElements) {
+    const minimum = [System164.Infinity, System164.Infinity, System164.Infinity];
+    const maximum = [-System164.Infinity, -System164.Infinity, -System164.Infinity];
     const nodeList = skinnedModel.getNodeList();
     for (const skin of skinnedModel.getSkinList()) {
       for (const nodeIndex of skin.jointNodeIndices) {
@@ -70293,18 +71011,16 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
         const elements = node.worldMatrix.getElements();
         for (let axis = 0; axis < 3; ++axis) {
           const value = modelElements[axis] * elements[12] + modelElements[4 + axis] * elements[13] + modelElements[8 + axis] * elements[14] + modelElements[12 + axis];
-          minimum[axis] = System163.Math.min(minimum[axis], value);
-          maximum[axis] = System163.Math.max(maximum[axis], value);
+          minimum[axis] = System164.Math.min(minimum[axis], value);
+          maximum[axis] = System164.Math.max(maximum[axis], value);
         }
       }
     }
-    const renderOrigin = this.#renderOrigin;
     const hasJoint = minimum[0] <= maximum[0];
     for (let axis = 0; axis < 3; ++axis) {
-      sphere[axis] = this.#probeAnchor !== null ? this.#probeAnchor[axis] : renderOrigin[axis] + (hasJoint ? (minimum[axis] + maximum[axis]) * 0.5 : modelElements[12 + axis]);
+      sphere[axis] = hasJoint ? (minimum[axis] + maximum[axis]) * 0.5 : modelElements[12 + axis];
     }
-    sphere[3] = hasJoint ? System163.Math.hypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5 : 0;
-    return sphere;
+    sphere[3] = hasJoint ? System164.Math.hypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5 : 0;
   }
   applyShadowFilterUniforms(shaderProgram) {
     if (!this.#shadowDepthReadPrograms.has(shaderProgram)) {
@@ -70427,7 +71143,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
       return;
     }
     this.#isRelativePass = true;
-    this.#renderOrigin = System163.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
+    this.#renderOrigin = System164.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
   }
   getRenderOrigin() {
     return this.#renderOrigin;
@@ -70488,7 +71204,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     }
   }
   applyShadowFilter(shadowFilter) {
-    this.#shadowFilter = System163.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+    this.#shadowFilter = System164.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
   }
   getShadowFilter() {
     return this.#shadowFilter;
@@ -70597,11 +71313,12 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
       uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvironment, this.#renderOrigin);
       const bakedLightMask = this.readReceivedBakedLightMask();
       clearBakedLightUniforms(webGL2RenderingContext, shaderProgram, bakedLightMask);
-      webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCulledMask"), bakedLightMask & 255);
+      const isPointLightListed = lightEnvironment.isPointLightListed();
+      webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCulledMask"), isPointLightListed ? this.applyPlacedPointLights(shaderProgram, lightEnvironment, bakedLightMask !== 0) : bakedLightMask & 255);
       const sunColor = (bakedLightMask & BAKED_SUN_BIT) !== 0 ? [0, 0, 0] : lightEnvironment.getSunColor();
-      webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunRadiance"), System163.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE2, System163.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE2, System163.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE2);
+      webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunRadiance"), System164.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE2, System164.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE2, System164.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE2);
       if (shaderProgram.getUniformLocation("localShadowTexture") !== null) {
-        this.applyLocalShadowUniforms(shaderProgram, lightEnvironment);
+        this.applyLocalShadowUniforms(shaderProgram, lightEnvironment, isPointLightListed ? PLACED_POINT_LIGHTS2 : null);
       }
       const isReflectionProbe = this.#drawReflectionProbes !== null;
       const isBlending = lightEnvironment.isReflectionProbeBlending();
@@ -70637,6 +71354,22 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     const sunDirection = lightEnvironment.getSunDirection();
     webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), -sunDirection[0], -sunDirection[1], -sunDirection[2]);
   }
+  applyPlacedPointLights(shaderProgram, lightEnvironment, isBakedSkipped) {
+    if (this.#pointLightList === null) {
+      this.#pointLightList = new PointLightList(this.#webGL2RenderingContext);
+    }
+    const renderOrigin = this.#renderOrigin;
+    const record = this.#pointLightList.readRecord(lightEnvironment, renderOrigin, null);
+    const sphere = this.#pointLightSphere;
+    const selectedCount = PointLightList.selectPointLights(record, sphere[0], sphere[1], sphere[2], sphere[3], lightEnvironment.getPointLightCount(), false, isBakedSkipped);
+    PointLightList.writePlacedIndices(PLACED_POINT_LIGHTS2, selectedCount, record.shadowSlots);
+    uploadPointLights(this.#webGL2RenderingContext, shaderProgram, lightEnvironment.getPointLights(), PLACED_POINT_LIGHTS2, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, renderOrigin, 0);
+    let culledMask = 0;
+    for (let place = 0; place < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS; ++place) {
+      culledMask |= PLACED_POINT_LIGHTS2[place] < 0 ? 1 << place : 0;
+    }
+    return culledMask;
+  }
   applyLightmapUniforms(shaderProgram, lightEnvironment) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const lightmap = this.#drawLightmap;
@@ -70653,7 +71386,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     }
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
   }
-  applyLocalShadowUniforms(shaderProgram, lightEnvironment) {
+  applyLocalShadowUniforms(shaderProgram, lightEnvironment, placedIndices = null) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const shadowAtlas = lightEnvironment.getShadowAtlas();
     const receivedLayout = shadowAtlas.getReceivedLayout();
@@ -70668,15 +71401,16 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
       values.fill(0);
     }
     receivedLayout.lights.forEach((light, slot) => {
-      if (light.lightIndex < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
-        slotValues[light.lightIndex] = slot + 1;
+      const place = placedIndices !== null ? placedIndices.indexOf(light.lightIndex) : light.lightIndex;
+      if (place >= 0 && place < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
+        slotValues[place] = slot + 1;
       }
       positionValues.set([light.position[0] - renderOrigin[0], light.position[1] - renderOrigin[1], light.position[2] - renderOrigin[2], light.near], slot * 4);
       forwardValues.set([light.forward[0], light.forward[1], light.forward[2], light.far], slot * 4);
       upValues.set([light.up[0], light.up[1], light.up[2], light.tangent], slot * 4);
       tileValues[slot] = light.firstTile;
     });
-    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("localShadowAtlas"), receivedLayout.gridSize, receivedLayout.tileSize / resolution, 1 / resolution, System163.Math.max(0, System163.Math.min(1, lightEnvironment.getShadowAtlasStrength())));
+    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("localShadowAtlas"), receivedLayout.gridSize, receivedLayout.tileSize / resolution, 1 / resolution, System164.Math.max(0, System164.Math.min(1, lightEnvironment.getShadowAtlasStrength())));
     webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("localShadowPositions[0]"), positionValues);
     webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("localShadowForwards[0]"), forwardValues);
     webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("localShadowUps[0]"), upValues);
@@ -70757,7 +71491,7 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     const commonRenderer = this.#commonRenderer;
     const lightmap = this.#lightEnvironment.readLightmap(this.#lightmapIndex);
     const unitList = [];
-    for (const shadowFilter of new System163.Set([this.#shadowFilter, ...shadowFilterList])) {
+    for (const shadowFilter of new System164.Set([this.#shadowFilter, ...shadowFilterList])) {
       const requestList = commonRenderer.readDirectBodyRequests(this.#prewarmMaterial, shadowFilter, lightmap).filter(({ request }) => !commonRenderer.isMeshProgramBuilt(request));
       if (requestList.length > 0) {
         unitList.push(requestList);
@@ -70886,8 +71620,8 @@ var SkinnedModelRenderer = class _SkinnedModelRenderer extends Object2 {
     return this.#emptyShadowTexture;
   }
 };
-var System164 = globalThis;
-var ZERO_CLEAR_FLOAT_VALUE3 = new System164.Float32Array(4);
+var System165 = globalThis;
+var ZERO_CLEAR_FLOAT_VALUE3 = new System165.Float32Array(4);
 var EXTRACT_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -70963,7 +71697,7 @@ var MultiLevelBloomEffect = class extends Object2 {
     this.#downsamplePass = new FullscreenPass(webGL2RenderingContext, DOWNSAMPLE_FRAGMENTSHADER_SOURCE);
     this.#upsamplePass = new FullscreenPass(webGL2RenderingContext, UPSAMPLE_FRAGMENTSHADER_SOURCE);
     this.#levelRenderTargetList = [];
-    this.#levelCount = System164.Math.max(1, System164.Math.floor(levelCount));
+    this.#levelCount = System165.Math.max(1, System165.Math.floor(levelCount));
     this.#useFloatColor = useFloatColor;
     this.#threshold = 1;
     this.#knee = 0.25;
@@ -70981,11 +71715,11 @@ var MultiLevelBloomEffect = class extends Object2 {
     let levelHeight = this.#sceneHeight;
     for (let levelIndex = 0; levelIndex < this.#levelCount; ++levelIndex) {
       if (levelIndex === 0) {
-        levelWidth = System164.Math.max(1, System164.Math.floor(levelWidth * resolutionScale));
-        levelHeight = System164.Math.max(1, System164.Math.floor(levelHeight * resolutionScale));
+        levelWidth = System165.Math.max(1, System165.Math.floor(levelWidth * resolutionScale));
+        levelHeight = System165.Math.max(1, System165.Math.floor(levelHeight * resolutionScale));
       } else {
-        levelWidth = System164.Math.max(1, System164.Math.floor(levelWidth / 2));
-        levelHeight = System164.Math.max(1, System164.Math.floor(levelHeight / 2));
+        levelWidth = System165.Math.max(1, System165.Math.floor(levelWidth / 2));
+        levelHeight = System165.Math.max(1, System165.Math.floor(levelHeight / 2));
       }
       levelRenderTargetList.push(new RenderTarget(webGL2RenderingContext, levelWidth, levelHeight, false, { useFloatColor: this.#useFloatColor }));
     }
@@ -70998,8 +71732,8 @@ var MultiLevelBloomEffect = class extends Object2 {
     this.#levelRenderTargetList = [];
   }
   resize(sceneWidth, sceneHeight) {
-    const safeWidth = System164.Math.max(1, sceneWidth);
-    const safeHeight = System164.Math.max(1, sceneHeight);
+    const safeWidth = System165.Math.max(1, sceneWidth);
+    const safeHeight = System165.Math.max(1, sceneHeight);
     if (safeWidth === this.#sceneWidth && safeHeight === this.#sceneHeight) {
       return;
     }
@@ -71008,7 +71742,7 @@ var MultiLevelBloomEffect = class extends Object2 {
     this.createLevels();
   }
   setLevelCount(levelCount) {
-    const safeLevelCount = System164.Math.max(1, System164.Math.floor(levelCount));
+    const safeLevelCount = System165.Math.max(1, System165.Math.floor(levelCount));
     if (safeLevelCount === this.#levelCount) {
       return;
     }
@@ -71016,7 +71750,7 @@ var MultiLevelBloomEffect = class extends Object2 {
     this.createLevels();
   }
   setResolutionScale(resolutionScale) {
-    const safeResolutionScale = System164.Math.max(RESOLUTION_SCALE_MINIMUM2, System164.Math.min(RESOLUTION_SCALE_MAXIMUM2, resolutionScale));
+    const safeResolutionScale = System165.Math.max(RESOLUTION_SCALE_MINIMUM2, System165.Math.min(RESOLUTION_SCALE_MAXIMUM2, resolutionScale));
     if (safeResolutionScale === this.#resolutionScale) {
       return;
     }
@@ -71033,8 +71767,8 @@ var MultiLevelBloomEffect = class extends Object2 {
     return this.#useFloatColor;
   }
   setThreshold(threshold, knee) {
-    this.#threshold = System164.Math.max(0, threshold);
-    this.#knee = System164.Math.max(0, knee);
+    this.#threshold = System165.Math.max(0, threshold);
+    this.#knee = System165.Math.max(0, knee);
   }
   render(sceneColorTexture) {
     const levelRenderTargetList = this.#levelRenderTargetList;
@@ -71119,8 +71853,8 @@ var MultiLevelBloomEffect = class extends Object2 {
     return this.#webGL2RenderingContext;
   }
 };
-var System165 = globalThis;
-var SCREEN_REFLECTION_DEFAULT_SETTINGS = System165.Object.freeze({ isEnabled: false, resolutionScale: 0.5, maximumSteps: 48, thickness: 0.1, maximumDistance: 10, quantizeSteps: 0, edgeFade: 0.1, maximumRoughness: 0.6 });
+var System166 = globalThis;
+var SCREEN_REFLECTION_DEFAULT_SETTINGS = System166.Object.freeze({ isEnabled: false, resolutionScale: 0.5, maximumSteps: 48, thickness: 0.1, maximumDistance: 10, quantizeSteps: 0, edgeFade: 0.1, maximumRoughness: 0.6 });
 var SCREEN_REFLECTION_MINIMUM_STEPS = 1;
 var SCREEN_REFLECTION_MAXIMUM_STEPS = 256;
 var SCREEN_REFLECTION_MINIMUM_RESOLUTION_SCALE = 0.25;
@@ -71135,8 +71869,8 @@ var DIELECTRIC_REFLECTANCE = 0.04;
 var REFLECTOR_TEXTURE_MODE_NONE = 0;
 var REFLECTOR_TEXTURE_MODE_ROUGHNESS = 0.5;
 var REFLECTOR_TEXTURE_MODE_ALL = 1;
-var ZERO_CLEAR_FLOAT_VALUE4 = new System165.Float32Array(4);
-var ZERO_CLEAR_INTEGER_VALUE = new System165.Uint32Array(4);
+var ZERO_CLEAR_FLOAT_VALUE4 = new System166.Float32Array(4);
+var ZERO_CLEAR_INTEGER_VALUE = new System166.Uint32Array(4);
 var SCREEN_REFLECTION_COMMON_CHUNK = `#version 300 es
 precision highp float;
 precision highp int;
@@ -71679,10 +72413,10 @@ function readScreenReflectionSettings(options) {
   const source = options !== null && options !== void 0 ? options : {};
   const readNumber2 = __name((name, minimum, maximum) => {
     const value = source[name];
-    const number = typeof value === "number" && System165.Number.isFinite(value) ? value : SCREEN_REFLECTION_DEFAULT_SETTINGS[name];
-    return System165.Math.max(minimum, System165.Math.min(maximum, number));
+    const number = typeof value === "number" && System166.Number.isFinite(value) ? value : SCREEN_REFLECTION_DEFAULT_SETTINGS[name];
+    return System166.Math.max(minimum, System166.Math.min(maximum, number));
   }, "readNumber");
-  return { isEnabled: typeof source.isEnabled === "boolean" ? source.isEnabled : SCREEN_REFLECTION_DEFAULT_SETTINGS.isEnabled, resolutionScale: readNumber2("resolutionScale", SCREEN_REFLECTION_MINIMUM_RESOLUTION_SCALE, SCREEN_REFLECTION_MAXIMUM_RESOLUTION_SCALE), maximumSteps: System165.Math.floor(readNumber2("maximumSteps", SCREEN_REFLECTION_MINIMUM_STEPS, SCREEN_REFLECTION_MAXIMUM_STEPS)), thickness: readNumber2("thickness", 0, System165.Number.MAX_VALUE), maximumDistance: readNumber2("maximumDistance", 0, System165.Number.MAX_VALUE), quantizeSteps: System165.Math.floor(readNumber2("quantizeSteps", 0, SCREEN_REFLECTION_MAXIMUM_QUANTIZE_STEPS)), edgeFade: readNumber2("edgeFade", 0, 0.5), maximumRoughness: readNumber2("maximumRoughness", 0, 1) };
+  return { isEnabled: typeof source.isEnabled === "boolean" ? source.isEnabled : SCREEN_REFLECTION_DEFAULT_SETTINGS.isEnabled, resolutionScale: readNumber2("resolutionScale", SCREEN_REFLECTION_MINIMUM_RESOLUTION_SCALE, SCREEN_REFLECTION_MAXIMUM_RESOLUTION_SCALE), maximumSteps: System166.Math.floor(readNumber2("maximumSteps", SCREEN_REFLECTION_MINIMUM_STEPS, SCREEN_REFLECTION_MAXIMUM_STEPS)), thickness: readNumber2("thickness", 0, System166.Number.MAX_VALUE), maximumDistance: readNumber2("maximumDistance", 0, System166.Number.MAX_VALUE), quantizeSteps: System166.Math.floor(readNumber2("quantizeSteps", 0, SCREEN_REFLECTION_MAXIMUM_QUANTIZE_STEPS)), edgeFade: readNumber2("edgeFade", 0, 0.5), maximumRoughness: readNumber2("maximumRoughness", 0, 1) };
 }
 __name(readScreenReflectionSettings, "readScreenReflectionSettings");
 function createStrengthReflector(strength, roughness) {
@@ -71691,7 +72425,7 @@ function createStrengthReflector(strength, roughness) {
 __name(createStrengthReflector, "createStrengthReflector");
 function readDrawReflector(options, material, maximumRoughness) {
   const screenReflection = options.screenReflection;
-  const isStrengthGiven = typeof screenReflection === "number" && !System165.Number.isNaN(screenReflection);
+  const isStrengthGiven = typeof screenReflection === "number" && !System166.Number.isNaN(screenReflection);
   if (isStrengthGiven && screenReflection <= 0) {
     return null;
   }
@@ -71699,7 +72433,7 @@ function readDrawReflector(options, material, maximumRoughness) {
   const isLit = surface !== null && surface.model === "lit";
   const textures = isLit ? readReflectorTextures(material) : null;
   if (isStrengthGiven) {
-    const reflector = createStrengthReflector(System165.Math.min(1, screenReflection), isLit ? surface.roughness : 0);
+    const reflector = createStrengthReflector(System166.Math.min(1, screenReflection), isLit ? surface.roughness : 0);
     if (isLit && textures.isRoughnessTextured) {
       reflector.textureMode = REFLECTOR_TEXTURE_MODE_ROUGHNESS;
     }
@@ -71708,17 +72442,17 @@ function readDrawReflector(options, material, maximumRoughness) {
   if (!isLit) {
     return null;
   }
-  const roughness = System165.Math.max(0, System165.Math.min(1, surface.roughness));
-  const fade = maximumRoughness > 0 ? System165.Math.max(0, System165.Math.min(1, 2 - 2 * roughness / maximumRoughness)) : 0;
+  const roughness = System166.Math.max(0, System166.Math.min(1, surface.roughness));
+  const fade = maximumRoughness > 0 ? System166.Math.max(0, System166.Math.min(1, 2 - 2 * roughness / maximumRoughness)) : 0;
   if (maximumRoughness <= 0 || fade <= 0 && !textures.isRoughnessTextured) {
     return null;
   }
   if (textures.isTextured) {
     return { reflectance: [1, 1, 1], roughness, coverage: 1, grazing: 1, fade: 1, isExchanged: false, textureMode: REFLECTOR_TEXTURE_MODE_ALL };
   }
-  const metallic = System165.Math.max(0, System165.Math.min(1, surface.metallic));
-  const reflectance = surface.baseColor.map((value) => (DIELECTRIC_REFLECTANCE + (System165.Math.max(0, System165.Math.min(1, value)) - DIELECTRIC_REFLECTANCE) * metallic) * fade);
-  return { reflectance, roughness, coverage: (DIELECTRIC_REFLECTANCE + (1 - DIELECTRIC_REFLECTANCE) * metallic) * fade, grazing: System165.Math.max((1 - roughness) * fade, reflectance[0], reflectance[1], reflectance[2]), fade, isExchanged: false, textureMode: REFLECTOR_TEXTURE_MODE_NONE };
+  const metallic = System166.Math.max(0, System166.Math.min(1, surface.metallic));
+  const reflectance = surface.baseColor.map((value) => (DIELECTRIC_REFLECTANCE + (System166.Math.max(0, System166.Math.min(1, value)) - DIELECTRIC_REFLECTANCE) * metallic) * fade);
+  return { reflectance, roughness, coverage: (DIELECTRIC_REFLECTANCE + (1 - DIELECTRIC_REFLECTANCE) * metallic) * fade, grazing: System166.Math.max((1 - roughness) * fade, reflectance[0], reflectance[1], reflectance[2]), fade, isExchanged: false, textureMode: REFLECTOR_TEXTURE_MODE_NONE };
 }
 __name(readDrawReflector, "readDrawReflector");
 var ScreenReflectionEffect = class {
@@ -71731,7 +72465,7 @@ var ScreenReflectionEffect = class {
   #target = null;
   #hitTarget = null;
   #blurTarget = null;
-  #table = new System165.Uint8Array(REFLECTOR_TABLE_WIDTH * REFLECTOR_TABLE_HEIGHT * 4);
+  #table = new System166.Uint8Array(REFLECTOR_TABLE_WIDTH * REFLECTOR_TABLE_HEIGHT * 4);
   #tableWords;
   #uploadedWords = null;
   #tableTexture = null;
@@ -71744,13 +72478,13 @@ var ScreenReflectionEffect = class {
   #heldValues = [];
   constructor(webGL2RenderingContext) {
     this.#webGL2RenderingContext = webGL2RenderingContext;
-    this.#tableWords = new System165.Uint32Array(this.#table.buffer);
+    this.#tableWords = new System166.Uint32Array(this.#table.buffer);
   }
   setLineReflector(lineId, reflector) {
-    if (!System165.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
+    if (!System166.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
       return;
     }
-    const readByte = __name((value) => System165.Math.round(System165.Math.max(0, System165.Math.min(1, value)) * 255), "readByte");
+    const readByte = __name((value) => System166.Math.round(System166.Math.max(0, System166.Math.min(1, value)) * 255), "readByte");
     const wordIndex = lineId * 2;
     const words = this.#tableWords;
     const firstWord = words[wordIndex];
@@ -71777,7 +72511,7 @@ var ScreenReflectionEffect = class {
     }
   }
   holdLineReflector(lineId, reflector) {
-    if (!System165.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
+    if (!System166.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
       return;
     }
     this.#heldValues.push(lineId, this.#tableWords[lineId * 2], this.#tableWords[lineId * 2 + 1]);
@@ -71814,12 +72548,12 @@ var ScreenReflectionEffect = class {
     }
   }
   markRow(lineId) {
-    const row = System165.Math.floor(lineId / REFLECTOR_TABLE_LINE_WIDTH);
-    this.#dirtyRowStart = System165.Math.min(this.#dirtyRowStart, row);
-    this.#dirtyRowEnd = System165.Math.max(this.#dirtyRowEnd, row);
+    const row = System166.Math.floor(lineId / REFLECTOR_TABLE_LINE_WIDTH);
+    this.#dirtyRowStart = System166.Math.min(this.#dirtyRowStart, row);
+    this.#dirtyRowEnd = System166.Math.max(this.#dirtyRowEnd, row);
   }
   getLineStrength(lineId) {
-    return System165.Number.isInteger(lineId) && lineId >= 1 && lineId <= SCREEN_OUTLINE_MAXIMUM_LINE_ID ? this.#table[lineId * 8 + 4] / 255 : 0;
+    return System166.Number.isInteger(lineId) && lineId >= 1 && lineId <= SCREEN_OUTLINE_MAXIMUM_LINE_ID ? this.#table[lineId * 8 + 4] / 255 : 0;
   }
   clearLines() {
     this.#heldValues.length = 0;
@@ -71903,7 +72637,7 @@ var ScreenReflectionEffect = class {
     const isCreated = this.#tableTexture === null;
     if (isCreated) {
       this.#tableTexture = webGL2RenderingContext.createTexture();
-      this.#uploadedWords = new System165.Uint32Array(this.#tableWords.length);
+      this.#uploadedWords = new System166.Uint32Array(this.#tableWords.length);
     }
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.#tableTexture);
     const words = this.#tableWords;
@@ -71975,8 +72709,8 @@ var ScreenReflectionEffect = class {
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
     const width = lineTarget.width;
     const height = lineTarget.height;
-    const cellWidth = System165.Math.max(1, System165.Math.ceil(width * settings.resolutionScale));
-    const cellHeight = System165.Math.max(1, System165.Math.ceil(height * settings.resolutionScale));
+    const cellWidth = System166.Math.max(1, System166.Math.ceil(width * settings.resolutionScale));
+    const cellHeight = System166.Math.max(1, System166.Math.ceil(height * settings.resolutionScale));
     const isReduced = cellWidth !== width || cellHeight !== height;
     if (!this.isTargetReusable(this.#target, width, height, useFloatColor)) {
       this.deleteTarget(this.#target);
@@ -72019,15 +72753,15 @@ var ScreenReflectionEffect = class {
         webGL2RenderingContext.uniform4f(pass.getUniformLocation("projectionDepth"), projectionElements[10], projectionElements[14], projectionElements[11], projectionElements[15]);
         webGL2RenderingContext.uniform2f(pass.getUniformLocation("sourceSize"), width, height);
         webGL2RenderingContext.uniform2f(pass.getUniformLocation("sourceScale"), width / cellWidth, height / cellHeight);
-        webGL2RenderingContext.uniform1f(pass.getUniformLocation("pixelScale"), 2 / (System165.Math.max(System165.Math.abs(projectionElements[0]), 1e-6) * width));
+        webGL2RenderingContext.uniform1f(pass.getUniformLocation("pixelScale"), 2 / (System166.Math.max(System166.Math.abs(projectionElements[0]), 1e-6) * width));
         webGL2RenderingContext.uniform4f(pass.getUniformLocation("sceneRect"), viewport[0] / sceneWidth, viewport[1] / sceneHeight, viewport[2] / sceneWidth, viewport[3] / sceneHeight);
       }, "bindCommon");
       const bindRay = __name((pass, textureList) => {
         bindCommon(pass, [["sceneTexture", sceneTexture], ["blurTexture", blurTarget !== null ? blurTarget.texture : sceneTexture], ...textureList]);
         webGL2RenderingContext.uniformMatrix4fv(pass.getUniformLocation("projectionMatrix"), false, projectionElements);
         webGL2RenderingContext.uniform1i(pass.getUniformLocation("maximumSteps"), settings.maximumSteps);
-        webGL2RenderingContext.uniform1f(pass.getUniformLocation("thickness"), System165.Math.min(settings.thickness, 1e6));
-        webGL2RenderingContext.uniform1f(pass.getUniformLocation("maximumDistance"), System165.Math.min(settings.maximumDistance, 1e6));
+        webGL2RenderingContext.uniform1f(pass.getUniformLocation("thickness"), System166.Math.min(settings.thickness, 1e6));
+        webGL2RenderingContext.uniform1f(pass.getUniformLocation("maximumDistance"), System166.Math.min(settings.maximumDistance, 1e6));
         webGL2RenderingContext.uniform1f(pass.getUniformLocation("edgeScale"), settings.edgeFade > 0 ? 1 / settings.edgeFade : 0);
         webGL2RenderingContext.uniform1f(pass.getUniformLocation("blurScale"), blurTarget !== null ? viewport[2] / width : 0);
       }, "bindRay");
@@ -72098,11 +72832,11 @@ var ScreenReflectionEffect = class {
   }
   drawBlur(sceneRenderTarget, viewport, useFloatColor) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
-    const width = System165.Math.max(1, System165.Math.floor(viewport[2] / 2));
-    const height = System165.Math.max(1, System165.Math.floor(viewport[3] / 2));
+    const width = System166.Math.max(1, System166.Math.floor(viewport[2] / 2));
+    const height = System166.Math.max(1, System166.Math.floor(viewport[3] / 2));
     if (!this.isTargetReusable(this.#blurTarget, width, height, useFloatColor)) {
       this.deleteTarget(this.#blurTarget);
-      this.#blurTarget = this.createTarget(width, height, useFloatColor, System165.Math.max(2, System165.Math.min(BLUR_MAXIMUM_LEVEL_COUNT, System165.Math.floor(System165.Math.log2(System165.Math.max(width, height))) + 1)));
+      this.#blurTarget = this.createTarget(width, height, useFloatColor, System166.Math.max(2, System166.Math.min(BLUR_MAXIMUM_LEVEL_COUNT, System166.Math.floor(System166.Math.log2(System166.Math.max(width, height))) + 1)));
     }
     const blurTarget = this.#blurTarget;
     if (blurTarget === null) {
@@ -72117,7 +72851,7 @@ var ScreenReflectionEffect = class {
   }
   destroy() {
     for (const passes of [this.#passes, this.#texturedPasses]) {
-      for (const pass of passes !== null ? System165.Object.values(passes) : []) {
+      for (const pass of passes !== null ? System166.Object.values(passes) : []) {
         if (pass !== null) {
           pass.destroy();
         }
@@ -72140,7 +72874,7 @@ var ScreenReflectionEffect = class {
     }
   }
 };
-var System166 = globalThis;
+var System167 = globalThis;
 var KERNEL_SAMPLE_COUNT = 17;
 var KERNEL_RANGE = 3;
 var SCATTER_FRAGMENTSHADER_SOURCE = `#version 300 es
@@ -72216,7 +72950,7 @@ var SubsurfaceScatteringEffect = class _SubsurfaceScatteringEffect extends Objec
     this.#scatterWidth = 0.2;
     this.#falloffColor = [1, 0.37, 0.3];
     this.#strengthColor = [0.48, 0.41, 0.28];
-    this.#kernel = new System166.Float32Array(KERNEL_SAMPLE_COUNT * 4);
+    this.#kernel = new System167.Float32Array(KERNEL_SAMPLE_COUNT * 4);
     this.computeKernel();
   }
   computeKernel() {
@@ -72226,10 +72960,10 @@ var SubsurfaceScatteringEffect = class _SubsurfaceScatteringEffect extends Objec
   }
   static buildKernel(falloffColor, strengthColor) {
     const sampleCount = KERNEL_SAMPLE_COUNT;
-    const kernel = new System166.Float32Array(KERNEL_SAMPLE_COUNT * 4);
+    const kernel = new System167.Float32Array(KERNEL_SAMPLE_COUNT * 4);
     function evaluateGaussian(variance, distance, channelIndex) {
       const scaledDistance = distance / (1e-3 + falloffColor[channelIndex]);
-      return System166.Math.exp(-(scaledDistance * scaledDistance) / (2 * variance)) / (2 * System166.Math.PI * variance);
+      return System167.Math.exp(-(scaledDistance * scaledDistance) / (2 * variance)) / (2 * System167.Math.PI * variance);
     }
     __name(evaluateGaussian, "evaluateGaussian");
     function evaluateProfile(distance, channelIndex) {
@@ -72241,13 +72975,13 @@ var SubsurfaceScatteringEffect = class _SubsurfaceScatteringEffect extends Objec
     for (let sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
       const linearOffset = -KERNEL_RANGE + sampleIndex * step;
       const sign = linearOffset < 0 ? -1 : 1;
-      const normalizedOffset = System166.Math.abs(linearOffset) / KERNEL_RANGE;
+      const normalizedOffset = System167.Math.abs(linearOffset) / KERNEL_RANGE;
       offsets.push(KERNEL_RANGE * sign * normalizedOffset * normalizedOffset);
     }
     const weights = [];
     for (let sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
-      const leftWidth = sampleIndex > 0 ? System166.Math.abs(offsets[sampleIndex] - offsets[sampleIndex - 1]) : 0;
-      const rightWidth = sampleIndex < sampleCount - 1 ? System166.Math.abs(offsets[sampleIndex] - offsets[sampleIndex + 1]) : 0;
+      const leftWidth = sampleIndex > 0 ? System167.Math.abs(offsets[sampleIndex] - offsets[sampleIndex - 1]) : 0;
+      const rightWidth = sampleIndex < sampleCount - 1 ? System167.Math.abs(offsets[sampleIndex] - offsets[sampleIndex + 1]) : 0;
       const area = (leftWidth + rightWidth) * 0.5;
       const weight = [];
       for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
@@ -72300,7 +73034,7 @@ var SubsurfaceScatteringEffect = class _SubsurfaceScatteringEffect extends Objec
     const scatterWidthLocation = scatterPass.getUniformLocation("scatterWidth");
     webGL2RenderingContext.uniform1f(scatterWidthLocation, this.getScatterWidth());
     const distanceToProjectionWindowLocation = scatterPass.getUniformLocation("distanceToProjectionWindow");
-    webGL2RenderingContext.uniform1f(distanceToProjectionWindowLocation, 1 / System166.Math.tan(fieldOfViewRadian * 0.5));
+    webGL2RenderingContext.uniform1f(distanceToProjectionWindowLocation, 1 / System167.Math.tan(fieldOfViewRadian * 0.5));
     const aspectRatioLocation = scatterPass.getUniformLocation("aspectRatio");
     webGL2RenderingContext.uniform1f(aspectRatioLocation, aspectRatio);
     const depthRangeLocation = scatterPass.getUniformLocation("depthRange");
@@ -72364,14 +73098,14 @@ var SubsurfaceScatteringEffect = class _SubsurfaceScatteringEffect extends Objec
     return this.#pongRenderTarget;
   }
 };
-var System167 = globalThis;
+var System168 = globalThis;
 var CLEAR_VALUE = [0, 0, 0, 0];
 var SCATTERED_TEXTURE_UNIT = 0;
 var IRRADIANCE_TEXTURE_UNIT = 1;
 var ALBEDO_TEXTURE_UNIT = 2;
 var DEFAULT_SCATTER_WIDTH = 0.012;
-var DEFAULT_FALLOFF_COLOR = System167.Object.freeze([1, 0.37, 0.3]);
-var DEFAULT_STRENGTH_COLOR = System167.Object.freeze([0.48, 0.41, 0.28]);
+var DEFAULT_FALLOFF_COLOR = System168.Object.freeze([1, 0.37, 0.3]);
+var DEFAULT_STRENGTH_COLOR = System168.Object.freeze([0.48, 0.41, 0.28]);
 var COMPOSE_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 uniform highp sampler2D scatteredTexture;
@@ -72389,8 +73123,8 @@ void main() {
 `;
 function readSubsurfaceScatteringSettings(options) {
   const source = options !== null && options !== void 0 ? options : {};
-  const readColor3 = __name((color, defaultColor) => System167.Array.isArray(color) && color.length >= 3 && color.slice(0, 3).every((value) => System167.Number.isFinite(value)) ? color.slice(0, 3) : defaultColor.slice(), "readColor");
-  return { isEnabled: source.isEnabled === true, scatterWidth: System167.Number.isFinite(source.scatterWidth) ? System167.Math.max(0, source.scatterWidth) : DEFAULT_SCATTER_WIDTH, falloffColor: readColor3(source.falloffColor, DEFAULT_FALLOFF_COLOR), strengthColor: readColor3(source.strengthColor, DEFAULT_STRENGTH_COLOR) };
+  const readColor3 = __name((color, defaultColor) => System168.Array.isArray(color) && color.length >= 3 && color.slice(0, 3).every((value) => System168.Number.isFinite(value)) ? color.slice(0, 3) : defaultColor.slice(), "readColor");
+  return { isEnabled: source.isEnabled === true, scatterWidth: System168.Number.isFinite(source.scatterWidth) ? System168.Math.max(0, source.scatterWidth) : DEFAULT_SCATTER_WIDTH, falloffColor: readColor3(source.falloffColor, DEFAULT_FALLOFF_COLOR), strengthColor: readColor3(source.strengthColor, DEFAULT_STRENGTH_COLOR) };
 }
 __name(readSubsurfaceScatteringSettings, "readSubsurfaceScatteringSettings");
 var SubsurfaceScatteringPass = class extends Object2 {
@@ -72505,7 +73239,7 @@ var SubsurfaceScatteringPass = class extends Object2 {
       scatteringEffect.setProfile(settings.falloffColor, settings.strengthColor);
     }
     const elements = projectionMatrix.getElements();
-    const fieldOfView = 2 * System167.Math.atan(target.height / (System167.Math.max(System167.Math.abs(elements[5]), 1e-6) * System167.Math.max(1, projectedHeight)));
+    const fieldOfView = 2 * System168.Math.atan(target.height / (System168.Math.max(System168.Math.abs(elements[5]), 1e-6) * System168.Math.max(1, projectedHeight)));
     const nearDistance = elements[14] / (elements[10] - 1);
     const farDistance = elements[14] / (elements[10] + 1);
     scatteringEffect.render(target.irradianceTexture, target.depthTexture, fieldOfView, target.width / target.height, nearDistance, farDistance);
@@ -72556,8 +73290,8 @@ var SubsurfaceScatteringPass = class extends Object2 {
     }
   }
 };
-var System168 = globalThis;
-var ZERO_CLEAR_FLOAT_VALUE5 = new System168.Float32Array(4);
+var System169 = globalThis;
+var ZERO_CLEAR_FLOAT_VALUE5 = new System169.Float32Array(4);
 var COMPOSITE_FRAGMENT_SHADER2 = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -73221,19 +73955,19 @@ void main() {
 }
 `;
 var CAPSULE_OCCLUSION_MAXIMUM_COUNT = 8;
-var CAPSULE_OCCLUSION_START_VALUES = new System168.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
-var CAPSULE_OCCLUSION_END_VALUES = new System168.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
-var DEPTH_RIM_DEFAULT_SETTINGS = System168.Object.freeze({ isEnabled: false, width: 2, threshold: 0.1, strength: 1, lightDirectionAmount: 0 });
+var CAPSULE_OCCLUSION_START_VALUES = new System169.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
+var CAPSULE_OCCLUSION_END_VALUES = new System169.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
+var DEPTH_RIM_DEFAULT_SETTINGS = System169.Object.freeze({ isEnabled: false, width: 2, threshold: 0.1, strength: 1, lightDirectionAmount: 0 });
 var DEPTH_RIM_MINIMUM_THRESHOLD = 1e-4;
 var LINE_STRENGTH_TABLE_WIDTH = 128;
 function readDepthRimSettings(options) {
   const source = options !== null && options !== void 0 ? options : {};
   const readNumber2 = __name((name) => {
     const value = source[name];
-    return typeof value === "number" && System168.Number.isFinite(value) ? value : DEPTH_RIM_DEFAULT_SETTINGS[name];
+    return typeof value === "number" && System169.Number.isFinite(value) ? value : DEPTH_RIM_DEFAULT_SETTINGS[name];
   }, "readNumber");
   const readVector = __name((value, defaultValue) => value !== void 0 && value !== null ? [value[0], value[1], value[2]] : defaultValue, "readVector");
-  return { isEnabled: typeof source.isEnabled === "boolean" ? source.isEnabled : DEPTH_RIM_DEFAULT_SETTINGS.isEnabled, width: System168.Math.max(0, readNumber2("width")), threshold: System168.Math.max(DEPTH_RIM_MINIMUM_THRESHOLD, readNumber2("threshold")), color: readVector(source.color, [1, 1, 1]), strength: System168.Math.max(0, readNumber2("strength")), lightDirectionAmount: System168.Math.max(0, System168.Math.min(1, readNumber2("lightDirectionAmount"))), lightDirection: source.lightDirection !== void 0 && source.lightDirection !== null ? Vector3.from(source.lightDirection).toArray() : null };
+  return { isEnabled: typeof source.isEnabled === "boolean" ? source.isEnabled : DEPTH_RIM_DEFAULT_SETTINGS.isEnabled, width: System169.Math.max(0, readNumber2("width")), threshold: System169.Math.max(DEPTH_RIM_MINIMUM_THRESHOLD, readNumber2("threshold")), color: readVector(source.color, [1, 1, 1]), strength: System169.Math.max(0, readNumber2("strength")), lightDirectionAmount: System169.Math.max(0, System169.Math.min(1, readNumber2("lightDirectionAmount"))), lightDirection: source.lightDirection !== void 0 && source.lightDirection !== null ? Vector3.from(source.lightDirection).toArray() : null };
 }
 __name(readDepthRimSettings, "readDepthRimSettings");
 var DEPTH_RIM_FRAGMENT_SHADER = `#version 300 es
@@ -73322,9 +74056,9 @@ var COLOR_LOOKUP_TEXTURE_UNIT = 3;
 var COLOR_LOOKUP_MINIMUM_SIZE = 2;
 var COLOR_LOOKUP_MAXIMUM_SIZE = 256;
 var CUBE_NUMBER_PATTERN = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
-var TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE = System168.Object.freeze({ hable: 11.2, reinhard: 4 });
-var TONE_MAPPING_DEFINE_TABLE = System168.Object.freeze({ aces: null, neutral: "TOON_TONE_MAPPING_NEUTRAL", hable: "TOON_TONE_MAPPING_HABLE", reinhard: "TOON_TONE_MAPPING_REINHARD", linear: "TOON_TONE_MAPPING_LINEAR" });
-var GLARE_DEFAULT_SETTINGS = System168.Object.freeze({ isEnabled: false, streakCount: 4, passCount: 3, attenuation: 0.95, strength: 0.5, rotation: 0 });
+var TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE = System169.Object.freeze({ hable: 11.2, reinhard: 4 });
+var TONE_MAPPING_DEFINE_TABLE = System169.Object.freeze({ aces: null, neutral: "TOON_TONE_MAPPING_NEUTRAL", hable: "TOON_TONE_MAPPING_HABLE", reinhard: "TOON_TONE_MAPPING_REINHARD", linear: "TOON_TONE_MAPPING_LINEAR" });
+var GLARE_DEFAULT_SETTINGS = System169.Object.freeze({ isEnabled: false, streakCount: 4, passCount: 3, attenuation: 0.95, strength: 0.5, rotation: 0 });
 var GLARE_MINIMUM_STREAK_COUNT = 2;
 var GLARE_MAXIMUM_STREAK_COUNT = 8;
 var GLARE_MINIMUM_PASS_COUNT = 1;
@@ -73380,32 +74114,32 @@ void main() {
 	outputColor = vec4(texture(glareTexture, fragmentTextureCoordinate).rgb * glareStrength, 0.0);
 }
 `;
-var QUALITY_FOLLOWING_ITEM_LIST = System168.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionMethod, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.screenSpaceReflection, QualityItem.screenSpaceReflectionResolutionScale, QualityItem.screenSpaceReflectionStepCount, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
+var QUALITY_FOLLOWING_ITEM_LIST = System169.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionMethod, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.screenSpaceReflection, QualityItem.screenSpaceReflectionResolutionScale, QualityItem.screenSpaceReflectionStepCount, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
 var BLOOM_RESOLUTION_SCALE_MINIMUM = 0.25;
 var BLOOM_RESOLUTION_SCALE_MAXIMUM = 1;
 var BLOOM_RESOLUTION_SCALE_DEFAULT = 0.5;
 var BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT = 16;
 function readGlareStreakCount(streakCount) {
-  return System168.Math.max(GLARE_MINIMUM_STREAK_COUNT, System168.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System168.Math.round(streakCount)));
+  return System169.Math.max(GLARE_MINIMUM_STREAK_COUNT, System169.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System169.Math.round(streakCount)));
 }
 __name(readGlareStreakCount, "readGlareStreakCount");
 function readGlarePassCount(passCount) {
-  return System168.Math.max(GLARE_MINIMUM_PASS_COUNT, System168.Math.min(GLARE_MAXIMUM_PASS_COUNT, System168.Math.round(passCount)));
+  return System169.Math.max(GLARE_MINIMUM_PASS_COUNT, System169.Math.min(GLARE_MAXIMUM_PASS_COUNT, System169.Math.round(passCount)));
 }
 __name(readGlarePassCount, "readGlarePassCount");
 function readGlareSettings(options) {
   const readNumber2 = __name((name) => {
     const value = options !== null && options !== void 0 ? options[name] : void 0;
-    return typeof value === "number" && System168.Number.isFinite(value) ? value : GLARE_DEFAULT_SETTINGS[name];
+    return typeof value === "number" && System169.Number.isFinite(value) ? value : GLARE_DEFAULT_SETTINGS[name];
   }, "readNumber");
   const isEnabled = options !== null && options !== void 0 && typeof options.isEnabled === "boolean" ? options.isEnabled : GLARE_DEFAULT_SETTINGS.isEnabled;
-  return { isEnabled, streakCount: readGlareStreakCount(readNumber2("streakCount")), passCount: readGlarePassCount(readNumber2("passCount")), attenuation: System168.Math.max(0, System168.Math.min(1, readNumber2("attenuation"))), strength: System168.Math.max(0, readNumber2("strength")), rotation: readNumber2("rotation") };
+  return { isEnabled, streakCount: readGlareStreakCount(readNumber2("streakCount")), passCount: readGlarePassCount(readNumber2("passCount")), attenuation: System169.Math.max(0, System169.Math.min(1, readNumber2("attenuation"))), strength: System169.Math.max(0, readNumber2("strength")), rotation: readNumber2("rotation") };
 }
 __name(readGlareSettings, "readGlareSettings");
-var ToneMapping = System168.Object.freeze({ aces: "aces", neutral: "neutral", hable: "hable", reinhard: "reinhard", linear: "linear" });
+var ToneMapping = System169.Object.freeze({ aces: "aces", neutral: "neutral", hable: "hable", reinhard: "reinhard", linear: "linear" });
 function readCubeColorLookup(text) {
-  const lineList = System168.String(text).split(/\r\n|\r|\n/);
-  const keywordSet = new System168.Set();
+  const lineList = System169.String(text).split(/\r\n|\r|\n/);
+  const keywordSet = new System169.Set();
   let title = null;
   let size = 0;
   let data = null;
@@ -73414,9 +74148,9 @@ function readCubeColorLookup(text) {
   const domainMaximum = [1, 1, 1];
   const readNumber2 = __name((token, lineNumber) => {
     if (!CUBE_NUMBER_PATTERN.test(token)) {
-      throw new System168.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 '" + token + "' \uC740 \uC22B\uC790\uAC00 \uC544\uB2C8\uB2E4");
+      throw new System169.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 '" + token + "' \uC740 \uC22B\uC790\uAC00 \uC544\uB2C8\uB2E4");
     }
-    return System168.Number(token);
+    return System169.Number(token);
   }, "readNumber");
   for (let lineIndex = 0; lineIndex < lineList.length; ++lineIndex) {
     const line = lineList[lineIndex].trim();
@@ -73428,10 +74162,10 @@ function readCubeColorLookup(text) {
     const keyword = tokenList[0];
     if (/^[A-Za-z_]/.test(keyword)) {
       if (dataCount > 0) {
-        throw new System168.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 \uC5F4\uC1E0\uB9D0 " + keyword + " \uC774 \uD45C \uB4A4\uC5D0 \uC788\uB2E4");
+        throw new System169.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 \uC5F4\uC1E0\uB9D0 " + keyword + " \uC774 \uD45C \uB4A4\uC5D0 \uC788\uB2E4");
       }
       if (keywordSet.has(keyword)) {
-        throw new System168.Error("readCubeColorLookup: \uC5F4\uC1E0\uB9D0 " + keyword + " \uC774 \uB450 \uBC88 \uC788\uB2E4");
+        throw new System169.Error("readCubeColorLookup: \uC5F4\uC1E0\uB9D0 " + keyword + " \uC774 \uB450 \uBC88 \uC788\uB2E4");
       }
       keywordSet.add(keyword);
       if (keyword === "TITLE") {
@@ -73439,32 +74173,32 @@ function readCubeColorLookup(text) {
         title = titleText.length >= 2 && titleText.startsWith('"') && titleText.endsWith('"') ? titleText.slice(1, -1) : titleText;
       } else if (keyword === "DOMAIN_MIN" || keyword === "DOMAIN_MAX") {
         if (tokenList.length !== 4) {
-          throw new System168.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 " + keyword + " \uC740 \uC22B\uC790 \uC14B\uC774\uC5B4\uC57C \uD55C\uB2E4");
+          throw new System169.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 " + keyword + " \uC740 \uC22B\uC790 \uC14B\uC774\uC5B4\uC57C \uD55C\uB2E4");
         }
         const domain = keyword === "DOMAIN_MIN" ? domainMinimum : domainMaximum;
         for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
           domain[channelIndex] = readNumber2(tokenList[channelIndex + 1], lineNumber);
         }
       } else if (keyword === "LUT_3D_SIZE") {
-        const sizeValue = tokenList.length === 2 ? readNumber2(tokenList[1], lineNumber) : System168.Number.NaN;
-        if (!System168.Number.isInteger(sizeValue) || sizeValue < COLOR_LOOKUP_MINIMUM_SIZE || sizeValue > COLOR_LOOKUP_MAXIMUM_SIZE) {
-          throw new System168.Error("readCubeColorLookup: LUT_3D_SIZE \uB294 2 ~ 256 \uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4 (" + line + ")");
+        const sizeValue = tokenList.length === 2 ? readNumber2(tokenList[1], lineNumber) : System169.Number.NaN;
+        if (!System169.Number.isInteger(sizeValue) || sizeValue < COLOR_LOOKUP_MINIMUM_SIZE || sizeValue > COLOR_LOOKUP_MAXIMUM_SIZE) {
+          throw new System169.Error("readCubeColorLookup: LUT_3D_SIZE \uB294 2 ~ 256 \uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4 (" + line + ")");
         }
         size = sizeValue;
-        data = new System168.Float32Array(size * size * size * 3);
+        data = new System169.Float32Array(size * size * size * 3);
       } else if (keyword === "LUT_1D_SIZE") {
-        throw new System168.Error("readCubeColorLookup: 1D \uD45C(LUT_1D_SIZE)\uB294 \uBC1B\uC9C0 \uC54A\uB294\uB2E4");
+        throw new System169.Error("readCubeColorLookup: 1D \uD45C(LUT_1D_SIZE)\uB294 \uBC1B\uC9C0 \uC54A\uB294\uB2E4");
       }
       continue;
     }
     if (data === null) {
-      throw new System168.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 \uD45C \uC55E\uC5D0 LUT_3D_SIZE \uAC00 \uC5C6\uB2E4");
+      throw new System169.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 \uD45C \uC55E\uC5D0 LUT_3D_SIZE \uAC00 \uC5C6\uB2E4");
     }
     if (tokenList.length !== 3) {
-      throw new System168.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 \uD45C \uAC12\uC740 \uC22B\uC790 \uC14B\uC774\uC5B4\uC57C \uD55C\uB2E4");
+      throw new System169.Error("readCubeColorLookup: " + lineNumber + " \uC904\uC758 \uD45C \uAC12\uC740 \uC22B\uC790 \uC14B\uC774\uC5B4\uC57C \uD55C\uB2E4");
     }
     if (dataCount >= size * size * size) {
-      throw new System168.Error("readCubeColorLookup: \uD45C \uC904\uC774 " + size + "\xB3 \uBCF4\uB2E4 \uB9CE\uB2E4");
+      throw new System169.Error("readCubeColorLookup: \uD45C \uC904\uC774 " + size + "\xB3 \uBCF4\uB2E4 \uB9CE\uB2E4");
     }
     for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
       data[dataCount * 3 + channelIndex] = readNumber2(tokenList[channelIndex], lineNumber);
@@ -73472,14 +74206,14 @@ function readCubeColorLookup(text) {
     dataCount += 1;
   }
   if (data === null) {
-    throw new System168.Error("readCubeColorLookup: LUT_3D_SIZE \uAC00 \uC5C6\uB2E4");
+    throw new System169.Error("readCubeColorLookup: LUT_3D_SIZE \uAC00 \uC5C6\uB2E4");
   }
   if (dataCount !== size * size * size) {
-    throw new System168.Error("readCubeColorLookup: \uD45C \uC904\uC774 " + dataCount + " \uC774\uACE0 " + size + "\xB3 = " + size * size * size + " \uC774\uC5B4\uC57C \uD55C\uB2E4");
+    throw new System169.Error("readCubeColorLookup: \uD45C \uC904\uC774 " + dataCount + " \uC774\uACE0 " + size + "\xB3 = " + size * size * size + " \uC774\uC5B4\uC57C \uD55C\uB2E4");
   }
   for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
     if (!(domainMinimum[channelIndex] < domainMaximum[channelIndex])) {
-      throw new System168.Error("readCubeColorLookup: DOMAIN_MIN \uC774 DOMAIN_MAX \uBCF4\uB2E4 \uC791\uC544\uC57C \uD55C\uB2E4");
+      throw new System169.Error("readCubeColorLookup: DOMAIN_MIN \uC774 DOMAIN_MAX \uBCF4\uB2E4 \uC791\uC544\uC57C \uD55C\uB2E4");
     }
   }
   return { size, data, domainMinimum, domainMaximum, title };
@@ -73490,14 +74224,14 @@ function readStripColorLookup(source, options = null) {
   let width = 0;
   let height = 0;
   let pixels = null;
-  if (System168.ArrayBuffer.isView(source.data) && typeof source.width === "number" && typeof source.height === "number") {
+  if (System169.ArrayBuffer.isView(source.data) && typeof source.width === "number" && typeof source.height === "number") {
     width = source.width;
     height = source.height;
     pixels = source.data;
   } else {
     width = typeof source.naturalWidth === "number" && source.naturalWidth > 0 ? source.naturalWidth : source.width;
     height = typeof source.naturalHeight === "number" && source.naturalHeight > 0 ? source.naturalHeight : source.height;
-    const canvas = typeof System168.OffscreenCanvas === "function" ? new System168.OffscreenCanvas(width, height) : System168.document.createElement("canvas");
+    const canvas = typeof System169.OffscreenCanvas === "function" ? new System169.OffscreenCanvas(width, height) : System169.document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
@@ -73505,14 +74239,14 @@ function readStripColorLookup(source, options = null) {
     pixels = canvasRenderingContext.getImageData(0, 0, width, height).data;
   }
   const size = height;
-  if (!System168.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE || width !== size * size) {
-    throw new System168.Error("readStripColorLookup: \uB760 \uADF8\uB9BC\uC740 \uB192\uC774 N(2 ~ 256), \uB108\uBE44 N x N \uC774\uC5B4\uC57C \uD55C\uB2E4 (" + width + " x " + height + ")");
+  if (!System169.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE || width !== size * size) {
+    throw new System169.Error("readStripColorLookup: \uB760 \uADF8\uB9BC\uC740 \uB192\uC774 N(2 ~ 256), \uB108\uBE44 N x N \uC774\uC5B4\uC57C \uD55C\uB2E4 (" + width + " x " + height + ")");
   }
   if (pixels.length < width * height * 4) {
-    throw new System168.Error("readStripColorLookup: \uD654\uC18C \uC790\uB8CC\uAC00 \uB108\uBE44 x \uB192\uC774 x 4 \uBCF4\uB2E4 \uC9E7\uB2E4");
+    throw new System169.Error("readStripColorLookup: \uD654\uC18C \uC790\uB8CC\uAC00 \uB108\uBE44 x \uB192\uC774 x 4 \uBCF4\uB2E4 \uC9E7\uB2E4");
   }
-  const scale = pixels instanceof System168.Float32Array ? 1 : 1 / 255;
-  const data = new System168.Float32Array(size * size * size * 3);
+  const scale = pixels instanceof System169.Float32Array ? 1 : 1 / 255;
+  const data = new System169.Float32Array(size * size * size * 3);
   for (let blueIndex = 0; blueIndex < size; ++blueIndex) {
     for (let greenIndex = 0; greenIndex < size; ++greenIndex) {
       const rowIndex = isBottomUp ? size - 1 - greenIndex : greenIndex;
@@ -73633,7 +74367,7 @@ var PostProcessStack = class _PostProcessStack {
     this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
     webGL2RenderingContext.getExtension("EXT_color_buffer_float");
     webGL2RenderingContext.getExtension("EXT_color_buffer_half_float");
-    const qualityFollowingItemSet = new System168.Set(QUALITY_FOLLOWING_ITEM_LIST);
+    const qualityFollowingItemSet = new System169.Set(QUALITY_FOLLOWING_ITEM_LIST);
     const requestedSampleCount = options !== null && options.sampleCount ? options.sampleCount : 0;
     if (requestedSampleCount !== 0) {
       qualityFollowingItemSet.delete(QualityItem.postProcessMsaaSampleCount);
@@ -73660,12 +74394,12 @@ var PostProcessStack = class _PostProcessStack {
     this.#useDepthTexture = options !== null && options.useDepthTexture === true;
     this.#useStencil = options !== null && options.useStencil === true;
     this.#outerStencilState = null;
-    this.#outputWidth = System168.Math.max(1, width);
-    this.#outputHeight = System168.Math.max(1, height);
+    this.#outputWidth = System169.Math.max(1, width);
+    this.#outputHeight = System169.Math.max(1, height);
     this.#resolutionScale = 1;
     this.#sceneRenderTarget = this.createSceneRenderTarget();
     this.#bloomEffect = new BloomEffect(webGL2RenderingContext);
-    this.#bloomEffect.resize(System168.Math.max(1, width), System168.Math.max(1, height));
+    this.#bloomEffect.resize(System169.Math.max(1, width), System169.Math.max(1, height));
     this.#bloomEffect.setThreshold(0.9, 1.6);
     this.#multiLevelBloomEffect = null;
     this.#compositePass = new FullscreenPass(webGL2RenderingContext, addColorSpaceDefine(COMPOSITE_FRAGMENT_SHADER2, this.#colorSpace));
@@ -73729,7 +74463,7 @@ var PostProcessStack = class _PostProcessStack {
     this.#fxaaAlphaPass = null;
     this.#afterPostProcessCopyAlphaPass = null;
     this.#afterPostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
-    this.#compositePassTable = new System168.Map();
+    this.#compositePassTable = new System169.Map();
     this.#toneMapping = ToneMapping.aces;
     this.#whitePoint = 0;
     this.#colorLookupTexture = null;
@@ -73782,14 +74516,14 @@ var PostProcessStack = class _PostProcessStack {
     return sceneRenderTarget;
   }
   readSceneWidth() {
-    return System168.Math.max(1, System168.Math.round(this.#outputWidth * this.#resolutionScale));
+    return System169.Math.max(1, System169.Math.round(this.#outputWidth * this.#resolutionScale));
   }
   readSceneHeight() {
-    return System168.Math.max(1, System168.Math.round(this.#outputHeight * this.#resolutionScale));
+    return System169.Math.max(1, System169.Math.round(this.#outputHeight * this.#resolutionScale));
   }
   resize(width, height) {
-    this.#outputWidth = System168.Math.max(1, width);
-    this.#outputHeight = System168.Math.max(1, height);
+    this.#outputWidth = System169.Math.max(1, width);
+    this.#outputHeight = System169.Math.max(1, height);
     const sceneRenderTarget = this.#sceneRenderTarget;
     const sceneWidth = this.readSceneWidth();
     const sceneHeight = this.readSceneHeight();
@@ -73804,7 +74538,7 @@ var PostProcessStack = class _PostProcessStack {
     }
   }
   setResolutionScale(resolutionScale) {
-    this.#resolutionScale = System168.Math.max(0.05, System168.Math.min(4, resolutionScale));
+    this.#resolutionScale = System169.Math.max(0.05, System169.Math.min(4, resolutionScale));
     this.resize(this.#outputWidth, this.#outputHeight);
   }
   getResolutionScale() {
@@ -73815,7 +74549,7 @@ var PostProcessStack = class _PostProcessStack {
     this.applySampleCount(sampleCount);
   }
   applySampleCount(sampleCount) {
-    const safeSampleCount = System168.Math.max(0, System168.Math.floor(sampleCount));
+    const safeSampleCount = System169.Math.max(0, System169.Math.floor(sampleCount));
     if (safeSampleCount === this.#requestedSampleCount) {
       return;
     }
@@ -74004,8 +74738,8 @@ var PostProcessStack = class _PostProcessStack {
     WebGLStateCache.attach(webGL2RenderingContext).applyStencilState(outerStencilState);
   }
   readFinishRenderTarget(width, height) {
-    const targetWidth = System168.Math.max(1, System168.Math.round(width));
-    const targetHeight = System168.Math.max(1, System168.Math.round(height));
+    const targetWidth = System169.Math.max(1, System169.Math.round(width));
+    const targetHeight = System169.Math.max(1, System169.Math.round(height));
     if (this.#finishRenderTarget === null) {
       this.#finishRenderTarget = new RenderTarget(this.#webGL2RenderingContext, targetWidth, targetHeight, false, { colorAttachmentCount: 1, useFloatColor: false, sampleCount: 0 });
     } else if (this.#finishRenderTarget.getWidth() !== targetWidth || this.#finishRenderTarget.getHeight() !== targetHeight) {
@@ -74056,7 +74790,7 @@ var PostProcessStack = class _PostProcessStack {
   }
   setAlphaOutput(isAlphaOutputEnabled, backgroundAlpha = 0) {
     this.#isAlphaOutputEnabled = isAlphaOutputEnabled === true;
-    this.#backgroundAlpha = System168.Math.min(1, System168.Math.max(0, backgroundAlpha));
+    this.#backgroundAlpha = System169.Math.min(1, System169.Math.max(0, backgroundAlpha));
   }
   isAlphaOutputEnabled() {
     return this.#isAlphaOutputEnabled;
@@ -74219,19 +74953,19 @@ var PostProcessStack = class _PostProcessStack {
     return depthRenderbuffer;
   }
   setExposure(exposure) {
-    this.#exposure = System168.Math.max(0, exposure);
+    this.#exposure = System169.Math.max(0, exposure);
   }
   setBloom(isBloomEnabled, bloomStrength, thresholdStart, thresholdEnd) {
     this.#isBloomEnabled = isBloomEnabled;
-    this.#bloomStrength = System168.Math.max(0, bloomStrength);
+    this.#bloomStrength = System169.Math.max(0, bloomStrength);
     this.#bloomThresholdStart = thresholdStart;
     this.#bloomThresholdEnd = thresholdEnd;
     this.#bloomEffect.setThreshold(thresholdStart, thresholdEnd);
   }
   setBloomLevels(levelCount, threshold, knee) {
-    this.#bloomThreshold = System168.Math.max(0, threshold);
-    this.#bloomKnee = System168.Math.max(0, knee);
-    const safeLevelCount = System168.Math.max(0, System168.Math.floor(levelCount));
+    this.#bloomThreshold = System169.Math.max(0, threshold);
+    this.#bloomKnee = System169.Math.max(0, knee);
+    const safeLevelCount = System169.Math.max(0, System169.Math.floor(levelCount));
     this.#bloomLevelCount = safeLevelCount;
     let multiLevelBloomEffect = this.#multiLevelBloomEffect;
     if (safeLevelCount === 0) {
@@ -74267,7 +75001,7 @@ var PostProcessStack = class _PostProcessStack {
     this.applyBloomResolutionScale(resolutionScale);
   }
   applyBloomResolutionScale(resolutionScale) {
-    const safeResolutionScale = System168.Math.max(BLOOM_RESOLUTION_SCALE_MINIMUM, System168.Math.min(BLOOM_RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+    const safeResolutionScale = System169.Math.max(BLOOM_RESOLUTION_SCALE_MINIMUM, System169.Math.min(BLOOM_RESOLUTION_SCALE_MAXIMUM, resolutionScale));
     this.#bloomResolutionScale = safeResolutionScale;
     this.#bloomEffect.setResolutionScale(safeResolutionScale);
     const multiLevelBloomEffect = this.#multiLevelBloomEffect;
@@ -74283,7 +75017,7 @@ var PostProcessStack = class _PostProcessStack {
     this.applyBloomMaximumIterationCount(maximumIterationCount);
   }
   applyBloomMaximumIterationCount(maximumIterationCount) {
-    this.#bloomMaximumIterationCount = System168.Math.max(0, System168.Math.min(BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT, System168.Math.floor(maximumIterationCount)));
+    this.#bloomMaximumIterationCount = System169.Math.max(0, System169.Math.min(BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT, System169.Math.floor(maximumIterationCount)));
     this.#bloomEffect.setIterationCount(this.readBloomIterationCount(this.#bloomIterationCount));
     const multiLevelBloomEffect = this.#multiLevelBloomEffect;
     if (multiLevelBloomEffect !== null) {
@@ -74295,12 +75029,12 @@ var PostProcessStack = class _PostProcessStack {
   }
   readBloomIterationCount(iterationCount) {
     const maximumIterationCount = this.#bloomMaximumIterationCount;
-    return maximumIterationCount > 0 ? System168.Math.min(iterationCount, maximumIterationCount) : iterationCount;
+    return maximumIterationCount > 0 ? System169.Math.min(iterationCount, maximumIterationCount) : iterationCount;
   }
   setGlare(options) {
     this.#glare = readGlareSettings(options);
-    const isStreakCountGiven = options !== null && options !== void 0 && typeof options.streakCount === "number" && System168.Number.isFinite(options.streakCount);
-    const isPassCountGiven = options !== null && options !== void 0 && typeof options.passCount === "number" && System168.Number.isFinite(options.passCount);
+    const isStreakCountGiven = options !== null && options !== void 0 && typeof options.streakCount === "number" && System169.Number.isFinite(options.streakCount);
+    const isPassCountGiven = options !== null && options !== void 0 && typeof options.passCount === "number" && System169.Number.isFinite(options.passCount);
     const qualityFollowingItemSet = this.#qualityFollowingItemSet;
     if (isStreakCountGiven) {
       qualityFollowingItemSet.delete(QualityItem.glareStreakCount);
@@ -74337,7 +75071,7 @@ var PostProcessStack = class _PostProcessStack {
     const sceneRenderTarget = this.#sceneRenderTarget;
     const sceneWidth = sceneRenderTarget.getWidth();
     const sceneHeight = sceneRenderTarget.getHeight();
-    const target = this.readGlareTarget(System168.Math.max(1, sceneWidth >> 2), System168.Math.max(1, sceneHeight >> 2), this.#useFloatColor);
+    const target = this.readGlareTarget(System169.Math.max(1, sceneWidth >> 2), System169.Math.max(1, sceneHeight >> 2), this.#useFloatColor);
     const passes = this.readGlarePasses();
     webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
     webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
@@ -74375,9 +75109,9 @@ var PostProcessStack = class _PostProcessStack {
     const workRenderTargetList = target.workRenderTargetList;
     const sourceTexture = sourceRenderTarget.getColorTexture(0);
     for (let streakIndex = 0; streakIndex < streakCount; ++streakIndex) {
-      const angle = glare.rotation + System168.Math.PI * 2 * streakIndex / streakCount;
-      const directionU = System168.Math.cos(angle) / target.width;
-      const directionV = System168.Math.sin(angle) / target.height;
+      const angle = glare.rotation + System169.Math.PI * 2 * streakIndex / streakCount;
+      const directionU = System169.Math.cos(angle) / target.width;
+      const directionV = System169.Math.sin(angle) / target.height;
       let readTexture2 = sourceTexture;
       let stepLength = 1;
       for (let passIndex = 0; passIndex < passCount; ++passIndex) {
@@ -74393,9 +75127,9 @@ var PostProcessStack = class _PostProcessStack {
           webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE5);
         }
         webGL2RenderingContext.uniform2f(sampleStepLocation, directionU * stepLength, directionV * stepLength);
-        const secondWeight = System168.Math.pow(attenuation, stepLength);
-        const thirdWeight = System168.Math.pow(attenuation, stepLength * 2);
-        const fourthWeight = System168.Math.pow(attenuation, stepLength * 3);
+        const secondWeight = System169.Math.pow(attenuation, stepLength);
+        const thirdWeight = System169.Math.pow(attenuation, stepLength * 2);
+        const fourthWeight = System169.Math.pow(attenuation, stepLength * 3);
         const weightScale = 1 / (1 + secondWeight + thirdWeight + fourthWeight);
         webGL2RenderingContext.uniform4f(sampleWeightsLocation, weightScale, secondWeight * weightScale, thirdWeight * weightScale, fourthWeight * weightScale);
         webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, readTexture2);
@@ -74453,11 +75187,11 @@ var PostProcessStack = class _PostProcessStack {
     this.#glareTarget = null;
   }
   setBrightness(brightness) {
-    this.#brightness = System168.Math.max(0, brightness);
+    this.#brightness = System169.Math.max(0, brightness);
   }
   setLitArea(center, innerRadius, outerRadius, inverseViewProjectionMatrix) {
-    const safeOuterRadius = System168.Math.max(1e-4, outerRadius);
-    this.#litArea = { center: Vector3.from(center).toArray(), innerRadius: System168.Math.max(0, System168.Math.min(innerRadius, safeOuterRadius)), outerRadius: safeOuterRadius, inverseViewProjectionElements: System168.Float32Array.from(inverseViewProjectionMatrix.getElements()) };
+    const safeOuterRadius = System169.Math.max(1e-4, outerRadius);
+    this.#litArea = { center: Vector3.from(center).toArray(), innerRadius: System169.Math.max(0, System169.Math.min(innerRadius, safeOuterRadius)), outerRadius: safeOuterRadius, inverseViewProjectionElements: System169.Float32Array.from(inverseViewProjectionMatrix.getElements()) };
   }
   clearLitArea() {
     this.#litArea = null;
@@ -74465,24 +75199,24 @@ var PostProcessStack = class _PostProcessStack {
   setColorGrade(saturation, contrast, toneColor, toneAmount, hazeColor, hazeAmount) {
     const toneLuminance = toneColor[0] * 0.2126 + toneColor[1] * 0.7152 + toneColor[2] * 0.0722;
     const toneScale = toneLuminance > 0 ? 1 / toneLuminance : 1;
-    this.#saturation = System168.Math.max(0, saturation);
-    this.#contrast = System168.Math.max(0, contrast);
+    this.#saturation = System169.Math.max(0, saturation);
+    this.#contrast = System169.Math.max(0, contrast);
     this.#toneColor = [toneColor[0] * toneScale, toneColor[1] * toneScale, toneColor[2] * toneScale];
-    this.#toneAmount = System168.Math.max(0, System168.Math.min(1, toneAmount));
+    this.#toneAmount = System169.Math.max(0, System169.Math.min(1, toneAmount));
     this.#hazeColor = [hazeColor[0], hazeColor[1], hazeColor[2]];
-    this.#hazeAmount = System168.Math.max(0, System168.Math.min(1, hazeAmount));
+    this.#hazeAmount = System169.Math.max(0, System169.Math.min(1, hazeAmount));
   }
   setVignette(vignetteStrength) {
-    this.#vignetteStrength = System168.Math.max(0, vignetteStrength);
+    this.#vignetteStrength = System169.Math.max(0, vignetteStrength);
   }
   setToneMapping(toneMapping, options = null) {
-    if (!System168.Object.prototype.hasOwnProperty.call(TONE_MAPPING_DEFINE_TABLE, toneMapping)) {
-      throw new System168.Error("PostProcessStack.setToneMapping: \uBAA8\uB974\uB294 \uACE1\uC120 " + toneMapping);
+    if (!System169.Object.prototype.hasOwnProperty.call(TONE_MAPPING_DEFINE_TABLE, toneMapping)) {
+      throw new System169.Error("PostProcessStack.setToneMapping: \uBAA8\uB974\uB294 \uACE1\uC120 " + toneMapping);
     }
     const defaultWhitePoint = TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE[toneMapping];
     let whitePoint = 0;
     if (defaultWhitePoint !== void 0) {
-      const isWhitePointGiven = options !== null && typeof options.whitePoint === "number" && System168.Number.isFinite(options.whitePoint) && options.whitePoint > 0;
+      const isWhitePointGiven = options !== null && typeof options.whitePoint === "number" && System169.Number.isFinite(options.whitePoint) && options.whitePoint > 0;
       whitePoint = isWhitePointGiven ? options.whitePoint : defaultWhitePoint;
     }
     this.#toneMapping = toneMapping;
@@ -74496,14 +75230,14 @@ var PostProcessStack = class _PostProcessStack {
   }
   createColorLookupTexture(colorLookup) {
     const size = colorLookup.size;
-    if (!System168.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE) {
-      throw new System168.Error("PostProcessStack.createColorLookupTexture: size \uB294 2 ~ 256 \uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4 (" + size + ")");
+    if (!System169.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE) {
+      throw new System169.Error("PostProcessStack.createColorLookupTexture: size \uB294 2 ~ 256 \uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4 (" + size + ")");
     }
     const valueCount = size * size * size * 3;
     if (colorLookup.data === null || colorLookup.data === void 0 || colorLookup.data.length !== valueCount) {
-      throw new System168.Error("PostProcessStack.createColorLookupTexture: data \uB294 size x size x size x 3 = " + valueCount + " \uAC1C\uC5EC\uC57C \uD55C\uB2E4");
+      throw new System169.Error("PostProcessStack.createColorLookupTexture: data \uB294 size x size x size x 3 = " + valueCount + " \uAC1C\uC5EC\uC57C \uD55C\uB2E4");
     }
-    const data = colorLookup.data instanceof System168.Float32Array ? colorLookup.data : new System168.Float32Array(colorLookup.data);
+    const data = colorLookup.data instanceof System169.Float32Array ? colorLookup.data : new System169.Float32Array(colorLookup.data);
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const texture = webGL2RenderingContext.createTexture();
     const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
@@ -74538,13 +75272,13 @@ var PostProcessStack = class _PostProcessStack {
   }
   setColorLookup(texture, strength = 1, domain = null) {
     this.#colorLookupTexture = texture;
-    this.#colorLookupStrength = System168.Math.max(0, System168.Math.min(1, strength));
+    this.#colorLookupStrength = System169.Math.max(0, System169.Math.min(1, strength));
     const domainMinimum = domain !== null && domain.domainMinimum !== void 0 ? domain.domainMinimum : [0, 0, 0];
     const domainMaximum = domain !== null && domain.domainMaximum !== void 0 ? domain.domainMaximum : [1, 1, 1];
     for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
       const domainRange = domainMaximum[channelIndex] - domainMinimum[channelIndex];
       if (!(domainRange > 0)) {
-        throw new System168.Error("PostProcessStack.setColorLookup: domainMinimum \uC774 domainMaximum \uBCF4\uB2E4 \uC791\uC544\uC57C \uD55C\uB2E4");
+        throw new System169.Error("PostProcessStack.setColorLookup: domainMinimum \uC774 domainMaximum \uBCF4\uB2E4 \uC791\uC544\uC57C \uD55C\uB2E4");
       }
       this.#colorLookupScale[channelIndex] = 1 / domainRange;
       this.#colorLookupOffset[channelIndex] = -domainMinimum[channelIndex] / domainRange;
@@ -74586,7 +75320,7 @@ var PostProcessStack = class _PostProcessStack {
   setFxaa(isFxaaEnabled, sharpenStrength = 0) {
     this.#qualityFollowingItemSet.delete(QualityItem.fxaa);
     this.#isFxaaEnabled = isFxaaEnabled === true;
-    this.#sharpenStrength = System168.Math.max(0, sharpenStrength);
+    this.#sharpenStrength = System169.Math.max(0, sharpenStrength);
   }
   isFxaaEnabled() {
     return this.#isFxaaEnabled;
@@ -74597,19 +75331,19 @@ var PostProcessStack = class _PostProcessStack {
   setAmbientOcclusion(isEnabled, intensity = 0.5, radius = 0.5, resolutionScale = 0.5, directLightingStrength = 0) {
     this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusion);
     this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusionResolutionScale);
-    this.#ambientOcclusion = { isEnabled: isEnabled === true, intensity: System168.Math.max(0, System168.Math.min(1, intensity)), radius: System168.Math.max(1e-4, radius), resolutionScale: System168.Math.max(0.25, System168.Math.min(1, resolutionScale)), directLightingStrength: System168.Math.max(0, System168.Math.min(1, directLightingStrength)) };
+    this.#ambientOcclusion = { isEnabled: isEnabled === true, intensity: System169.Math.max(0, System169.Math.min(1, intensity)), radius: System169.Math.max(1e-4, radius), resolutionScale: System169.Math.max(0.25, System169.Math.min(1, resolutionScale)), directLightingStrength: System169.Math.max(0, System169.Math.min(1, directLightingStrength)) };
   }
   setAmbientOcclusionParameters(intensity, radius, directLightingStrength) {
     const ambientOcclusion = this.#ambientOcclusion;
-    this.#ambientOcclusion = { isEnabled: ambientOcclusion.isEnabled, intensity: System168.Math.max(0, System168.Math.min(1, intensity)), radius: System168.Math.max(1e-4, radius), resolutionScale: ambientOcclusion.resolutionScale, directLightingStrength: System168.Math.max(0, System168.Math.min(1, directLightingStrength)) };
+    this.#ambientOcclusion = { isEnabled: ambientOcclusion.isEnabled, intensity: System169.Math.max(0, System169.Math.min(1, intensity)), radius: System169.Math.max(1e-4, radius), resolutionScale: ambientOcclusion.resolutionScale, directLightingStrength: System169.Math.max(0, System169.Math.min(1, directLightingStrength)) };
   }
   getAmbientOcclusion() {
     const ambientOcclusion = this.#ambientOcclusion;
     return { isEnabled: ambientOcclusion.isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, resolutionScale: ambientOcclusion.resolutionScale, directLightingStrength: ambientOcclusion.directLightingStrength };
   }
   setAmbientOcclusionMethod(method) {
-    if (!System168.Object.values(AmbientOcclusionMethod).includes(method)) {
-      throw new System168.Error("PostProcessStack.setAmbientOcclusionMethod: \uBAA8\uB974\uB294 \uC148 \uBC29\uC2DD " + method);
+    if (!System169.Object.values(AmbientOcclusionMethod).includes(method)) {
+      throw new System169.Error("PostProcessStack.setAmbientOcclusionMethod: \uBAA8\uB974\uB294 \uC148 \uBC29\uC2DD " + method);
     }
     this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusionMethod);
     this.#ambientOcclusionMethod = method;
@@ -74637,13 +75371,13 @@ var PostProcessStack = class _PostProcessStack {
   }
   setCapsuleOcclusion(capsuleOcclusion) {
     const capsuleList = [];
-    const sourceCapsuleList = capsuleOcclusion !== null && capsuleOcclusion !== void 0 && System168.Array.isArray(capsuleOcclusion.capsules) ? capsuleOcclusion.capsules : [];
+    const sourceCapsuleList = capsuleOcclusion !== null && capsuleOcclusion !== void 0 && System169.Array.isArray(capsuleOcclusion.capsules) ? capsuleOcclusion.capsules : [];
     for (const capsule of sourceCapsuleList.slice(0, CAPSULE_OCCLUSION_MAXIMUM_COUNT)) {
-      capsuleList.push({ start: [capsule.start[0], capsule.start[1], capsule.start[2]], end: [capsule.end[0], capsule.end[1], capsule.end[2]], radius: System168.Math.max(0, capsule.radius) });
+      capsuleList.push({ start: [capsule.start[0], capsule.start[1], capsule.start[2]], end: [capsule.end[0], capsule.end[1], capsule.end[2]], radius: System169.Math.max(0, capsule.radius) });
     }
     const strength = capsuleList.length > 0 && capsuleOcclusion.strength !== void 0 ? capsuleOcclusion.strength : 1;
-    const maximumDistance = capsuleList.length > 0 && capsuleOcclusion.maximumDistance !== void 0 && capsuleOcclusion.maximumDistance !== null ? System168.Math.max(1e-4, capsuleOcclusion.maximumDistance) : null;
-    this.#capsuleOcclusion = { capsules: capsuleList, strength: System168.Math.max(0, System168.Math.min(1, strength)), maximumDistance };
+    const maximumDistance = capsuleList.length > 0 && capsuleOcclusion.maximumDistance !== void 0 && capsuleOcclusion.maximumDistance !== null ? System169.Math.max(1e-4, capsuleOcclusion.maximumDistance) : null;
+    this.#capsuleOcclusion = { capsules: capsuleList, strength: System169.Math.max(0, System169.Math.min(1, strength)), maximumDistance };
   }
   getCapsuleOcclusion() {
     const capsuleOcclusion = this.#capsuleOcclusion;
@@ -74665,14 +75399,14 @@ var PostProcessStack = class _PostProcessStack {
     return depthRim.isEnabled && depthRim.width > 0 && depthRim.strength > 0 && (!this.#qualityFollowingItemSet.has(QualityItem.depthRim) || this.#qualityDepthRim !== false);
   }
   setDepthRimLineStrength(lineId, strength) {
-    if (!System168.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
+    if (!System169.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
       return;
     }
     if (this.#depthRimStrengthTable === null) {
-      this.#depthRimStrengthTable = new System168.Uint8Array(LINE_STRENGTH_TABLE_WIDTH * LINE_STRENGTH_TABLE_WIDTH).fill(255);
+      this.#depthRimStrengthTable = new System169.Uint8Array(LINE_STRENGTH_TABLE_WIDTH * LINE_STRENGTH_TABLE_WIDTH).fill(255);
     }
     const table = this.#depthRimStrengthTable;
-    const value = System168.Math.round(System168.Math.max(0, System168.Math.min(1, strength)) * 255);
+    const value = System169.Math.round(System169.Math.max(0, System169.Math.min(1, strength)) * 255);
     const previousValue = table[lineId];
     if (previousValue === value) {
       return;
@@ -74736,7 +75470,7 @@ var PostProcessStack = class _PostProcessStack {
     webGL2RenderingContext.uniform4f(pass.getUniformLocation("projectionDepthRow"), projectionElements[2], projectionElements[6], projectionElements[10], projectionElements[14]);
     webGL2RenderingContext.uniform4f(pass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
     const sceneWidth = depthRim.width * this.#resolutionScale;
-    webGL2RenderingContext.uniform2f(pass.getUniformLocation("rimOffset"), System168.Math.max(1, sceneWidth * lineTarget.width / System168.Math.max(1, viewport[2])), System168.Math.max(1, sceneWidth * lineTarget.height / System168.Math.max(1, viewport[3])));
+    webGL2RenderingContext.uniform2f(pass.getUniformLocation("rimOffset"), System169.Math.max(1, sceneWidth * lineTarget.width / System169.Math.max(1, viewport[2])), System169.Math.max(1, sceneWidth * lineTarget.height / System169.Math.max(1, viewport[3])));
     webGL2RenderingContext.uniform1f(pass.getUniformLocation("rimThreshold"), depthRim.threshold);
     const lightDirection = depthRim.lightDirection !== null ? depthRim.lightDirection : sunDirection;
     let screenX = 0;
@@ -74744,7 +75478,7 @@ var PostProcessStack = class _PostProcessStack {
     if (lightDirection !== null) {
       const viewX = -(viewElements[0] * lightDirection[0] + viewElements[4] * lightDirection[1] + viewElements[8] * lightDirection[2]);
       const viewY = -(viewElements[1] * lightDirection[0] + viewElements[5] * lightDirection[1] + viewElements[9] * lightDirection[2]);
-      const screenLength = System168.Math.sqrt(viewX * viewX + viewY * viewY);
+      const screenLength = System169.Math.sqrt(viewX * viewX + viewY * viewY);
       if (screenLength > 1e-6) {
         screenX = viewX / screenLength;
         screenY = viewY / screenLength;
@@ -74796,7 +75530,7 @@ var PostProcessStack = class _PostProcessStack {
     }
     this.#isDepthRimStrengthDirty = false;
     const table = this.#depthRimStrengthTable;
-    const words = new System168.Uint32Array(table.buffer);
+    const words = new System169.Uint32Array(table.buffer);
     const uploadedWords = this.#uploadedDepthRimStrengthWords;
     if (uploadedWords !== null) {
       let changedIndex = 0;
@@ -74830,7 +75564,7 @@ var PostProcessStack = class _PostProcessStack {
       return;
     }
     this.#isDepthRimTargetReported = true;
-    System168.console.warn("PostProcessStack: \uAE4A\uC774 \uB9BC\uC744 \uCF30\uC9C0\uB9CC \uB178\uBA40\uACFC \uAE4A\uC774\uC758 \uD310(\uC120\uC758 \uD310)\uC774 \uC5C6\uC5B4 \uADF8\uB9AC\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. (DrawQueue3D.setPostProcess \uB85C \uADF8\uB9AC\uAE30 \uC904\uC5D0 \uB9E1\uAE30\uAC70\uB098, \uC120\uC758 \uD310\uC744 \uADF8\uB9B0 \uB4A4 drawDepthRim \uC744 \uBD80\uB985\uB2C8\uB2E4)");
+    System169.console.warn("PostProcessStack: \uAE4A\uC774 \uB9BC\uC744 \uCF30\uC9C0\uB9CC \uB178\uBA40\uACFC \uAE4A\uC774\uC758 \uD310(\uC120\uC758 \uD310)\uC774 \uC5C6\uC5B4 \uADF8\uB9AC\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. (DrawQueue3D.setPostProcess \uB85C \uADF8\uB9AC\uAE30 \uC904\uC5D0 \uB9E1\uAE30\uAC70\uB098, \uC120\uC758 \uD310\uC744 \uADF8\uB9B0 \uB4A4 drawDepthRim \uC744 \uBD80\uB985\uB2C8\uB2E4)");
   }
   setSubsurfaceScattering(options) {
     this.#subsurfaceScattering = readSubsurfaceScatteringSettings(options);
@@ -74842,7 +75576,7 @@ var PostProcessStack = class _PostProcessStack {
     return this.#subsurfaceScattering.isEnabled && this.#subsurfaceScattering.scatterWidth > 0 && this.#useFloatColor;
   }
   beginSubsurfaceScattering(projectionMatrix) {
-    if (!this.isSubsurfaceScatteringEnabled() || System168.Math.abs(projectionMatrix.getElements()[11]) < 0.5) {
+    if (!this.isSubsurfaceScatteringEnabled() || System169.Math.abs(projectionMatrix.getElements()[11]) < 0.5) {
       return false;
     }
     if (this.#subsurfaceScatteringPass === null) {
@@ -74855,7 +75589,7 @@ var PostProcessStack = class _PostProcessStack {
   }
   setScreenReflection(options) {
     this.#screenReflection = readScreenReflectionSettings(options);
-    const isNumberGiven = __name((name) => options !== null && options !== void 0 && typeof options[name] === "number" && System168.Number.isFinite(options[name]), "isNumberGiven");
+    const isNumberGiven = __name((name) => options !== null && options !== void 0 && typeof options[name] === "number" && System169.Number.isFinite(options[name]), "isNumberGiven");
     const qualityFollowingItemSet = this.#qualityFollowingItemSet;
     if (isNumberGiven("resolutionScale")) {
       qualityFollowingItemSet.delete(QualityItem.screenSpaceReflectionResolutionScale);
@@ -74879,7 +75613,7 @@ var PostProcessStack = class _PostProcessStack {
     }
   }
   getScreenReflection() {
-    return System168.Object.assign({}, this.#screenReflection);
+    return System169.Object.assign({}, this.#screenReflection);
   }
   isScreenReflectionEnabled() {
     const screenReflection = this.#screenReflection;
@@ -74892,7 +75626,7 @@ var PostProcessStack = class _PostProcessStack {
     return this.#screenReflectionEffect;
   }
   setScreenReflectionLineStrength(lineId, strength, roughness = 0) {
-    this.readScreenReflectionEffect().setLineReflector(lineId, strength > 0 ? createStrengthReflector(System168.Math.min(1, strength), roughness) : null);
+    this.readScreenReflectionEffect().setLineReflector(lineId, strength > 0 ? createStrengthReflector(System169.Math.min(1, strength), roughness) : null);
   }
   getScreenReflectionLineStrength(lineId) {
     return this.#screenReflectionEffect !== null ? this.#screenReflectionEffect.getLineStrength(lineId) : 0;
@@ -74922,7 +75656,7 @@ var PostProcessStack = class _PostProcessStack {
       return;
     }
     this.#isScreenReflectionTargetReported = true;
-    System168.console.warn("PostProcessStack: \uD654\uBA74 \uACF5\uAC04 \uBC18\uC0AC\uB97C \uCF30\uC9C0\uB9CC \uB178\uBA40\uACFC \uAE4A\uC774\uC758 \uD310(\uC120\uC758 \uD310)\uC774 \uC5C6\uC5B4 \uADF8\uB9AC\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. (DrawQueue3D.setPostProcess \uB85C \uADF8\uB9AC\uAE30 \uC904\uC5D0 \uB9E1\uAE30\uAC70\uB098, \uC120\uC758 \uD310\uC744 \uADF8\uB9B0 \uB4A4 drawScreenReflection \uC744 \uBD80\uB985\uB2C8\uB2E4)");
+    System169.console.warn("PostProcessStack: \uD654\uBA74 \uACF5\uAC04 \uBC18\uC0AC\uB97C \uCF30\uC9C0\uB9CC \uB178\uBA40\uACFC \uAE4A\uC774\uC758 \uD310(\uC120\uC758 \uD310)\uC774 \uC5C6\uC5B4 \uADF8\uB9AC\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. (DrawQueue3D.setPostProcess \uB85C \uADF8\uB9AC\uAE30 \uC904\uC5D0 \uB9E1\uAE30\uAC70\uB098, \uC120\uC758 \uD310\uC744 \uADF8\uB9B0 \uB4A4 drawScreenReflection \uC744 \uBD80\uB985\uB2C8\uB2E4)");
   }
   getAmbientOcclusionPrepass() {
     if (this.#ambientOcclusionPrepass === null) {
@@ -74942,7 +75676,7 @@ var PostProcessStack = class _PostProcessStack {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const width = lineTarget.width;
     const height = lineTarget.height;
-    const target = this.readAmbientOcclusionTarget(width, height, System168.Math.max(1, System168.Math.ceil(width * ambientOcclusion.resolutionScale)), System168.Math.max(1, System168.Math.ceil(height * ambientOcclusion.resolutionScale)));
+    const target = this.readAmbientOcclusionTarget(width, height, System169.Math.max(1, System169.Math.ceil(width * ambientOcclusion.resolutionScale)), System169.Math.max(1, System169.Math.ceil(height * ambientOcclusion.resolutionScale)));
     if (target === null) {
       return null;
     }
@@ -74999,9 +75733,9 @@ var PostProcessStack = class _PostProcessStack {
       const occlusionPass = passes.occlusionPass;
       bindCommon(occlusionPass, target.blurTexture);
       webGL2RenderingContext.uniform4f(occlusionPass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
-      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), System168.Math.abs(projectionElements[11]) > 0.5 ? 1 : 0);
+      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), System169.Math.abs(projectionElements[11]) > 0.5 ? 1 : 0);
       webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
-      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System168.Math.abs(projectionElements[0]) * width);
+      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System169.Math.abs(projectionElements[0]) * width);
       occlusionPass.draw();
       webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.blurFramebuffer);
       webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE5);
@@ -75054,13 +75788,13 @@ var PostProcessStack = class _PostProcessStack {
     const isCapsuleOcclusionApplied = this.isCapsuleOcclusionApplied();
     const viewElements = viewMatrix.getElements();
     const projectionElements = projectionMatrix.getElements();
-    const isPerspective = System168.Math.abs(projectionElements[11]) > 0.5;
+    const isPerspective = System169.Math.abs(projectionElements[11]) > 0.5;
     const width = target.width;
     const height = target.height;
     const centerX = isPerspective ? projectionElements[8] : -projectionElements[12];
     const centerY = isPerspective ? projectionElements[9] : -projectionElements[13];
-    const depthRate = System168.Math.abs(projectionElements[10] * projectionElements[15] - projectionElements[14] * projectionElements[11]);
-    const depthScale = 20 / System168.Math.max(depthRate * ambientOcclusion.radius, 1e-6);
+    const depthRate = System169.Math.abs(projectionElements[10] * projectionElements[15] - projectionElements[14] * projectionElements[11]);
+    const depthScale = 20 / System169.Math.max(depthRate * ambientOcclusion.radius, 1e-6);
     const beginPass = __name((pass, framebuffer, passWidth, passHeight) => {
       webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
       webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE5);
@@ -75086,7 +75820,7 @@ var PostProcessStack = class _PostProcessStack {
     webGL2RenderingContext.uniform2f(occlusionPass.getUniformLocation("sourceScale"), width / target.cellWidth, height / target.cellHeight);
     webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), isPerspective ? 1 : 0);
     webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
-    webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System168.Math.abs(projectionElements[0]) * width);
+    webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System169.Math.abs(projectionElements[0]) * width);
     occlusionPass.draw();
     const blurPass = passes.blurPass;
     beginPass(blurPass, target.blurFramebuffer, target.cellWidth, target.cellHeight);
@@ -75274,7 +76008,7 @@ var PostProcessStack = class _PostProcessStack {
     if (isAmbientOcclusionFollowing || isAmbientOcclusionResolutionFollowing) {
       const ambientOcclusion = this.#ambientOcclusion;
       const isEnabled = isAmbientOcclusionFollowing ? qualitySettings.getValue(QualityItem.ambientOcclusion) === true : ambientOcclusion.isEnabled;
-      const resolutionScale = isAmbientOcclusionResolutionFollowing ? System168.Math.max(0.25, System168.Math.min(1, qualitySettings.getValue(QualityItem.ambientOcclusionResolutionScale))) : ambientOcclusion.resolutionScale;
+      const resolutionScale = isAmbientOcclusionResolutionFollowing ? System169.Math.max(0.25, System169.Math.min(1, qualitySettings.getValue(QualityItem.ambientOcclusionResolutionScale))) : ambientOcclusion.resolutionScale;
       this.#ambientOcclusion = { isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, resolutionScale, directLightingStrength: ambientOcclusion.directLightingStrength };
       if (isAmbientOcclusionFollowing) {
         this.#qualityAmbientOcclusion = isEnabled;
@@ -75535,10 +76269,10 @@ var PostProcessStack = class _PostProcessStack {
     }
   }
 };
-var System169 = globalThis;
+var System170 = globalThis;
 var HAIR_CUTOUT_CUTOFF = 0.5;
-var SKIN_TEXTURE_UNIT_TABLE = System169.Object.freeze({ detailHeightTexture: SKIN_TEXTURE_UNIT_DETAILHEIGHT, microTexture: SKIN_TEXTURE_UNIT_MICRO, maskAtlasTexture: SKIN_TEXTURE_UNIT_MASKATLAS, layerNormalTexture: SKIN_TEXTURE_UNIT_LAYERNORMAL, layerColorTexture: SKIN_TEXTURE_UNIT_LAYERCOLOR });
-var LIT_TEXTURE_NAME_TABLE = System169.Object.freeze({ baseColorTexture: "baseColorTexture", normalMapTexture: "normalMapTexture", metallicRoughnessTexture: "metallicRoughnessTexture", occlusionTexture: "occlusionTexture", specularTexture: "specularTexture", opacityTexture: "opacityAlphaTexture" });
+var SKIN_TEXTURE_UNIT_TABLE = System170.Object.freeze({ detailHeightTexture: SKIN_TEXTURE_UNIT_DETAILHEIGHT, microTexture: SKIN_TEXTURE_UNIT_MICRO, maskAtlasTexture: SKIN_TEXTURE_UNIT_MASKATLAS, layerNormalTexture: SKIN_TEXTURE_UNIT_LAYERNORMAL, layerColorTexture: SKIN_TEXTURE_UNIT_LAYERCOLOR });
+var LIT_TEXTURE_NAME_TABLE = System170.Object.freeze({ baseColorTexture: "baseColorTexture", normalMapTexture: "normalMapTexture", metallicRoughnessTexture: "metallicRoughnessTexture", occlusionTexture: "occlusionTexture", specularTexture: "specularTexture", opacityTexture: "opacityAlphaTexture" });
 var SkinMaterial = class _SkinMaterial extends LitMaterial {
   static {
     __name(this, "SkinMaterial");
@@ -75548,7 +76282,7 @@ var SkinMaterial = class _SkinMaterial extends LitMaterial {
   #isHairFringeUsed = true;
   #fringeMaterial = null;
   #fringeVersion = -1;
-  #skinTextureTable = new System169.Map();
+  #skinTextureTable = new System170.Map();
   #detailStrength = 6;
   #detailTexelSize = 1 / 4096;
   #cavityStrength = 6;
@@ -75559,7 +76293,7 @@ var SkinMaterial = class _SkinMaterial extends LitMaterial {
   #microTiling = 0;
   #microStrength = 0;
   #isWrinkleUsed = false;
-  #wrinkleChannelWeights = new System169.Float32Array(WRINKLE_CHANNEL_COUNT * 3);
+  #wrinkleChannelWeights = new System170.Float32Array(WRINKLE_CHANNEL_COUNT * 3);
   #wrinkleTileMask = 0;
   #wrinkleNormalStrength = 1;
   #wrinkleColorStrength = 1;
@@ -75786,7 +76520,7 @@ var SkinMaterial = class _SkinMaterial extends LitMaterial {
     return { irisRadius: this.#eyeIrisRadius, pupilRadius: this.#eyePupilRadius, irisDepth: this.#eyeIrisDepth };
   }
   setEyeClosure(eyeClosure) {
-    const safeEyeClosure = System169.Math.max(0, System169.Math.min(1, eyeClosure));
+    const safeEyeClosure = System170.Math.max(0, System170.Math.min(1, eyeClosure));
     if (safeEyeClosure !== this.#eyeClosure) {
       this.#eyeClosure = safeEyeClosure;
       this.markChanged();
@@ -75845,7 +76579,7 @@ var SkinMaterial = class _SkinMaterial extends LitMaterial {
   copySkinValuesFrom(source) {
     this.#shadingMode = source.#shadingMode;
     this.#isHairFringeUsed = source.#isHairFringeUsed;
-    this.#skinTextureTable = new System169.Map(source.#skinTextureTable);
+    this.#skinTextureTable = new System170.Map(source.#skinTextureTable);
     this.#detailStrength = source.#detailStrength;
     this.#detailTexelSize = source.#detailTexelSize;
     this.#cavityStrength = source.#cavityStrength;
@@ -76004,7 +76738,7 @@ var SkinMaterial = class _SkinMaterial extends LitMaterial {
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("hairRootShade"), this.#hairRootShade);
   }
 };
-var System170 = globalThis;
+var System171 = globalThis;
 var HumanSkinRenderer = class extends SkinnedModelRenderer {
   static {
     __name(this, "HumanSkinRenderer");
@@ -76029,15 +76763,15 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     super(webGL2RenderingContext, null, null, SKIN_SHADER);
     const cutoutDepthSources = SKIN_SHADER.readProgramSources({ pass: ShaderPass.shadowCaster, isAlphaTested: true });
     this.#cutoutDepthShaderProgram = new ShaderProgram(webGL2RenderingContext, cutoutDepthSources.vertexShader, cutoutDepthSources.fragmentShader);
-    this.#materialShadingModes = new System170.Map();
+    this.#materialShadingModes = new System171.Map();
     this.#shadowSoftness = 2.5;
     this.#shadowSampleCount = 12;
     this.#isShadowSampleCountQualityFollowing = true;
     this.#appliedQualityChangeSerial = -1;
     this.#hairSway = [0, 0, 1.5];
     this.#useHairFringe = true;
-    this.#lightDirections = new System170.Float32Array(9);
-    this.#lightColors = new System170.Float32Array(9);
+    this.#lightDirections = new System171.Float32Array(9);
+    this.#lightColors = new System171.Float32Array(9);
     this.#ambientSkyColor = [0.34, 0.36, 0.42];
     this.#ambientHorizonColor = [0.16, 0.15, 0.16];
     this.#ambientGroundColor = [0.05, 0.04, 0.045];
@@ -76090,7 +76824,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     return readSkinShadingDefineNameList(this.getMaterialShadingMode(material), this.#isBlendedPass).join(",");
   }
   readPrewarmMaterialVariantNames() {
-    const variantNameSet = new System170.Set([""]);
+    const variantNameSet = new System171.Set([""]);
     for (const shadingMode of this.#materialShadingModes.values()) {
       variantNameSet.add(readSkinShadingDefineNameList(shadingMode, false).join(","));
       if (this.#useHairFringe) {
@@ -76191,7 +76925,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     this.#applyShadowSampleCount(shadowSampleCount);
   }
   #applyShadowSampleCount(shadowSampleCount) {
-    this.#shadowSampleCount = System170.Math.max(1, System170.Math.min(SKIN_SHADOW_SAMPLE_COUNT, System170.Math.floor(shadowSampleCount)));
+    this.#shadowSampleCount = System171.Math.max(1, System171.Math.min(SKIN_SHADOW_SAMPLE_COUNT, System171.Math.floor(shadowSampleCount)));
   }
   getShadowSampleCount() {
     return this.#shadowSampleCount;
@@ -76245,7 +76979,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     return material instanceof SkinMaterial ? material.getShading() : SKIN_SHADING_SKIN;
   }
   setLight(lightIndex, directionX, directionY, directionZ, red, green, blue, intensity) {
-    const directionLength = System170.Math.sqrt(directionX * directionX + directionY * directionY + directionZ * directionZ);
+    const directionLength = System171.Math.sqrt(directionX * directionX + directionY * directionY + directionZ * directionZ);
     const safeLength = directionLength > 0 ? directionLength : 1;
     this.#lightDirections[lightIndex * 3] = directionX / safeLength;
     this.#lightDirections[lightIndex * 3 + 1] = directionY / safeLength;
@@ -76311,7 +77045,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     return this.#cutoutDepthShaderProgram;
   }
 };
-var System171 = globalThis;
+var System172 = globalThis;
 var SAMPLE_COUNT = 16;
 var OCCLUSION_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
@@ -76436,31 +77170,31 @@ var AmbientOcclusionEffect = class _AmbientOcclusionEffect extends Object2 {
     this.#intensity = 1;
     this.#bias = 2e-3;
     this.#scale = 0.5;
-    this.#sampleKernel = new System171.Float32Array(SAMPLE_COUNT * 3);
+    this.#sampleKernel = new System172.Float32Array(SAMPLE_COUNT * 3);
     this.computeKernel();
   }
   computeKernel() {
     this.#sampleKernel = _AmbientOcclusionEffect.buildSampleKernel();
   }
   static buildSampleKernel() {
-    const sampleKernel = new System171.Float32Array(SAMPLE_COUNT * 3);
+    const sampleKernel = new System172.Float32Array(SAMPLE_COUNT * 3);
     for (let sampleIndex = 0; sampleIndex < SAMPLE_COUNT; ++sampleIndex) {
       const goldenAngle = 2.39996323;
       const angle = sampleIndex * goldenAngle;
       const height = (sampleIndex + 0.5) / SAMPLE_COUNT;
-      const ring = System171.Math.sqrt(1 - height * height);
+      const ring = System172.Math.sqrt(1 - height * height);
       let scale = (sampleIndex + 1) / SAMPLE_COUNT;
       scale = 0.15 + 0.85 * scale * scale;
-      sampleKernel[sampleIndex * 3] = System171.Math.cos(angle) * ring * scale;
-      sampleKernel[sampleIndex * 3 + 1] = System171.Math.sin(angle) * ring * scale;
+      sampleKernel[sampleIndex * 3] = System172.Math.cos(angle) * ring * scale;
+      sampleKernel[sampleIndex * 3 + 1] = System172.Math.sin(angle) * ring * scale;
       sampleKernel[sampleIndex * 3 + 2] = height * scale;
     }
     return sampleKernel;
   }
   resize(width, height) {
     const scale = this.getScale();
-    const scaledWidth = System171.Math.max(1, System171.Math.floor(width * scale));
-    const scaledHeight = System171.Math.max(1, System171.Math.floor(height * scale));
+    const scaledWidth = System172.Math.max(1, System172.Math.floor(width * scale));
+    const scaledHeight = System172.Math.max(1, System172.Math.floor(height * scale));
     this.#occlusionRenderTarget.resize(scaledWidth, scaledHeight);
     this.#pingRenderTarget.resize(scaledWidth, scaledHeight);
     this.#pongRenderTarget.resize(scaledWidth, scaledHeight);
@@ -76475,12 +77209,12 @@ var AmbientOcclusionEffect = class _AmbientOcclusionEffect extends Object2 {
     webGL2RenderingContext.uniform1i(depthTextureLocation, 0);
     const normalTextureLocation = occlusionPass.getUniformLocation("normalTexture");
     webGL2RenderingContext.uniform1i(normalTextureLocation, 2);
-    const viewRotation = new System171.Float32Array([viewMatrixElements[0], viewMatrixElements[1], viewMatrixElements[2], viewMatrixElements[4], viewMatrixElements[5], viewMatrixElements[6], viewMatrixElements[8], viewMatrixElements[9], viewMatrixElements[10]]);
+    const viewRotation = new System172.Float32Array([viewMatrixElements[0], viewMatrixElements[1], viewMatrixElements[2], viewMatrixElements[4], viewMatrixElements[5], viewMatrixElements[6], viewMatrixElements[8], viewMatrixElements[9], viewMatrixElements[10]]);
     const viewRotationLocation = occlusionPass.getUniformLocation("viewRotation");
     webGL2RenderingContext.uniformMatrix3fv(viewRotationLocation, false, viewRotation);
     const depthRangeLocation = occlusionPass.getUniformLocation("depthRange");
     webGL2RenderingContext.uniform2f(depthRangeLocation, nearDistance, farDistance);
-    const tangentHalfFieldOfView = System171.Math.tan(fieldOfViewRadian * 0.5);
+    const tangentHalfFieldOfView = System172.Math.tan(fieldOfViewRadian * 0.5);
     const projectionScaleLocation = occlusionPass.getUniformLocation("projectionScale");
     webGL2RenderingContext.uniform2f(projectionScaleLocation, tangentHalfFieldOfView * aspectRatio, tangentHalfFieldOfView);
     const sampleKernelLocation = occlusionPass.getUniformLocation("sampleKernel[0]");
@@ -76574,7 +77308,7 @@ var AmbientOcclusionEffect = class _AmbientOcclusionEffect extends Object2 {
     return this.#scale;
   }
 };
-var System172 = globalThis;
+var System173 = globalThis;
 var UnlitMaterial = class extends MaterialBase {
   static {
     __name(this, "UnlitMaterial");
@@ -76613,7 +77347,7 @@ var UnlitMaterial = class extends MaterialBase {
     return this.#baseColorFactor;
   }
   setOpacity(opacity) {
-    this.#opacity = System172.Number.isFinite(opacity) ? System172.Math.max(0, System172.Math.min(1, opacity)) : 1;
+    this.#opacity = System173.Number.isFinite(opacity) ? System173.Math.max(0, System173.Math.min(1, opacity)) : 1;
     this.markChanged();
   }
   getOpacity() {
@@ -76658,17 +77392,17 @@ var UnlitMaterial = class extends MaterialBase {
     values[23] = 1;
   }
 };
-var System173 = globalThis;
+var System174 = globalThis;
 var MAXIMUM_SIZE = 32768;
-var EXPONENT_SCALE_TABLE = new System173.Float64Array(256);
+var EXPONENT_SCALE_TABLE = new System174.Float64Array(256);
 for (let exponent = 1; exponent < 256; ++exponent) {
-  EXPONENT_SCALE_TABLE[exponent] = System173.Math.pow(2, exponent - 136);
+  EXPONENT_SCALE_TABLE[exponent] = System174.Math.pow(2, exponent - 136);
 }
 function readBytes(source) {
-  if (System173.ArrayBuffer.isView(source)) {
-    return new System173.Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  if (System174.ArrayBuffer.isView(source)) {
+    return new System174.Uint8Array(source.buffer, source.byteOffset, source.byteLength);
   }
-  return new System173.Uint8Array(source);
+  return new System174.Uint8Array(source);
 }
 __name(readBytes, "readBytes");
 var HdrImage = class _HdrImage {
@@ -76680,7 +77414,7 @@ var HdrImage = class _HdrImage {
   #data;
   constructor(width, height, data) {
     if (data.length !== width * height * 4) {
-      throw new System173.Error(`HdrImage: \uD654\uC18C \uC218\uAC00 \uD06C\uAE30\uC640 \uB9DE\uC9C0 \uC54A\uB294\uB2E4. (${width} x ${height}, \uC2E4\uC218 ${data.length} \uAC1C)`);
+      throw new System174.Error(`HdrImage: \uD654\uC18C \uC218\uAC00 \uD06C\uAE30\uC640 \uB9DE\uC9C0 \uC54A\uB294\uB2E4. (${width} x ${height}, \uC2E4\uC218 ${data.length} \uAC1C)`);
     }
     this.#width = width;
     this.#height = height;
@@ -76704,36 +77438,36 @@ var HdrImage = class _HdrImage {
         end += 1;
       }
       if (end >= bytes.length) {
-        throw new System173.Error("HdrImage: \uBA38\uB9AC\uAE00\uC774 \uB04A\uACBC\uB2E4.");
+        throw new System174.Error("HdrImage: \uBA38\uB9AC\uAE00\uC774 \uB04A\uACBC\uB2E4.");
       }
       let line = "";
       for (let index = offset; index < end; ++index) {
-        line += System173.String.fromCharCode(bytes[index]);
+        line += System174.String.fromCharCode(bytes[index]);
       }
       offset = end + 1;
       return line.trim();
     }, "readLine");
     if (!readLine().startsWith("#?")) {
-      throw new System173.Error("HdrImage: \uB798\uB514\uC5B8\uC2A4 .hdr \uC774 \uC544\uB2C8\uB2E4. (\uCCAB \uC904\uC774 #? \uB85C \uC2DC\uC791\uD558\uC9C0 \uC54A\uB294\uB2E4)");
+      throw new System174.Error("HdrImage: \uB798\uB514\uC5B8\uC2A4 .hdr \uC774 \uC544\uB2C8\uB2E4. (\uCCAB \uC904\uC774 #? \uB85C \uC2DC\uC791\uD558\uC9C0 \uC54A\uB294\uB2E4)");
     }
     for (let line = readLine(); line !== ""; line = readLine()) {
       if (line.startsWith("FORMAT=") && line !== "FORMAT=32-bit_rle_rgbe") {
-        throw new System173.Error(`HdrImage: \uC77D\uC9C0 \uBABB\uD558\uB294 \uD654\uC18C \uAF34\uC774\uB2E4. (${line})`);
+        throw new System174.Error(`HdrImage: \uC77D\uC9C0 \uBABB\uD558\uB294 \uD654\uC18C \uAF34\uC774\uB2E4. (${line})`);
       }
     }
     const resolutionLine = readLine();
     const match = /^([-+])Y\s+(\d+)\s+\+X\s+(\d+)$/.exec(resolutionLine);
     if (match === null) {
-      throw new System173.Error(`HdrImage: \uC77D\uC9C0 \uBABB\uD558\uB294 \uD574\uC0C1\uB3C4 \uC904\uC774\uB2E4. (${resolutionLine})`);
+      throw new System174.Error(`HdrImage: \uC77D\uC9C0 \uBABB\uD558\uB294 \uD574\uC0C1\uB3C4 \uC904\uC774\uB2E4. (${resolutionLine})`);
     }
-    const height = System173.Number(match[2]);
-    const width = System173.Number(match[3]);
+    const height = System174.Number(match[2]);
+    const width = System174.Number(match[3]);
     if (width < 1 || height < 1 || width > MAXIMUM_SIZE || height > MAXIMUM_SIZE) {
-      throw new System173.Error(`HdrImage: \uD06C\uAE30\uAC00 \uBC94\uC704\uB97C \uBC97\uC5B4\uB09C\uB2E4. (${width} x ${height})`);
+      throw new System174.Error(`HdrImage: \uD06C\uAE30\uAC00 \uBC94\uC704\uB97C \uBC97\uC5B4\uB09C\uB2E4. (${width} x ${height})`);
     }
     const isBottomUp = match[1] === "+";
-    const data = new System173.Float32Array(width * height * 4);
-    const scanline = new System173.Uint8Array(width * 4);
+    const data = new System174.Float32Array(width * height * 4);
+    const scanline = new System174.Uint8Array(width * 4);
     for (let row = 0; row < height; ++row) {
       offset = _HdrImage.#readScanline(bytes, offset, scanline, width);
       const targetRow = isBottomUp ? height - 1 - row : row;
@@ -76753,7 +77487,7 @@ var HdrImage = class _HdrImage {
     let position = offset;
     const requireBytes = __name((count) => {
       if (position + count > bytes.length) {
-        throw new System173.Error("HdrImage: \uD654\uC18C\uAC00 \uB04A\uACBC\uB2E4.");
+        throw new System174.Error("HdrImage: \uD654\uC18C\uAC00 \uB04A\uACBC\uB2E4.");
       }
     }, "requireBytes");
     requireBytes(4);
@@ -76769,7 +77503,7 @@ var HdrImage = class _HdrImage {
           const isRun = code > 128;
           const count = isRun ? code - 128 : code;
           if (count === 0 || column2 + count > width) {
-            throw new System173.Error("HdrImage: \uB418\uD480\uC774 \uC555\uCD95\uC774 \uAE68\uC84C\uB2E4.");
+            throw new System174.Error("HdrImage: \uB418\uD480\uC774 \uC555\uCD95\uC774 \uAE68\uC84C\uB2E4.");
           }
           if (!isRun) {
             requireBytes(count);
@@ -76788,9 +77522,9 @@ var HdrImage = class _HdrImage {
     while (column < width) {
       requireBytes(4);
       if (bytes[position] === 1 && bytes[position + 1] === 1 && bytes[position + 2] === 1) {
-        const count = bytes[position + 3] * System173.Math.pow(2, shift);
+        const count = bytes[position + 3] * System174.Math.pow(2, shift);
         if (column === 0 || column + count > width) {
-          throw new System173.Error("HdrImage: \uC61B \uB418\uD480\uC774 \uC555\uCD95\uC774 \uAE68\uC84C\uB2E4.");
+          throw new System174.Error("HdrImage: \uC61B \uB418\uD480\uC774 \uC555\uCD95\uC774 \uAE68\uC84C\uB2E4.");
         }
         for (let index = 0; index < count * 4; ++index) {
           scanline[column * 4 + index] = scanline[column * 4 + index - 4];
@@ -76809,7 +77543,7 @@ var HdrImage = class _HdrImage {
     return position;
   }
 };
-var System174 = globalThis;
+var System175 = globalThis;
 var LIGHT_PROBE_GROUP_KIND = "lightProbeGroup";
 var LIGHT_PROBE_GROUP_VERSION = 1;
 var PROBE_FLOAT_COUNT = SPHERICAL_HARMONICS_COEFFICIENT_COUNT * 3;
@@ -76821,7 +77555,7 @@ var PROBE_EMPTY = 0;
 var PROBE_VALID = 1;
 var PROBE_BLOCKED = 2;
 var JSON_SIGNIFICANT_DIGIT_COUNT = 9;
-var BLENDED_COEFFICIENTS = new System174.Float64Array(PROBE_FLOAT_COUNT);
+var BLENDED_COEFFICIENTS = new System175.Float64Array(PROBE_FLOAT_COUNT);
 var LightProbeGroup = class _LightProbeGroup extends Object2 {
   static {
     __name(this, "LightProbeGroup");
@@ -76849,18 +77583,18 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
     const spacing = typeof options.spacing === "number" ? [options.spacing, options.spacing, options.spacing] : Vector3.from(options.spacing).toArray();
     const minimum = Vector3.from(options.minimum).toArray();
     const maximum = Vector3.from(options.maximum).toArray();
-    this.#minimum = [0, 1, 2].map((axis) => System174.Math.min(minimum[axis], maximum[axis]));
-    const extent = [0, 1, 2].map((axis) => System174.Math.abs(maximum[axis] - minimum[axis]));
-    this.#counts = [0, 1, 2].map((axis) => extent[axis] > 0 ? System174.Math.ceil(extent[axis] / System174.Math.max(1e-4, spacing[axis]) - 1e-6) + 1 : 1);
+    this.#minimum = [0, 1, 2].map((axis) => System175.Math.min(minimum[axis], maximum[axis]));
+    const extent = [0, 1, 2].map((axis) => System175.Math.abs(maximum[axis] - minimum[axis]));
+    this.#counts = [0, 1, 2].map((axis) => extent[axis] > 0 ? System175.Math.ceil(extent[axis] / System175.Math.max(1e-4, spacing[axis]) - 1e-6) + 1 : 1);
     this.#spacing = [0, 1, 2].map((axis) => this.#counts[axis] > 1 ? extent[axis] / (this.#counts[axis] - 1) : 1);
     const probeCount = this.#counts[0] * this.#counts[1] * this.#counts[2];
-    this.#coefficients = new System174.Float32Array(probeCount * PROBE_FLOAT_COUNT);
-    this.#stateList = new System174.Uint8Array(probeCount);
+    this.#coefficients = new System175.Float32Array(probeCount * PROBE_FLOAT_COUNT);
+    this.#stateList = new System175.Uint8Array(probeCount);
     this.#validCount = 0;
-    this.#intensity = options.intensity !== void 0 ? System174.Math.max(0, options.intensity) : 1;
-    this.#fadeDistance = options.fadeDistance !== void 0 ? System174.Math.max(0, options.fadeDistance) : System174.Number.POSITIVE_INFINITY;
+    this.#intensity = options.intensity !== void 0 ? System175.Math.max(0, options.intensity) : 1;
+    this.#fadeDistance = options.fadeDistance !== void 0 ? System175.Math.max(0, options.fadeDistance) : System175.Number.POSITIVE_INFINITY;
     this.#blockedThreshold = options.blockedThreshold !== void 0 ? options.blockedThreshold : DEFAULT_BLOCKED_THRESHOLD;
-    this.#captureResolution = options.captureResolution !== void 0 ? System174.Math.max(4, System174.Math.floor(options.captureResolution)) : DEFAULT_CAPTURE_RESOLUTION;
+    this.#captureResolution = options.captureResolution !== void 0 ? System175.Math.max(4, System175.Math.floor(options.captureResolution)) : DEFAULT_CAPTURE_RESOLUTION;
     this.#nearDistance = options.nearDistance !== void 0 ? options.nearDistance : DEFAULT_NEAR_DISTANCE2;
     this.#farDistance = options.farDistance !== void 0 ? options.farDistance : DEFAULT_FAR_DISTANCE2;
     this.#captureIndex = 0;
@@ -76886,7 +77620,7 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
   }
   getProbePosition(index) {
     const [countX, countY] = this.#counts;
-    const cell = [index % countX, System174.Math.floor(index / countX) % countY, System174.Math.floor(index / (countX * countY))];
+    const cell = [index % countX, System175.Math.floor(index / countX) % countY, System175.Math.floor(index / (countX * countY))];
     return cell.map((value, axis) => this.#minimum[axis] + value * this.#spacing[axis]);
   }
   getProbeHarmonics(index) {
@@ -76912,13 +77646,13 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
     return this.#stateList[index] === PROBE_BLOCKED;
   }
   setIntensity(intensity) {
-    this.#intensity = System174.Number.isFinite(intensity) ? System174.Math.max(0, intensity) : 1;
+    this.#intensity = System175.Number.isFinite(intensity) ? System175.Math.max(0, intensity) : 1;
   }
   getIntensity() {
     return this.#intensity;
   }
   setFadeDistance(fadeDistance) {
-    this.#fadeDistance = System174.Math.max(0, fadeDistance);
+    this.#fadeDistance = System175.Math.max(0, fadeDistance);
   }
   getFadeDistance() {
     return this.#fadeDistance;
@@ -76933,14 +77667,14 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
   }
   writeIrradianceVectors(values, position, baseVectors) {
     let share = this.#blendProbes(position);
-    if (share > 0 && this.#fadeDistance !== System174.Number.POSITIVE_INFINITY) {
+    if (share > 0 && this.#fadeDistance !== System175.Number.POSITIVE_INFINITY) {
       let distanceSquared = 0;
       for (let axis = 0; axis < 3; ++axis) {
         const offset = position[axis] - this.#minimum[axis];
-        const distance2 = System174.Math.max(-offset, offset - (this.#counts[axis] - 1) * this.#spacing[axis], 0);
+        const distance2 = System175.Math.max(-offset, offset - (this.#counts[axis] - 1) * this.#spacing[axis], 0);
         distanceSquared += distance2 * distance2;
       }
-      const distance = System174.Math.sqrt(distanceSquared);
+      const distance = System175.Math.sqrt(distanceSquared);
       share = distance >= this.#fadeDistance ? distance > 0 ? 0 : 1 : 1 - distance / this.#fadeDistance;
     }
     for (let index = 0; index < SPHERICAL_HARMONICS_COEFFICIENT_COUNT; ++index) {
@@ -76957,8 +77691,8 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
     const strideList = [0, 0, 0];
     const fractionList = [0, 0, 0];
     for (let axis = 0; axis < 3; ++axis) {
-      const cell = System174.Math.max(0, System174.Math.min(counts[axis] - 1, (position[axis] - this.#minimum[axis]) / this.#spacing[axis]));
-      const lower = System174.Math.max(0, System174.Math.min(counts[axis] - 2, System174.Math.floor(cell)));
+      const cell = System175.Math.max(0, System175.Math.min(counts[axis] - 1, (position[axis] - this.#minimum[axis]) / this.#spacing[axis]));
+      const lower = System175.Math.max(0, System175.Math.min(counts[axis] - 2, System175.Math.floor(cell)));
       fractionList[axis] = counts[axis] > 1 ? cell - lower : 0;
       firstIndex += lower * stride;
       strideList[axis] = stride;
@@ -77009,7 +77743,7 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
   isReady() {
     return this.#captureIndex >= this.#stateList.length;
   }
-  update(renderer, drawScene, stepCount = System174.Number.POSITIVE_INFINITY) {
+  update(renderer, drawScene, stepCount = System175.Number.POSITIVE_INFINITY) {
     if (this.#isCapturing) {
       return false;
     }
@@ -77078,24 +77812,24 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
         blockedList.push(index);
       }
     });
-    return System174.JSON.stringify({ kind: LIGHT_PROBE_GROUP_KIND, version: LIGHT_PROBE_GROUP_VERSION, minimum: this.#minimum, spacing: this.#spacing, counts: this.#counts, coefficients: System174.Array.from(this.#coefficients, (value) => System174.Number(value.toPrecision(JSON_SIGNIFICANT_DIGIT_COUNT))), blocked: blockedList, ...this.#hasBakedLights ? { hasBakedLights: true } : {} });
+    return System175.JSON.stringify({ kind: LIGHT_PROBE_GROUP_KIND, version: LIGHT_PROBE_GROUP_VERSION, minimum: this.#minimum, spacing: this.#spacing, counts: this.#counts, coefficients: System175.Array.from(this.#coefficients, (value) => System175.Number(value.toPrecision(JSON_SIGNIFICANT_DIGIT_COUNT))), blocked: blockedList, ...this.#hasBakedLights ? { hasBakedLights: true } : {} });
   }
   static createFromJsonText(jsonText, options = {}) {
-    const data = System174.JSON.parse(jsonText);
-    const isVector = __name((value) => System174.Array.isArray(value) && value.length === 3 && value.every((number) => System174.Number.isFinite(number)), "isVector");
+    const data = System175.JSON.parse(jsonText);
+    const isVector = __name((value) => System175.Array.isArray(value) && value.length === 3 && value.every((number) => System175.Number.isFinite(number)), "isVector");
     if (data === null || data.kind !== LIGHT_PROBE_GROUP_KIND || data.version !== LIGHT_PROBE_GROUP_VERSION || !isVector(data.minimum) || !isVector(data.spacing) || !isVector(data.counts)) {
-      throw new System174.Error("LightProbeGroup: \uB77C\uC774\uD2B8 \uD504\uB85C\uBE0C \uC790\uB8CC\uAC00 \uC544\uB2C8\uB2E4.");
+      throw new System175.Error("LightProbeGroup: \uB77C\uC774\uD2B8 \uD504\uB85C\uBE0C \uC790\uB8CC\uAC00 \uC544\uB2C8\uB2E4.");
     }
     const probeCount = data.counts[0] * data.counts[1] * data.counts[2];
-    if (data.counts.some((count) => !System174.Number.isInteger(count) || count < 1) || !System174.Array.isArray(data.coefficients) || data.coefficients.length !== probeCount * PROBE_FLOAT_COUNT) {
-      throw new System174.Error(`LightProbeGroup: \uACC4\uC218\uC758 \uC218\uAC00 \uACA9\uC790\uC640 \uB9DE\uC9C0 \uC54A\uB294\uB2E4. (${data.counts})`);
+    if (data.counts.some((count) => !System175.Number.isInteger(count) || count < 1) || !System175.Array.isArray(data.coefficients) || data.coefficients.length !== probeCount * PROBE_FLOAT_COUNT) {
+      throw new System175.Error(`LightProbeGroup: \uACC4\uC218\uC758 \uC218\uAC00 \uACA9\uC790\uC640 \uB9DE\uC9C0 \uC54A\uB294\uB2E4. (${data.counts})`);
     }
     const group = new _LightProbeGroup({ ...options, minimum: data.minimum, maximum: data.minimum, spacing: 1 });
     group.#spacing = data.spacing.slice();
     group.#counts = data.counts.slice();
-    group.#coefficients = new System174.Float32Array(data.coefficients);
-    group.#stateList = new System174.Uint8Array(probeCount).fill(PROBE_VALID);
-    for (const index of System174.Array.isArray(data.blocked) ? data.blocked : []) {
+    group.#coefficients = new System175.Float32Array(data.coefficients);
+    group.#stateList = new System175.Uint8Array(probeCount).fill(PROBE_VALID);
+    for (const index of System175.Array.isArray(data.blocked) ? data.blocked : []) {
       group.#stateList[index] = PROBE_BLOCKED;
     }
     group.#validCount = group.#stateList.reduce((count, state) => count + (state === PROBE_VALID ? 1 : 0), 0);
@@ -77120,14 +77854,14 @@ var LightProbeGroup = class _LightProbeGroup extends Object2 {
       const colors = [];
       for (let offset = 0; offset < geometry.normals.length; offset += 3) {
         const color = harmonics.readIrradiance([geometry.normals[offset], geometry.normals[offset + 1], geometry.normals[offset + 2]]);
-        colors.push(...color.map((value) => System174.Math.pow(System174.Math.min(1, value * this.#intensity), 1 / 2.2)));
+        colors.push(...color.map((value) => System175.Math.pow(System175.Math.min(1, value * this.#intensity), 1 / 2.2)));
       }
       builder.writeVertexColors(firstVertex, colors);
     }
     return builder.readArrays();
   }
 };
-var System175 = globalThis;
+var System176 = globalThis;
 var LIGHTMAP_BAKE_KIND = "lightmapBake";
 var LIGHTMAP_BAKE_VERSION = 1;
 var TEXTURE_UPLOAD_UNIT3 = 4;
@@ -77179,7 +77913,7 @@ var Lightmap = class _Lightmap extends Object2 {
   }
   static createFromPixels(webGL2RenderingContext, width, height, colorData, directionData = null) {
     if (colorData.length !== width * height * 4 || directionData !== null && directionData.length !== width * height * 4) {
-      throw new System175.Error(`Lightmap: \uD654\uC18C \uC218\uAC00 \uD06C\uAE30\uC640 \uB9DE\uC9C0 \uC54A\uB294\uB2E4. (${width} x ${height}, \uC2E4\uC218 ${colorData.length} \uAC1C)`);
+      throw new System176.Error(`Lightmap: \uD654\uC18C \uC218\uAC00 \uD06C\uAE30\uC640 \uB9DE\uC9C0 \uC54A\uB294\uB2E4. (${width} x ${height}, \uC2E4\uC218 ${colorData.length} \uAC1C)`);
     }
     const colorTexture = createLightmapTexture(webGL2RenderingContext, () => {
       webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA16F, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, colorData);
@@ -77193,10 +77927,10 @@ var Lightmap = class _Lightmap extends Object2 {
     const isHdr = CompressedTexture.isCompressedTextureBytes(colorBytes);
     const compressedTexture = isHdr ? await CompressedTexture.createFromBytes(colorBytes) : null;
     if (compressedTexture !== null && compressedTexture.getFormat() !== CompressedTextureFormat.rgba16Float) {
-      throw new System175.Error(`Lightmap: \uB77C\uC774\uD2B8\uB9F5\uC758 KTX2 \uB294 \uBC18 \uC815\uBC00\uB3C4 \uC2E4\uC218(rgba16Float)\uC5EC\uC57C \uD55C\uB2E4. (${compressedTexture.getFormat()})`);
+      throw new System176.Error(`Lightmap: \uB77C\uC774\uD2B8\uB9F5\uC758 KTX2 \uB294 \uBC18 \uC815\uBC00\uB3C4 \uC2E4\uC218(rgba16Float)\uC5EC\uC57C \uD55C\uB2E4. (${compressedTexture.getFormat()})`);
     }
-    const colorBitmap = isHdr ? null : await decodeStraightImage(new System175.Blob([colorBytes]), BITMAP_OPTIONS);
-    const directionBitmap = directionBytes === null ? null : await decodeStraightImage(new System175.Blob([directionBytes]), BITMAP_OPTIONS);
+    const colorBitmap = isHdr ? null : await decodeStraightImage(new System176.Blob([colorBytes]), BITMAP_OPTIONS);
+    const directionBitmap = directionBytes === null ? null : await decodeStraightImage(new System176.Blob([directionBytes]), BITMAP_OPTIONS);
     const uploadBitmap = __name((bitmap) => {
       runWithFileColors(webGL2RenderingContext, bitmap, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, bitmap));
       bitmap.close();
@@ -77246,9 +77980,9 @@ var LightmapBake = class _LightmapBake extends Object2 {
     this.#lightProbes = lightProbes;
   }
   static async createFromFiles(webGL2RenderingContext, jsonText, readFile, options = {}) {
-    const data = System175.JSON.parse(jsonText);
-    if (data === null || data.kind !== LIGHTMAP_BAKE_KIND || data.version !== LIGHTMAP_BAKE_VERSION || !System175.Array.isArray(data.lightmaps) || !System175.Array.isArray(data.objects)) {
-      throw new System175.Error("LightmapBake: \uAD6C\uC6B4 \uACB0\uACFC\uC758 \uC790\uB8CC\uAC00 \uC544\uB2C8\uB2E4.");
+    const data = System176.JSON.parse(jsonText);
+    if (data === null || data.kind !== LIGHTMAP_BAKE_KIND || data.version !== LIGHTMAP_BAKE_VERSION || !System176.Array.isArray(data.lightmaps) || !System176.Array.isArray(data.objects)) {
+      throw new System176.Error("LightmapBake: \uAD6C\uC6B4 \uACB0\uACFC\uC758 \uC790\uB8CC\uAC00 \uC544\uB2C8\uB2E4.");
     }
     const qualitySettings = readEngineQualitySettings();
     const isHdr = options.isHdr !== void 0 ? options.isHdr === true : qualitySettings === null || qualitySettings.getValue(QualityItem.lightmapHdr);
@@ -77260,9 +77994,9 @@ var LightmapBake = class _LightmapBake extends Object2 {
         const colorBytes = await readFile(isEntryHdr ? entry.color : entry.colorRgbm);
         lightmaps.push(await Lightmap.createFromBytes(webGL2RenderingContext, colorBytes, directionName !== null ? await readFile(directionName) : null, entry.rgbmRange));
       }
-      const lightProbes = typeof data.lightProbes === "string" ? LightProbeGroup.createFromJsonText(new System175.TextDecoder().decode(await readFile(data.lightProbes))) : null;
-      const objectTable = new System175.Map(data.objects.map((entry) => [entry.name, entry]));
-      const meshTable = new System175.Map((data.meshes !== void 0 ? data.meshes : []).map((entry) => [entry.name, entry]));
+      const lightProbes = typeof data.lightProbes === "string" ? LightProbeGroup.createFromJsonText(new System176.TextDecoder().decode(await readFile(data.lightProbes))) : null;
+      const objectTable = new System176.Map(data.objects.map((entry) => [entry.name, entry]));
+      const meshTable = new System176.Map((data.meshes !== void 0 ? data.meshes : []).map((entry) => [entry.name, entry]));
       return new _LightmapBake(lightmaps, objectTable, meshTable, lightProbes);
     } catch (error) {
       lightmaps.forEach((lightmap) => lightmap.destroy());
@@ -77284,7 +78018,7 @@ var LightmapBake = class _LightmapBake extends Object2 {
     return this.#lightProbes;
   }
   getObjectNameList() {
-    return System175.Array.from(this.#objectTable.keys());
+    return System176.Array.from(this.#objectTable.keys());
   }
   readDrawOptions(name) {
     const entry = this.#objectTable.get(name);
@@ -77299,20 +78033,20 @@ var LightmapBake = class _LightmapBake extends Object2 {
       return arrays;
     }
     if (entry.file !== void 0) {
-      throw new System175.Error(`LightmapBake: \uBAA8\uD615 ${meshName} \uC740 \uD30C\uC77C\uB85C \uAD6C\uC6E0\uB2E4. readMeshFileName \uC758 \uD30C\uC77C(${entry.file})\uC744 \uC77D\uB294\uB2E4.`);
+      throw new System176.Error(`LightmapBake: \uBAA8\uD615 ${meshName} \uC740 \uD30C\uC77C\uB85C \uAD6C\uC6E0\uB2E4. readMeshFileName \uC758 \uD30C\uC77C(${entry.file})\uC744 \uC77D\uB294\uB2E4.`);
     }
     const sourceVertices = entry.sourceVertices;
     const vertexCount = sourceVertices.length;
     const sourceVertexCount = arrays.vertexData.length / VERTEX_FLOAT_COUNT;
     if (entry.indices.length !== arrays.indexData.length || sourceVertices.some((sourceIndex) => sourceIndex >= sourceVertexCount)) {
-      throw new System175.Error(`LightmapBake: \uBAA8\uD615 ${meshName} \uC774 \uAD6C\uC6B8 \uB54C\uC640 \uB2E4\uB974\uB2E4. (\uBC88\uD638 ${arrays.indexData.length} \uAC1C, \uAD6C\uC6B8 \uB54C ${entry.indices.length} \uAC1C)`);
+      throw new System176.Error(`LightmapBake: \uBAA8\uD615 ${meshName} \uC774 \uAD6C\uC6B8 \uB54C\uC640 \uB2E4\uB974\uB2E4. (\uBC88\uD638 ${arrays.indexData.length} \uAC1C, \uAD6C\uC6B8 \uB54C ${entry.indices.length} \uAC1C)`);
     }
     const gather = __name((values, itemSize) => {
       const isPresent = values !== void 0 && values !== null && values.length >= sourceVertexCount * itemSize;
       if (!isPresent) {
         return null;
       }
-      const result = new System175.Float32Array(vertexCount * itemSize);
+      const result = new System176.Float32Array(vertexCount * itemSize);
       for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
         const sourceOffset = sourceVertices[vertexIndex] * itemSize;
         for (let itemIndex = 0; itemIndex < itemSize; ++itemIndex) {
@@ -77322,19 +78056,19 @@ var LightmapBake = class _LightmapBake extends Object2 {
       return result;
     }, "gather");
     const uvData = gather(arrays.uvData, 2);
-    return { ...arrays, vertexData: gather(arrays.vertexData, VERTEX_FLOAT_COUNT), indexData: new System175.Uint32Array(entry.indices), uvData: uvData !== null ? uvData : new System175.Float32Array(vertexCount * 2), uv1Data: new System175.Float32Array(entry.uv1) };
+    return { ...arrays, vertexData: gather(arrays.vertexData, VERTEX_FLOAT_COUNT), indexData: new System176.Uint32Array(entry.indices), uvData: uvData !== null ? uvData : new System176.Float32Array(vertexCount * 2), uv1Data: new System176.Float32Array(entry.uv1) };
   }
   readMeshFileName(meshName) {
     const entry = this.#meshTable.get(meshName);
     return entry !== void 0 && entry.file !== void 0 ? entry.file : null;
   }
 };
-var System176 = globalThis;
+var System177 = globalThis;
 var LIGHT_BAKE_SCENE_KIND = "lightBakeScene";
 var LIGHT_BAKE_SCENE_VERSION = 1;
 var JSON_SIGNIFICANT_DIGIT_COUNT2 = 9;
 function readJsonNumbers(values) {
-  return System176.Array.from(values, (value) => System176.Number(value.toPrecision(JSON_SIGNIFICANT_DIGIT_COUNT2)));
+  return System177.Array.from(values, (value) => System177.Number(value.toPrecision(JSON_SIGNIFICANT_DIGIT_COUNT2)));
 }
 __name(readJsonNumbers, "readJsonNumbers");
 var LightBakeScene = class extends Object2 {
@@ -77365,9 +78099,9 @@ var LightBakeScene = class extends Object2 {
     const isLinear = readEngineColorSpace() === ColorSpace.linear;
     const readLinear = __name((value) => {
       if (!isLinear) {
-        return System176.Math.pow(System176.Math.max(value, 0), 2.2);
+        return System177.Math.pow(System177.Math.max(value, 0), 2.2);
       }
-      return value <= 0.04045 ? System176.Math.max(value, 0) / 12.92 : System176.Math.pow((value + 0.055) / 1.055, 2.4);
+      return value <= 0.04045 ? System177.Math.max(value, 0) / 12.92 : System177.Math.pow((value + 0.055) / 1.055, 2.4);
     }, "readLinear");
     const positions = [];
     const normals = [];
@@ -77379,7 +78113,7 @@ var LightBakeScene = class extends Object2 {
       colors.push(readLinear(arrays.vertexData[offset + 6]), readLinear(arrays.vertexData[offset + 7]), readLinear(arrays.vertexData[offset + 8]));
     }
     const hasPair = __name((values) => values !== void 0 && values !== null && values.length >= vertexCount * 2, "hasPair");
-    this.#meshes.push({ name, positions: readJsonNumbers(positions), normals: readJsonNumbers(normals), colors: readJsonNumbers(colors), ...hasPair(arrays.uvData) ? { uvs: readJsonNumbers(arrays.uvData.subarray(0, vertexCount * 2)) } : {}, ...hasPair(arrays.uv1Data) ? { uv1: readJsonNumbers(arrays.uv1Data.subarray(0, vertexCount * 2)) } : {}, indices: System176.Array.from(arrays.indexData) });
+    this.#meshes.push({ name, positions: readJsonNumbers(positions), normals: readJsonNumbers(normals), colors: readJsonNumbers(colors), ...hasPair(arrays.uvData) ? { uvs: readJsonNumbers(arrays.uvData.subarray(0, vertexCount * 2)) } : {}, ...hasPair(arrays.uv1Data) ? { uv1: readJsonNumbers(arrays.uv1Data.subarray(0, vertexCount * 2)) } : {}, indices: System177.Array.from(arrays.indexData) });
   }
   addMeshFile(name, fileName) {
     this.#meshes.push({ name, file: fileName });
@@ -77388,7 +78122,7 @@ var LightBakeScene = class extends Object2 {
     if (options.isLightmapStatic !== true) {
       return false;
     }
-    const elements = System176.Array.from(modelMatrix.getElements());
+    const elements = System177.Array.from(modelMatrix.getElements());
     if (options.worldOffset !== void 0 && options.worldOffset !== null) {
       for (let axis = 0; axis < 3; ++axis) {
         elements[12 + axis] += options.worldOffset[axis];
@@ -77397,14 +78131,14 @@ var LightBakeScene = class extends Object2 {
     const material = options.material !== void 0 ? options.material : null;
     const mesh = this.#meshes.find((entry) => entry.name === meshName);
     const isFileMaterial = mesh !== void 0 && mesh.file !== void 0 && material === null;
-    this.#objects.push({ name, mesh: meshName, matrix: elements.map((value) => System176.Number(value.toPrecision(15))), ...isFileMaterial ? {} : { material: this.#addMaterial(material, options) }, lightmapScale: options.lightmapScale !== void 0 ? options.lightmapScale : 1, receivesLightmap: options.receivesLightmap !== false, stitchesLightmapSeams: options.stitchesLightmapSeams !== false });
+    this.#objects.push({ name, mesh: meshName, matrix: elements.map((value) => System177.Number(value.toPrecision(15))), ...isFileMaterial ? {} : { material: this.#addMaterial(material, options) }, lightmapScale: options.lightmapScale !== void 0 ? options.lightmapScale : 1, receivesLightmap: options.receivesLightmap !== false, stitchesLightmapSeams: options.stitchesLightmapSeams !== false });
     return true;
   }
   #addMaterial(material, options) {
     const bakeMaterial = material !== null ? material.readLightBakeMaterial() : { baseColor: [1, 1, 1], emissive: [0, 0, 0], metallic: 0, roughness: 1, model: "lambert" };
     const description = { baseColor: readJsonNumbers(bakeMaterial.baseColor), emissive: readJsonNumbers(bakeMaterial.emissive), metallic: bakeMaterial.metallic, roughness: bakeMaterial.roughness, model: bakeMaterial.model, isDoubleSided: options.isDoubleSided !== void 0 ? options.isDoubleSided === true : readDrawCullMode(options) === CullMode.off, ...options.baseColorTextureFile !== void 0 ? { baseColorTexture: options.baseColorTextureFile } : {}, ...options.emissiveTextureFile !== void 0 ? { emissiveTexture: options.emissiveTextureFile } : {} };
-    const text = System176.JSON.stringify(description);
-    const index = this.#materials.findIndex((entry) => System176.JSON.stringify(entry) === text);
+    const text = System177.JSON.stringify(description);
+    const index = this.#materials.findIndex((entry) => System177.JSON.stringify(entry) === text);
     if (index >= 0) {
       return index;
     }
@@ -77451,10 +78185,10 @@ var LightBakeScene = class extends Object2 {
     this.#lightProbes = { minimum: Vector3.from(lightProbes.minimum).toArray(), maximum: Vector3.from(lightProbes.maximum).toArray(), spacing, blockedThreshold: lightProbes.blockedThreshold !== void 0 ? lightProbes.blockedThreshold : 0.25 };
   }
   toJsonText() {
-    return System176.JSON.stringify({ kind: LIGHT_BAKE_SCENE_KIND, version: LIGHT_BAKE_SCENE_VERSION, isEnergyNormalized: this.#isEnergyNormalized, settings: this.#settings, environment: this.#environment, lights: this.#lights, meshes: this.#meshes, materials: this.#materials, objects: this.#objects, ...this.#lightProbes !== null ? { lightProbes: this.#lightProbes } : {} });
+    return System177.JSON.stringify({ kind: LIGHT_BAKE_SCENE_KIND, version: LIGHT_BAKE_SCENE_VERSION, isEnergyNormalized: this.#isEnergyNormalized, settings: this.#settings, environment: this.#environment, lights: this.#lights, meshes: this.#meshes, materials: this.#materials, objects: this.#objects, ...this.#lightProbes !== null ? { lightProbes: this.#lightProbes } : {} });
   }
 };
-var System177 = globalThis;
+var System178 = globalThis;
 var Cooldown = class extends Object2 {
   static {
     __name(this, "Cooldown");
@@ -77463,12 +78197,12 @@ var Cooldown = class extends Object2 {
   #remainSeconds;
   constructor(duration = 1) {
     super();
-    this.#duration = System177.Math.max(0, duration);
+    this.#duration = System178.Math.max(0, duration);
     this.#remainSeconds = 0;
   }
   tick(timeDelta) {
     if (this.#remainSeconds > 0) {
-      this.#remainSeconds = System177.Math.max(0, this.#remainSeconds - timeDelta);
+      this.#remainSeconds = System178.Math.max(0, this.#remainSeconds - timeDelta);
     }
   }
   isReady() {
@@ -77485,7 +78219,7 @@ var Cooldown = class extends Object2 {
     this.#remainSeconds = 0;
   }
   setDuration(duration) {
-    this.#duration = System177.Math.max(0, duration);
+    this.#duration = System178.Math.max(0, duration);
   }
   getDuration() {
     return this.#duration;
@@ -77510,7 +78244,7 @@ var RepeatTimer = class extends Object2 {
   #isRunning;
   constructor(interval = 1, elapsedEvent = null) {
     super();
-    this.#interval = System177.Math.max(1e-6, interval);
+    this.#interval = System178.Math.max(1e-6, interval);
     this.#elapsedSeconds = 0;
     this.#elapsedEvent = elapsedEvent;
     this.#isRunning = true;
@@ -77538,7 +78272,7 @@ var RepeatTimer = class extends Object2 {
     this.#isRunning = false;
   }
   setInterval(interval) {
-    this.#interval = System177.Math.max(1e-6, interval);
+    this.#interval = System178.Math.max(1e-6, interval);
   }
   getInterval() {
     return this.#interval;
@@ -77550,7 +78284,7 @@ var RepeatTimer = class extends Object2 {
     return this.#isRunning;
   }
 };
-var System178 = globalThis;
+var System179 = globalThis;
 var ObjectPool = class extends Object2 {
   static {
     __name(this, "ObjectPool");
@@ -77565,7 +78299,7 @@ var ObjectPool = class extends Object2 {
     this.#createHandler = createHandler;
     this.#resetHandler = resetHandler;
     this.#freeList = [];
-    this.#freeSet = new System178.Set();
+    this.#freeSet = new System179.Set();
     this.#totalCount = 0;
     for (let index = 0; index < preloadCount; ++index) {
       const instance = this.#createHandler();
@@ -77607,7 +78341,7 @@ var ObjectPool = class extends Object2 {
     this.#freeSet.clear();
   }
 };
-var System179 = globalThis;
+var System180 = globalThis;
 var FiniteStateMachine = class extends Object2 {
   static {
     __name(this, "FiniteStateMachine");
@@ -77619,7 +78353,7 @@ var FiniteStateMachine = class extends Object2 {
   #transitionEvent;
   constructor() {
     super();
-    this.#stateTable = new System179.Map();
+    this.#stateTable = new System180.Map();
     this.#stateName = null;
     this.#stateSeconds = 0;
     this.#transitionGuard = null;
@@ -77684,7 +78418,7 @@ var FiniteStateMachine = class extends Object2 {
 };
 var format_exports = {};
 __export(format_exports, { formatCompactNumber: () => formatCompactNumber, formatMinutesSeconds: () => formatMinutesSeconds, formatNumber: () => formatNumber, formatNumberWithUnit: () => formatNumberWithUnit, formatPaddedNumber: () => formatPaddedNumber });
-var System180 = globalThis;
+var System181 = globalThis;
 var COMPACT_UNIT_LIST = [{ divisor: 1e3, suffix: "K" }, { divisor: 1e6, suffix: "M" }, { divisor: 1e9, suffix: "B" }];
 function formatNumber(value, locale = "en-US") {
   return value.toLocaleString(locale);
@@ -77695,7 +78429,7 @@ function formatNumberWithUnit(value, unitSuffix, locale = "ko-KR") {
 }
 __name(formatNumberWithUnit, "formatNumberWithUnit");
 function formatCompactNumber(value, fractionDigits = 1) {
-  const absoluteValue = System180.Math.abs(value);
+  const absoluteValue = System181.Math.abs(value);
   const sign = value < 0 ? "-" : "";
   let unitIndex = -1;
   for (let candidateIndex = COMPACT_UNIT_LIST.length - 1; candidateIndex >= 0; --candidateIndex) {
@@ -77708,7 +78442,7 @@ function formatCompactNumber(value, fractionDigits = 1) {
     return sign + String(absoluteValue);
   }
   let compactText = (absoluteValue / COMPACT_UNIT_LIST[unitIndex].divisor).toFixed(fractionDigits);
-  if (System180.Number.parseFloat(compactText) >= 1e3 && unitIndex < COMPACT_UNIT_LIST.length - 1) {
+  if (System181.Number.parseFloat(compactText) >= 1e3 && unitIndex < COMPACT_UNIT_LIST.length - 1) {
     ++unitIndex;
     compactText = (absoluteValue / COMPACT_UNIT_LIST[unitIndex].divisor).toFixed(fractionDigits);
   }
@@ -77716,7 +78450,7 @@ function formatCompactNumber(value, fractionDigits = 1) {
 }
 __name(formatCompactNumber, "formatCompactNumber");
 function formatPaddedNumber(value, digitCount, minValue = -Infinity, maxValue = Infinity) {
-  const clampedValue = System180.Math.min(maxValue, System180.Math.max(minValue, value));
+  const clampedValue = System181.Math.min(maxValue, System181.Math.max(minValue, value));
   if (clampedValue < 0) {
     const digitText = String(-clampedValue).padStart(digitCount - 1, "0");
     return "-" + digitText;
@@ -77725,8 +78459,8 @@ function formatPaddedNumber(value, digitCount, minValue = -Infinity, maxValue = 
 }
 __name(formatPaddedNumber, "formatPaddedNumber");
 function formatMinutesSeconds(totalSeconds) {
-  const flooredSeconds = System180.Math.max(0, System180.Math.floor(totalSeconds));
-  const minutes = System180.Math.floor(flooredSeconds / 60);
+  const flooredSeconds = System181.Math.max(0, System181.Math.floor(totalSeconds));
+  const minutes = System181.Math.floor(flooredSeconds / 60);
   const seconds2 = flooredSeconds % 60;
   return minutes + ":" + String(seconds2).padStart(2, "0");
 }
@@ -77745,7 +78479,7 @@ function trimTrailingZero(numberText) {
   return trimmedText;
 }
 __name(trimTrailingZero, "trimTrailingZero");
-var System181 = globalThis;
+var System182 = globalThis;
 var PersistedStore = class extends Object2 {
   static {
     __name(this, "PersistedStore");
@@ -77764,19 +78498,19 @@ var PersistedStore = class extends Object2 {
     this.#defaultState = defaultState;
     this.#storageBackend = null;
     this.#state = this.readFromStorage();
-    this.#subscriberSet = new System181.Set();
-    this.#subscriberBySubscription = new System181.Map();
+    this.#subscriberSet = new System182.Set();
+    this.#subscriberBySubscription = new System182.Map();
   }
   get() {
     return this.#state;
   }
   set(partialState) {
-    this.#state = System181.Object.assign({}, this.#state, partialState);
+    this.#state = System182.Object.assign({}, this.#state, partialState);
     this.writeToStorage();
     this.notify();
   }
   replace(nextState) {
-    this.#state = System181.Object.assign({}, nextState);
+    this.#state = System182.Object.assign({}, nextState);
     this.writeToStorage();
     this.notify();
   }
@@ -77806,21 +78540,21 @@ var PersistedStore = class extends Object2 {
   readFromStorage() {
     const storedText = this.readStoredText();
     if (storedText.length === 0) {
-      return System181.Object.assign({}, this.#defaultState);
+      return System182.Object.assign({}, this.#defaultState);
     }
     try {
-      const parsed = System181.JSON.parse(storedText);
+      const parsed = System182.JSON.parse(storedText);
       if (!parsed || parsed.version !== this.#version || typeof parsed.state !== "object" || parsed.state === null) {
-        return System181.Object.assign({}, this.#defaultState);
+        return System182.Object.assign({}, this.#defaultState);
       }
-      return System181.Object.assign({}, this.#defaultState, parsed.state);
+      return System182.Object.assign({}, this.#defaultState, parsed.state);
     } catch (parseError) {
-      return System181.Object.assign({}, this.#defaultState);
+      return System182.Object.assign({}, this.#defaultState);
     }
   }
   writeToStorage() {
     const payload = { version: this.#version, state: this.#state };
-    const payloadText = System181.JSON.stringify(payload);
+    const payloadText = System182.JSON.stringify(payload);
     const storageBackend = this.getStorageBackend();
     if (storageBackend === null) {
       LocalStorage.setString(this.#storageKey, payloadText);
@@ -77856,19 +78590,19 @@ var PersistedStore = class extends Object2 {
     return this.#storageKey;
   }
 };
-var System182 = globalThis;
+var System183 = globalThis;
 var RECORD_MAGIC = "VSAVE1";
 var RECORD_FORMAT = "vanilla-save";
 var EXPORT_FORMAT = "vanilla-save-export";
 var FORMAT_VERSION = 1;
 var MAXIMUM_SLOT_ID_LENGTH = 64;
 var SLOT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
-var SaveGameError = System182.Object.freeze({ InvalidSlotId: "InvalidSlotId", NotFound: "NotFound", Corrupted: "Corrupted", NewerVersion: "NewerVersion", MissingMigration: "MissingMigration", MigrationFailed: "MigrationFailed", WriteFailed: "WriteFailed", InvalidImport: "InvalidImport", InvalidData: "InvalidData" });
-var textEncoder = new System182.TextEncoder();
+var SaveGameError = System183.Object.freeze({ InvalidSlotId: "InvalidSlotId", NotFound: "NotFound", Corrupted: "Corrupted", NewerVersion: "NewerVersion", MissingMigration: "MissingMigration", MigrationFailed: "MigrationFailed", WriteFailed: "WriteFailed", InvalidImport: "InvalidImport", InvalidData: "InvalidData" });
+var textEncoder = new System183.TextEncoder();
 var crc32Table = null;
 function calculateCrc32(input) {
   if (crc32Table === null) {
-    crc32Table = new System182.Uint32Array(256);
+    crc32Table = new System183.Uint32Array(256);
     for (let index = 0; index < 256; ++index) {
       let value = index;
       for (let bit = 0; bit < 8; ++bit) {
@@ -77912,7 +78646,7 @@ function isValidSlotId(slotId) {
 }
 __name(isValidSlotId, "isValidSlotId");
 function buildHeaderText(info) {
-  return System182.JSON.stringify({ format: RECORD_FORMAT, formatVersion: FORMAT_VERSION, slotId: info.slotId, sequence: info.sequence, name: info.name, savedTime: info.savedTime, version: info.version, previewImage: info.previewImage, byteSize: info.byteSize, metadata: info.metadata });
+  return System183.JSON.stringify({ format: RECORD_FORMAT, formatVersion: FORMAT_VERSION, slotId: info.slotId, sequence: info.sequence, name: info.name, savedTime: info.savedTime, version: info.version, previewImage: info.previewImage, byteSize: info.byteSize, metadata: info.metadata });
 }
 __name(buildHeaderText, "buildHeaderText");
 function buildRecordText(info, bodyText) {
@@ -77935,7 +78669,7 @@ function parseRecordText(recordText, expectedSlotId) {
     return null;
   }
   const checksumText = firstLine.slice(space + 1);
-  if (!/^[0-9a-fA-F]{8}$/.test(checksumText) || System182.parseInt(checksumText, 16) !== calculateCrc32(content)) {
+  if (!/^[0-9a-fA-F]{8}$/.test(checksumText) || System183.parseInt(checksumText, 16) !== calculateCrc32(content)) {
     return null;
   }
   const secondBreak = content.indexOf("\n");
@@ -77944,7 +78678,7 @@ function parseRecordText(recordText, expectedSlotId) {
   }
   let header;
   try {
-    header = System182.JSON.parse(content.slice(0, secondBreak));
+    header = System183.JSON.parse(content.slice(0, secondBreak));
   } catch (error) {
     return null;
   }
@@ -77952,7 +78686,7 @@ function parseRecordText(recordText, expectedSlotId) {
     return null;
   }
   const isText = __name((value) => typeof value === "string", "isText");
-  const isInteger = __name((value) => System182.Number.isInteger(value) && value >= 0, "isInteger");
+  const isInteger = __name((value) => System183.Number.isInteger(value) && value >= 0, "isInteger");
   const isVersion = __name((value) => isInteger(value) && value <= 4294967295, "isVersion");
   if (!isText(header.slotId) || !isText(header.name) || !isText(header.previewImage) || !isInteger(header.savedTime) || !isVersion(header.version) || !isInteger(header.byteSize) || !isInteger(header.sequence)) {
     return null;
@@ -77973,13 +78707,13 @@ function parseRecordText(recordText, expectedSlotId) {
 }
 __name(parseRecordText, "parseRecordText");
 function buildExportText(recordText) {
-  return System182.JSON.stringify({ format: EXPORT_FORMAT, formatVersion: FORMAT_VERSION, record: recordText });
+  return System183.JSON.stringify({ format: EXPORT_FORMAT, formatVersion: FORMAT_VERSION, record: recordText });
 }
 __name(buildExportText, "buildExportText");
 function parseExportText(exportedText) {
   let exported;
   try {
-    exported = System182.JSON.parse(exportedText);
+    exported = System183.JSON.parse(exportedText);
   } catch (error) {
     return null;
   }
@@ -78008,7 +78742,7 @@ var SaveGameManager = class {
     this.#namespace = namespace;
     this.#currentVersion = currentVersion;
     this.#storage = new LocalSaveStorage();
-    this.#migrationByVersion = new System182.Map();
+    this.#migrationByVersion = new System183.Map();
     this.#autosave = null;
     this.#cloudProvider = null;
     this.#timeProvider = null;
@@ -78057,7 +78791,7 @@ var SaveGameManager = class {
     }
     let bodyText;
     try {
-      bodyText = System182.JSON.stringify(data);
+      bodyText = System183.JSON.stringify(data);
     } catch (error) {
       bodyText = void 0;
     }
@@ -78067,17 +78801,17 @@ var SaveGameManager = class {
     const info = new SaveSlotInfo();
     info.slotId = slotId;
     info.name = typeof options.name === "string" ? options.name : "";
-    const savedTime = System182.Math.floor(this.#readTime());
-    info.savedTime = System182.Number.isFinite(savedTime) && savedTime > 0 ? savedTime : 0;
+    const savedTime = System183.Math.floor(this.#readTime());
+    info.savedTime = System183.Number.isFinite(savedTime) && savedTime > 0 ? savedTime : 0;
     info.version = this.#currentVersion;
     info.previewImage = typeof options.previewImage === "string" ? options.previewImage : "";
     info.byteSize = textEncoder.encode(bodyText).length;
     const metadata = options.metadata;
-    info.metadata = metadata !== null && typeof metadata === "object" && !System182.Array.isArray(metadata) ? metadata : {};
+    info.metadata = metadata !== null && typeof metadata === "object" && !System183.Array.isArray(metadata) ? metadata : {};
     return this.#writeRecord(info, bodyText);
   }
   #readTime() {
-    return this.#timeProvider !== null ? this.#timeProvider() : System182.Date.now();
+    return this.#timeProvider !== null ? this.#timeProvider() : System183.Date.now();
   }
   #writeRecord(info, bodyText) {
     const copies = this.#readCopies(info.slotId);
@@ -78107,7 +78841,7 @@ var SaveGameManager = class {
     const record = copies[newestIndex].record;
     let data;
     try {
-      data = System182.JSON.parse(record.bodyText);
+      data = System183.JSON.parse(record.bodyText);
     } catch (error) {
       return fail(SaveGameError.Corrupted);
     }
@@ -78124,7 +78858,7 @@ var SaveGameManager = class {
       try {
         data = migration(data);
       } catch (error) {
-        return fail(SaveGameError.MigrationFailed, { fromVersion, message: System182.String(error && error.message !== void 0 ? error.message : error) });
+        return fail(SaveGameError.MigrationFailed, { fromVersion, message: System183.String(error && error.message !== void 0 ? error.message : error) });
       }
     }
     return { isSuccess: true, error: null, detail: null, data, info: record.info, isRecoveredFromBackup, migratedFromVersion: version < currentVersion ? version : null };
@@ -78238,7 +78972,7 @@ var SaveGameManager = class {
     return { isSuccess: result.isSuccess, error: result.error, detail: result.detail, isImported: result.isSuccess };
   }
   setAutosave(slotId, intervalSeconds, options, dataProvider) {
-    if (!(System182.Number.isFinite(intervalSeconds) && intervalSeconds > 0)) {
+    if (!(System183.Number.isFinite(intervalSeconds) && intervalSeconds > 0)) {
       return;
     }
     this.#autosave = { slotId, intervalSeconds, elapsedSeconds: 0, options, dataProvider };
@@ -78254,7 +78988,7 @@ var SaveGameManager = class {
     if (autosave === null) {
       return null;
     }
-    if (System182.Number.isFinite(timeDelta) && timeDelta > 0) {
+    if (System183.Number.isFinite(timeDelta) && timeDelta > 0) {
       autosave.elapsedSeconds += timeDelta;
     }
     if (autosave.elapsedSeconds < autosave.intervalSeconds) {
@@ -78275,7 +79009,7 @@ var SaveGameManager = class {
     return this.save(autosave.slotId, data, autosave.options);
   }
 };
-var System183 = globalThis;
+var System184 = globalThis;
 var DEFAULT_RIGHT_TO_LEFT_LANGUAGES = ["ar", "fa", "he", "ur", "ps", "yi", "dv"];
 var FIRST_STRONG_ISOLATE = "\u2068";
 var POP_DIRECTIONAL_ISOLATE = "\u2069";
@@ -78285,13 +79019,13 @@ var Localization = class _Localization extends Object2 {
   static {
     __name(this, "Localization");
   }
-  static #tableByLanguage = new System183.Map();
+  static #tableByLanguage = new System184.Map();
   static #languageCode = "ko";
   static #fallbackLanguageCode = "ko";
-  static #aliasToLanguage = new System183.Map();
-  static #rightToLeftLanguages = new System183.Set(DEFAULT_RIGHT_TO_LEFT_LANGUAGES);
+  static #aliasToLanguage = new System184.Map();
+  static #rightToLeftLanguages = new System184.Set(DEFAULT_RIGHT_TO_LEFT_LANGUAGES);
   static detectLanguage(supportedLanguageCodes, defaultLanguageCode = "ko") {
-    const navigatorObject = System183.navigator;
+    const navigatorObject = System184.navigator;
     const candidateList = [];
     if (navigatorObject) {
       if (navigatorObject.languages) {
@@ -78306,7 +79040,7 @@ var Localization = class _Localization extends Object2 {
     return languageCode;
   }
   static selectLanguage(candidateList, supportedLanguageCodes, defaultLanguageCode = "ko") {
-    const supportedSet = new System183.Set(supportedLanguageCodes.map((code) => code.toLowerCase()));
+    const supportedSet = new System184.Set(supportedLanguageCodes.map((code) => code.toLowerCase()));
     const aliasToLanguage = _Localization.#aliasToLanguage;
     for (const languageTag of candidateList) {
       const loweredTag = languageTag.toLowerCase().split("_").join("-");
@@ -78373,11 +79107,11 @@ var Localization = class _Localization extends Object2 {
     return text.replace(JOINED_PLACEHOLDER_PATTERN, (joinedText) => {
       let isFilled = false;
       const valueText = joinedText.replace(PLACEHOLDER_PATTERN, (matched, name) => {
-        if (!System183.Object.prototype.hasOwnProperty.call(values, name)) {
+        if (!System184.Object.prototype.hasOwnProperty.call(values, name)) {
           return matched;
         }
         isFilled = true;
-        return System183.String(values[name]);
+        return System184.String(values[name]);
       });
       if (!isFilled) {
         return joinedText;
@@ -78390,12 +79124,12 @@ var Localization = class _Localization extends Object2 {
   }
   static setTableFromJson(languageCode, tableJson) {
     const table = {};
-    if (tableJson !== null && typeof tableJson === "object" && !System183.Array.isArray(tableJson)) {
-      for (const key of System183.Object.keys(tableJson)) {
+    if (tableJson !== null && typeof tableJson === "object" && !System184.Array.isArray(tableJson)) {
+      for (const key of System184.Object.keys(tableJson)) {
         const value = tableJson[key];
         if (typeof value === "string") {
           table[key] = value;
-        } else if (System183.Array.isArray(value)) {
+        } else if (System184.Array.isArray(value)) {
           table[key] = value.filter((item) => typeof item === "string");
         }
       }
@@ -78423,7 +79157,7 @@ var Localization = class _Localization extends Object2 {
   }
   static textList(key) {
     const resolvedValue = _Localization.lookup(key);
-    if (System183.Array.isArray(resolvedValue)) {
+    if (System184.Array.isArray(resolvedValue)) {
       return resolvedValue;
     }
     if (typeof resolvedValue === "string") {
@@ -78446,7 +79180,7 @@ var Localization = class _Localization extends Object2 {
     _Localization.#tableByLanguage.clear();
   }
 };
-var System184 = globalThis;
+var System185 = globalThis;
 var PathFinder = class extends Object2 {
   static {
     __name(this, "PathFinder");
@@ -78468,11 +79202,11 @@ var PathFinder = class extends Object2 {
     const toIndex = __name((column, row) => {
       return row * columnCount + column;
     }, "toIndex");
-    const costFromStart = new System184.Float64Array(cellCount).fill(System184.Number.POSITIVE_INFINITY);
-    const cameFrom = new System184.Int32Array(cellCount).fill(-1);
-    const isClosed = new System184.Uint8Array(cellCount);
+    const costFromStart = new System185.Float64Array(cellCount).fill(System185.Number.POSITIVE_INFINITY);
+    const cameFrom = new System185.Int32Array(cellCount).fill(-1);
+    const isClosed = new System185.Uint8Array(cellCount);
     const heuristic = __name((column, row) => {
-      return System184.Math.abs(column - goal.column) + System184.Math.abs(row - goal.row);
+      return System185.Math.abs(column - goal.column) + System185.Math.abs(row - goal.row);
     }, "heuristic");
     const heapScores = [];
     const heapIndices = [];
@@ -78537,7 +79271,7 @@ var PathFinder = class extends Object2 {
         const path = [];
         let traceIndex = goalIndex;
         while (traceIndex !== startIndex) {
-          path.push({ column: traceIndex % columnCount, row: System184.Math.floor(traceIndex / columnCount) });
+          path.push({ column: traceIndex % columnCount, row: System185.Math.floor(traceIndex / columnCount) });
           traceIndex = cameFrom[traceIndex];
         }
         path.reverse();
@@ -78548,7 +79282,7 @@ var PathFinder = class extends Object2 {
       }
       isClosed[currentIndex] = 1;
       const currentColumn = currentIndex % columnCount;
-      const currentRow = System184.Math.floor(currentIndex / columnCount);
+      const currentRow = System185.Math.floor(currentIndex / columnCount);
       for (const offset of neighborOffsets) {
         const nextColumn = currentColumn + offset[0];
         const nextRow = currentRow + offset[1];
@@ -78573,7 +79307,7 @@ var PathFinder = class extends Object2 {
     return null;
   }
 };
-var System185 = globalThis;
+var System186 = globalThis;
 var Grid = class _Grid extends Object2 {
   static {
     __name(this, "Grid");
@@ -78586,7 +79320,7 @@ var Grid = class _Grid extends Object2 {
     if (!isPassableHandler(start.column, start.row)) {
       return visitedList;
     }
-    const isVisited = new System185.Uint8Array(columnCount * rowCount);
+    const isVisited = new System186.Uint8Array(columnCount * rowCount);
     const pendingStack = [start.column, start.row];
     isVisited[start.row * columnCount + start.column] = 1;
     while (pendingStack.length > 0) {
@@ -78619,10 +79353,10 @@ var Grid = class _Grid extends Object2 {
     return visitedList.length === expectedCount;
   }
   static testRectOverlap(worldRect, tileSize, isBlockedHandler) {
-    const startColumn = System185.Math.floor(worldRect.position.x / tileSize);
-    const endColumn = System185.Math.floor((worldRect.position.x + worldRect.size.x - 1e-6) / tileSize);
-    const startRow = System185.Math.floor(worldRect.position.y / tileSize);
-    const endRow = System185.Math.floor((worldRect.position.y + worldRect.size.y - 1e-6) / tileSize);
+    const startColumn = System186.Math.floor(worldRect.position.x / tileSize);
+    const endColumn = System186.Math.floor((worldRect.position.x + worldRect.size.x - 1e-6) / tileSize);
+    const startRow = System186.Math.floor(worldRect.position.y / tileSize);
+    const endRow = System186.Math.floor((worldRect.position.y + worldRect.size.y - 1e-6) / tileSize);
     for (let row = startRow; row <= endRow; ++row) {
       for (let column = startColumn; column <= endColumn; ++column) {
         if (isBlockedHandler(column, row)) {
@@ -78633,13 +79367,13 @@ var Grid = class _Grid extends Object2 {
     return false;
   }
   static toCell(worldX, worldY, tileSize) {
-    return { column: System185.Math.floor(worldX / tileSize), row: System185.Math.floor(worldY / tileSize) };
+    return { column: System186.Math.floor(worldX / tileSize), row: System186.Math.floor(worldY / tileSize) };
   }
   static toWorldCenter(column, row, tileSize) {
     return { x: (column + 0.5) * tileSize, y: (row + 0.5) * tileSize };
   }
 };
-var System186 = globalThis;
+var System187 = globalThis;
 var Collision2D = class extends Object2 {
   static {
     __name(this, "Collision2D");
@@ -78658,7 +79392,7 @@ var Collision2D = class extends Object2 {
     if (distanceSquared >= radiusSum * radiusSum) {
       return null;
     }
-    const distance = System186.Math.sqrt(distanceSquared);
+    const distance = System187.Math.sqrt(distanceSquared);
     let directionX = 1;
     let directionY = 0;
     if (distance > 1e-6) {
@@ -78709,7 +79443,7 @@ var Collision2D = class extends Object2 {
     return differenceX * differenceX + differenceY * differenceY <= radius * radius;
   }
 };
-var System187 = globalThis;
+var System188 = globalThis;
 var Steering2D = class extends Object2 {
   static {
     __name(this, "Steering2D");
@@ -78717,7 +79451,7 @@ var Steering2D = class extends Object2 {
   static seek(position, targetPosition, speed) {
     const differenceX = targetPosition.x - position.x;
     const differenceY = targetPosition.y - position.y;
-    const distance = System187.Math.sqrt(differenceX * differenceX + differenceY * differenceY);
+    const distance = System188.Math.sqrt(differenceX * differenceX + differenceY * differenceY);
     if (distance < 1e-6) {
       return Vector2.zero();
     }
@@ -78726,7 +79460,7 @@ var Steering2D = class extends Object2 {
   static orbitAtRange(position, targetPosition, preferredRange, speed, elapsedSeconds, strafeRate = 1.7) {
     const differenceX = targetPosition.x - position.x;
     const differenceY = targetPosition.y - position.y;
-    const distance = System187.Math.sqrt(differenceX * differenceX + differenceY * differenceY);
+    const distance = System188.Math.sqrt(differenceX * differenceX + differenceY * differenceY);
     if (distance < 1e-6) {
       return Vector2.create(speed, 0);
     }
@@ -78734,18 +79468,18 @@ var Steering2D = class extends Object2 {
     const forwardY = differenceY / distance;
     const sideX = -forwardY;
     const sideY = forwardX;
-    const rangeError = System187.Math.max(-1, System187.Math.min(1, (distance - preferredRange) / preferredRange));
-    const strafeAmount = System187.Math.sin(elapsedSeconds * strafeRate);
+    const rangeError = System188.Math.max(-1, System188.Math.min(1, (distance - preferredRange) / preferredRange));
+    const strafeAmount = System188.Math.sin(elapsedSeconds * strafeRate);
     const desiredX = forwardX * rangeError + sideX * strafeAmount;
     const desiredY = forwardY * rangeError + sideY * strafeAmount;
-    const desiredLength = System187.Math.sqrt(desiredX * desiredX + desiredY * desiredY);
+    const desiredLength = System188.Math.sqrt(desiredX * desiredX + desiredY * desiredY);
     if (desiredLength < 1e-6) {
       return Vector2.zero();
     }
     return Vector2.create(desiredX / desiredLength * speed, desiredY / desiredLength * speed);
   }
 };
-var System188 = globalThis;
+var System189 = globalThis;
 var PointerGesture = class extends Object2 {
   static {
     __name(this, "PointerGesture");
@@ -78844,7 +79578,7 @@ var PointerGesture = class extends Object2 {
     if (!this.#isPressed || this.#isDragging || this.#longPressSeconds <= 0) {
       return 0;
     }
-    return System188.Math.min(1, this.#pressedSeconds / this.#longPressSeconds);
+    return System189.Math.min(1, this.#pressedSeconds / this.#longPressSeconds);
   }
   isPressed() {
     return this.#isPressed;
@@ -78871,7 +79605,7 @@ var PointerGesture = class extends Object2 {
     this.#longPressSeconds = longPressSeconds;
   }
 };
-var System189 = globalThis;
+var System190 = globalThis;
 var FrameProbe = class {
   static {
     __name(this, "FrameProbe");
@@ -78951,8 +79685,8 @@ var FrameProbe = class {
     return this.#frameCount > 0 ? this.#slowFrameCount / this.#frameCount : 0;
   }
   setSeconds(warmupSeconds, probeSeconds) {
-    this.#warmupSeconds = System189.Math.max(0, warmupSeconds);
-    this.#probeSeconds = System189.Math.max(0, probeSeconds);
+    this.#warmupSeconds = System190.Math.max(0, warmupSeconds);
+    this.#probeSeconds = System190.Math.max(0, probeSeconds);
   }
   getWarmupSeconds() {
     return this.#warmupSeconds;
@@ -78977,7 +79711,7 @@ var FrameProbe = class {
     return this.#unlimitedTargetFramePerSecond;
   }
 };
-var System190 = globalThis;
+var System191 = globalThis;
 var MOUSE_MIDDLE_BUTTON = 1;
 var MOUSE_RIGHT_BUTTON = 2;
 var CameraGestures = class {
@@ -79042,12 +79776,12 @@ var CameraGestures = class {
     this.#isLastWheelCtrl = false;
     this.#isTouchInput = this.isCoarsePointer();
     this.#compatibilityMouseMilliseconds = 800;
-    this.#twistStartRadians = 15 * System190.Math.PI / 180;
-    this.#tiltPerHalfHeightRadians = 35 * System190.Math.PI / 180;
+    this.#twistStartRadians = 15 * System191.Math.PI / 180;
+    this.#tiltPerHalfHeightRadians = 35 * System191.Math.PI / 180;
     this.#rightClickDistance = 8;
     this.#lastTouchTime = -this.#compatibilityMouseMilliseconds;
     this.#listeners = [];
-    const engine = System190.vanillaEngine;
+    const engine = System191.vanillaEngine;
     if (!engine) {
       return;
     }
@@ -79059,10 +79793,10 @@ var CameraGestures = class {
     this.addListener(canvas, "mousedown", (mouseEvent) => {
       this.handleMouseDown(mouseEvent);
     }, false);
-    this.addListener(System190.window, "mousemove", (mouseEvent) => {
+    this.addListener(System191.window, "mousemove", (mouseEvent) => {
       this.handleMouseMove(mouseEvent);
     }, false);
-    this.addListener(System190.window, "mouseup", (mouseEvent) => {
+    this.addListener(System191.window, "mouseup", (mouseEvent) => {
       this.handleMouseUp(mouseEvent);
     }, false);
     this.addListener(canvas, "wheel", (wheelEvent) => {
@@ -79099,10 +79833,10 @@ var CameraGestures = class {
     return this.#isTouchInput;
   }
   isCoarsePointer() {
-    if (typeof System190.matchMedia !== "function") {
+    if (typeof System191.matchMedia !== "function") {
       return false;
     }
-    const mediaQueryList = System190.matchMedia("(pointer: coarse)");
+    const mediaQueryList = System191.matchMedia("(pointer: coarse)");
     return mediaQueryList.matches;
   }
   isLastWheelCtrl() {
@@ -79143,7 +79877,7 @@ var CameraGestures = class {
     return isRotationReleased;
   }
   readUnitsPerCssPixel() {
-    const engine = System190.vanillaEngine;
+    const engine = System191.vanillaEngine;
     if (!engine) {
       return 1;
     }
@@ -79155,7 +79889,7 @@ var CameraGestures = class {
     return 1 / targetResolutionScale;
   }
   readViewPosition(clientX, clientY) {
-    const engine = System190.vanillaEngine;
+    const engine = System191.vanillaEngine;
     const canvas = this.#canvas;
     if (!engine || canvas === null) {
       return null;
@@ -79166,7 +79900,7 @@ var CameraGestures = class {
     return viewManager.canvasPositionToViewPosition(canvasPosition);
   }
   isCompatibilityMouse() {
-    const now = System190.performance.now();
+    const now = System191.performance.now();
     return now - this.#lastTouchTime < this.#compatibilityMouseMilliseconds;
   }
   handleMouseDown(mouseEvent) {
@@ -79204,14 +79938,14 @@ var CameraGestures = class {
     this.#lastMouseX = mouseEvent.clientX;
     this.#lastMouseY = mouseEvent.clientY;
     if (this.#isRightButtonDown) {
-      const pressDistance = System190.Math.hypot(mouseEvent.clientX - this.#rightPressX, mouseEvent.clientY - this.#rightPressY);
+      const pressDistance = System191.Math.hypot(mouseEvent.clientX - this.#rightPressX, mouseEvent.clientY - this.#rightPressY);
       if (pressDistance > this.#rightClickDistance) {
         this.#isRightDragged = true;
       }
       const canvas = this.#canvas;
-      const canvasWidth = canvas !== null ? System190.Math.max(1, canvas.clientWidth) : 1e3;
-      const canvasHeight = canvas !== null ? System190.Math.max(1, canvas.clientHeight) : 1e3;
-      this.#rotation += deltaX / canvasWidth * System190.Math.PI * 2;
+      const canvasWidth = canvas !== null ? System191.Math.max(1, canvas.clientWidth) : 1e3;
+      const canvasHeight = canvas !== null ? System191.Math.max(1, canvas.clientHeight) : 1e3;
+      this.#rotation += deltaX / canvasWidth * System191.Math.PI * 2;
       this.#tilt -= deltaY / (canvasHeight * 0.5) * this.#tiltPerHalfHeightRadians;
     }
     if (this.#isMiddleButtonDown) {
@@ -79236,7 +79970,7 @@ var CameraGestures = class {
   }
   handleTouchChange(touchEvent) {
     this.#isTouchInput = true;
-    this.#lastTouchTime = System190.performance.now();
+    this.#lastTouchTime = System191.performance.now();
     const touches = touchEvent.touches;
     if (touches.length >= 2) {
       if (!this.#isMultiTouch) {
@@ -79257,11 +79991,11 @@ var CameraGestures = class {
     const secondTouch = touches[1];
     this.#lastTouchCenterX = (firstTouch.clientX + secondTouch.clientX) * 0.5;
     this.#lastTouchCenterY = (firstTouch.clientY + secondTouch.clientY) * 0.5;
-    this.#lastTouchAngle = System190.Math.atan2(secondTouch.clientY - firstTouch.clientY, secondTouch.clientX - firstTouch.clientX);
-    this.#lastTouchDistance = System190.Math.max(1, System190.Math.hypot(secondTouch.clientX - firstTouch.clientX, secondTouch.clientY - firstTouch.clientY));
+    this.#lastTouchAngle = System191.Math.atan2(secondTouch.clientY - firstTouch.clientY, secondTouch.clientX - firstTouch.clientX);
+    this.#lastTouchDistance = System191.Math.max(1, System191.Math.hypot(secondTouch.clientX - firstTouch.clientX, secondTouch.clientY - firstTouch.clientY));
   }
   handleTouchMove(touchEvent) {
-    this.#lastTouchTime = System190.performance.now();
+    this.#lastTouchTime = System191.performance.now();
     const touches = touchEvent.touches;
     if (!this.#isMultiTouch || touches.length < 2) {
       return;
@@ -79270,25 +80004,25 @@ var CameraGestures = class {
     const secondTouch = touches[1];
     const centerX = (firstTouch.clientX + secondTouch.clientX) * 0.5;
     const centerY = (firstTouch.clientY + secondTouch.clientY) * 0.5;
-    const angle = System190.Math.atan2(secondTouch.clientY - firstTouch.clientY, secondTouch.clientX - firstTouch.clientX);
-    const distance = System190.Math.max(1, System190.Math.hypot(secondTouch.clientX - firstTouch.clientX, secondTouch.clientY - firstTouch.clientY));
+    const angle = System191.Math.atan2(secondTouch.clientY - firstTouch.clientY, secondTouch.clientX - firstTouch.clientX);
+    const distance = System191.Math.max(1, System191.Math.hypot(secondTouch.clientX - firstTouch.clientX, secondTouch.clientY - firstTouch.clientY));
     const unitsPerCssPixel = this.readUnitsPerCssPixel();
     this.#panX += (centerX - this.#lastTouchCenterX) * unitsPerCssPixel;
     this.#panY += (centerY - this.#lastTouchCenterY) * unitsPerCssPixel;
     this.#zoom *= distance / this.#lastTouchDistance;
     this.#zoomAnchor = this.readViewPosition(centerX, centerY);
     let angleDelta = angle - this.#lastTouchAngle;
-    while (angleDelta > System190.Math.PI) {
-      angleDelta -= System190.Math.PI * 2;
+    while (angleDelta > System191.Math.PI) {
+      angleDelta -= System191.Math.PI * 2;
     }
-    while (angleDelta < -System190.Math.PI) {
-      angleDelta += System190.Math.PI * 2;
+    while (angleDelta < -System191.Math.PI) {
+      angleDelta += System191.Math.PI * 2;
     }
     if (this.#isTwisting) {
       this.#rotation += angleDelta;
     } else {
       this.#twistSum += angleDelta;
-      if (System190.Math.abs(this.#twistSum) > this.#twistStartRadians) {
+      if (System191.Math.abs(this.#twistSum) > this.#twistStartRadians) {
         this.#isTwisting = true;
       }
     }
@@ -79306,7 +80040,7 @@ var CameraGestures = class {
 };
 var languagepack_exports = {};
 __export(languagepack_exports, { applyLanguageSetting: () => applyLanguageSetting, findLanguage: () => findLanguage, formatText: () => formatText, isRightToLeft: () => isRightToLeft, isolateText: () => isolateText, loadLanguage: () => loadLanguage, loadLanguageList: () => loadLanguageList, matchLanguageTag: () => matchLanguageTag, mirrorLayoutX: () => mirrorLayoutX, readAllTexts: () => readAllTexts, readFallbackLanguageCode: () => readFallbackLanguageCode, readLanguage: () => readLanguage, readLanguageCode: () => readLanguageCode, readLanguages: () => readLanguages, readLayoutTextAlign: () => readLayoutTextAlign, readTextDirection: () => readTextDirection, resolveDeviceLanguageCode: () => resolveDeviceLanguageCode, resolveLanguageCode: () => resolveLanguageCode, setDocumentTitleKey: () => setDocumentTitleKey, setLanguageList: () => setLanguageList, setLanguageLoadedHandler: () => setLanguageLoadedHandler, setLanguagePaths: () => setLanguagePaths, setLanguageTexts: () => setLanguageTexts, setPreferredLanguageTag: () => setPreferredLanguageTag, translate: () => translate });
-var System191 = globalThis;
+var System192 = globalThis;
 var languageListPath = "./assets/localization/languages.json";
 var documentTitleKey = "game.title";
 var preferredLanguageTag = "";
@@ -79346,7 +80080,7 @@ async function loadLanguageList() {
 __name(loadLanguageList, "loadLanguageList");
 function normalizeTextList(values) {
   const textList = [];
-  if (!System191.Array.isArray(values)) {
+  if (!System192.Array.isArray(values)) {
     return textList;
   }
   for (const value of values) {
@@ -79417,7 +80151,7 @@ function resolveDeviceLanguageCode() {
   if (preferredLanguageTag !== "") {
     languageTags.push(preferredLanguageTag);
   }
-  const navigator = System191.navigator;
+  const navigator = System192.navigator;
   if (navigator) {
     if (navigator.languages) {
       for (const languageTag of navigator.languages) {
@@ -79472,7 +80206,7 @@ async function loadLanguage(languageCode) {
     return;
   }
   const fallbackLanguage = findLanguage(fallbackLanguageCode);
-  const isFallbackLoaded = fallbackLanguage !== null && System191.Object.keys(fallbackTexts).length > 0;
+  const isFallbackLoaded = fallbackLanguage !== null && System192.Object.keys(fallbackTexts).length > 0;
   if (fallbackLanguage !== null && !isFallbackLoaded) {
     fallbackTexts = await readLanguageTexts(fallbackLanguage);
   }
@@ -79482,16 +80216,16 @@ async function loadLanguage(languageCode) {
 }
 __name(loadLanguage, "loadLanguage");
 function applyDocumentLanguage(language) {
-  if (typeof System191.document === "undefined") {
+  if (typeof System192.document === "undefined") {
     return;
   }
-  System191.document.documentElement.lang = language.code;
+  System192.document.documentElement.lang = language.code;
   if (documentTitleKey === "") {
     return;
   }
   const documentTitle = translate(documentTitleKey);
   if (documentTitle !== documentTitleKey) {
-    System191.document.title = documentTitle;
+    System192.document.title = documentTitle;
   }
 }
 __name(applyDocumentLanguage, "applyDocumentLanguage");
@@ -79578,11 +80312,11 @@ function formatText(key, values) {
   return text.replace(JOINED_PLACEHOLDER_PATTERN2, (joinedText) => {
     let isFilled = false;
     const valueText = joinedText.replace(PLACEHOLDER_PATTERN2, (matched, name) => {
-      if (!System191.Object.prototype.hasOwnProperty.call(values, name)) {
+      if (!System192.Object.prototype.hasOwnProperty.call(values, name)) {
         return matched;
       }
       isFilled = true;
-      return System191.String(values[name]);
+      return System192.String(values[name]);
     });
     if (!isFilled) {
       return joinedText;
@@ -79592,16 +80326,16 @@ function formatText(key, values) {
 }
 __name(formatText, "formatText");
 function readAllTexts() {
-  const texts = System191.Object.values(currentTexts);
+  const texts = System192.Object.values(currentTexts);
   return texts.join("");
 }
 __name(readAllTexts, "readAllTexts");
 function setLanguageList(data) {
-  if (data === null || typeof data !== "object" || !System191.Array.isArray(data.languages)) {
+  if (data === null || typeof data !== "object" || !System192.Array.isArray(data.languages)) {
     return false;
   }
   const languageEntries = normalizeLanguageEntries(data.languages);
-  languageList = System191.Object.assign({}, data, { languages: languageEntries });
+  languageList = System192.Object.assign({}, data, { languages: languageEntries });
   return true;
 }
 __name(setLanguageList, "setLanguageList");
@@ -79631,7 +80365,7 @@ function setLanguageLoadedHandler(handler) {
 __name(setLanguageLoadedHandler, "setLanguageLoadedHandler");
 var uifont_exports = {};
 __export(uifont_exports, { applyUiFontGroup: () => applyUiFontGroup, buildUiFontString: () => buildUiFontString, configureUiFont: () => configureUiFont, loadUiFont: () => loadUiFont, loadUiFontText: () => loadUiFontText, readUiFontFace: () => readUiFontFace, readUiFontFamily: () => readUiFontFamily, requestUiFontText: () => requestUiFontText });
-var System192 = globalThis;
+var System193 = globalThis;
 var uiFontFamily = "GameUI";
 var fontManifestPath = "./assets/fonts/fonts.json";
 var fontDirectoryPath = "./assets/fonts/";
@@ -79644,7 +80378,7 @@ var fontIndex = null;
 var currentFontGroup = primaryFontGroup;
 var isRemainingGroupsRequested = false;
 var representativeFontFace = null;
-var requestedCharacters = new System192.Set();
+var requestedCharacters = new System193.Set();
 function parseUnicodeRange2(unicodeRange) {
   const ranges = [];
   for (const rangeText of unicodeRange.split(",")) {
@@ -79654,14 +80388,14 @@ function parseUnicodeRange2(unicodeRange) {
     }
     const startText = rangeMatch[1].replace(/\?/g, "0");
     const endText = rangeMatch[2] !== void 0 ? rangeMatch[2] : rangeMatch[1].replace(/\?/g, "F");
-    ranges.push([System192.parseInt(startText, 16), System192.parseInt(endText, 16)]);
+    ranges.push([System193.parseInt(startText, 16), System193.parseInt(endText, 16)]);
   }
   return ranges;
 }
 __name(parseUnicodeRange2, "parseUnicodeRange");
 function readTargetWeights(weightDescriptor) {
   const weightValues = weightDescriptor.trim().split(/\s+/).map((weightText) => {
-    return System192.Number(weightText);
+    return System193.Number(weightText);
   });
   if (weightValues.length >= 2) {
     return uiFontWeights.filter((targetWeight) => {
@@ -79670,7 +80404,7 @@ function readTargetWeights(weightDescriptor) {
   }
   let nearestWeight = uiFontWeights[0];
   for (const targetWeight of uiFontWeights) {
-    if (System192.Math.abs(targetWeight - weightValues[0]) < System192.Math.abs(nearestWeight - weightValues[0])) {
+    if (System193.Math.abs(targetWeight - weightValues[0]) < System193.Math.abs(nearestWeight - weightValues[0])) {
       nearestWeight = targetWeight;
     }
   }
@@ -79695,7 +80429,7 @@ function findDrawingFontFace(codePoint, targetWeight) {
 }
 __name(findDrawingFontFace, "findDrawingFontFace");
 function clearTextCache() {
-  const engine = System192.vanillaEngine;
+  const engine = System193.vanillaEngine;
   if (!engine) {
     return;
   }
@@ -79712,19 +80446,19 @@ async function loadUiFont(fontGroup, text) {
   if (!isIndexLoaded) {
     return;
   }
-  await System192.Promise.all([loadFontGroup(fontGroup), loadFontGroup(primaryFontGroup)]);
+  await System193.Promise.all([loadFontGroup(fontGroup), loadFontGroup(primaryFontGroup)]);
   if (fontGroups.length === 0) {
     return;
   }
   applyUiFontGroup(fontGroup);
   const textLoad = loadUiFontText(text);
-  const waitLimit = new System192.Promise((resolve) => {
-    System192.setTimeout(resolve, uiFontWaitMilliseconds);
+  const waitLimit = new System193.Promise((resolve) => {
+    System193.setTimeout(resolve, uiFontWaitMilliseconds);
   });
-  await System192.Promise.race([textLoad, waitLimit]);
+  await System193.Promise.race([textLoad, waitLimit]);
   if (!isRemainingGroupsRequested) {
     isRemainingGroupsRequested = true;
-    System192.setTimeout(() => {
+    System193.setTimeout(() => {
       loadRemainingFontGroups();
     }, remainingGroupsDelayMilliseconds);
   }
@@ -79742,7 +80476,7 @@ async function loadFontIndex() {
     return false;
   }
   const manifest = jsonAsset.data;
-  if (manifest === null || !System192.Array.isArray(manifest.fonts)) {
+  if (manifest === null || !System193.Array.isArray(manifest.fonts)) {
     console.warn("[uifont] \uAE00\uAF34\uC758 \uBAA9\uB85D\uC744 \uC77D\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
     return false;
   }
@@ -79774,7 +80508,7 @@ async function loadFontGroup(group) {
     return;
   }
   const font = jsonAsset.data;
-  if (font === null || !System192.Array.isArray(font.faces)) {
+  if (font === null || !System193.Array.isArray(font.faces)) {
     console.warn("[uifont] \uAE00\uAF34 \uBB36\uC74C\uC758 \uBAA9\uB85D\uC744 \uC77D\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4: " + group);
     return;
   }
@@ -79789,8 +80523,8 @@ async function loadFontGroup(group) {
     const ranges = parseUnicodeRange2(face.unicodeRange);
     const targetWeights = readTargetWeights(face.weight);
     for (const targetWeight of targetWeights) {
-      const descriptors = { weight: System192.String(targetWeight), style: face.style, unicodeRange: face.unicodeRange, display: "swap" };
-      const fontFace = new System192.FontFace(uiFontFamily, "url(" + fontDirectoryPath + face.file + ")", descriptors);
+      const descriptors = { weight: System193.String(targetWeight), style: face.style, unicodeRange: face.unicodeRange, display: "swap" };
+      const fontFace = new System193.FontFace(uiFontFamily, "url(" + fontDirectoryPath + face.file + ")", descriptors);
       faces.push({ fontFace, weight: targetWeight, ranges });
     }
   }
@@ -79805,12 +80539,12 @@ async function loadRemainingFontGroups() {
     return loadFontGroup(indexEntry.group);
   });
   try {
-    await System192.Promise.all(groupLoads);
+    await System193.Promise.all(groupLoads);
   } catch (error) {
     console.warn("[uifont] \uB098\uBA38\uC9C0 \uAE00\uAF34 \uBB36\uC74C\uC744 \uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
   }
   applyUiFontGroup(currentFontGroup);
-  const requestedText = System192.Array.from(requestedCharacters).join("");
+  const requestedText = System193.Array.from(requestedCharacters).join("");
   loadUiFontText(requestedText);
 }
 __name(loadRemainingFontGroups, "loadRemainingFontGroups");
@@ -79835,7 +80569,7 @@ function applyUiFontGroup(fontGroup) {
       orderedGroups.push(fontGroupEntry);
     }
   }
-  const fontFaceSet = System192.document.fonts;
+  const fontFaceSet = System193.document.fonts;
   for (const fontGroupEntry of fontGroups) {
     for (const face of fontGroupEntry.faces) {
       fontFaceSet.delete(face.fontFace);
@@ -79856,7 +80590,7 @@ async function loadUiFontText(text) {
   if (fontGroups.length === 0 || typeof text !== "string" || text === "") {
     return;
   }
-  const fontFacesToLoad = new System192.Set();
+  const fontFacesToLoad = new System193.Set();
   for (const character of text) {
     requestedCharacters.add(character);
     const codePoint = character.codePointAt(0);
@@ -79870,11 +80604,11 @@ async function loadUiFontText(text) {
   if (fontFacesToLoad.size === 0) {
     return;
   }
-  const loads = System192.Array.from(fontFacesToLoad).map((fontFace) => {
+  const loads = System193.Array.from(fontFacesToLoad).map((fontFace) => {
     return fontFace.load();
   });
   try {
-    await System192.Promise.all(loads);
+    await System193.Promise.all(loads);
   } catch (error) {
     console.warn("[uifont] \uAE00\uAF34\uC758 \uC870\uAC01\uC744 \uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
   }
@@ -79933,7 +80667,7 @@ function readUiFontFamily() {
   return uiFontFamily;
 }
 __name(readUiFontFamily, "readUiFontFamily");
-var System193 = globalThis;
+var System194 = globalThis;
 var FocusNavigator = class extends Object2 {
   static {
     __name(this, "FocusNavigator");
@@ -79984,7 +80718,7 @@ var FocusNavigator = class extends Object2 {
     const currentCenterX = currentItem.rect.position.x + currentItem.rect.size.x * 0.5;
     const currentCenterY = currentItem.rect.position.y + currentItem.rect.size.y * 0.5;
     let bestItem = null;
-    let bestScore = System193.Number.POSITIVE_INFINITY;
+    let bestScore = System194.Number.POSITIVE_INFINITY;
     for (const item of this.#itemList) {
       if (item.id === this.#focusedId) {
         continue;
@@ -79997,7 +80731,7 @@ var FocusNavigator = class extends Object2 {
       if (forwardDistance <= 0) {
         continue;
       }
-      const crossDistance = System193.Math.abs(deltaX * directionY) + System193.Math.abs(deltaY * directionX);
+      const crossDistance = System194.Math.abs(deltaX * directionY) + System194.Math.abs(deltaY * directionX);
       const score = forwardDistance + crossDistance * this.#crossAxisPenalty;
       if (score < bestScore) {
         bestScore = score;
@@ -80011,7 +80745,7 @@ var FocusNavigator = class extends Object2 {
     return this.#focusedId;
   }
 };
-var System194 = globalThis;
+var System195 = globalThis;
 var Shaker = class extends Object2 {
   static {
     __name(this, "Shaker");
@@ -80028,12 +80762,12 @@ var Shaker = class extends Object2 {
     this.#frequency = options.frequency !== void 0 ? options.frequency : 42;
   }
   addShake(strength) {
-    this.#strength = System194.Math.max(this.#strength, strength);
+    this.#strength = System195.Math.max(this.#strength, strength);
   }
   tick(timeDelta) {
     this.#elapsedSeconds += timeDelta;
     if (this.#strength > 0) {
-      this.#strength *= System194.Math.exp(-this.#decayRate * timeDelta);
+      this.#strength *= System195.Math.exp(-this.#decayRate * timeDelta);
       if (this.#strength < 0.05) {
         this.#strength = 0;
       }
@@ -80044,8 +80778,8 @@ var Shaker = class extends Object2 {
       return Vector2.zero();
     }
     const time = this.#elapsedSeconds;
-    const offsetX = System194.Math.sin(time * this.#frequency) * this.#strength;
-    const offsetY = System194.Math.cos(time * this.#frequency * 1.37) * this.#strength;
+    const offsetX = System195.Math.sin(time * this.#frequency) * this.#strength;
+    const offsetY = System195.Math.cos(time * this.#frequency * 1.37) * this.#strength;
     return Vector2.create(offsetX, offsetY);
   }
   isShaking() {
@@ -80061,7 +80795,7 @@ var Shaker = class extends Object2 {
     this.#frequency = frequency;
   }
 };
-var System195 = globalThis;
+var System196 = globalThis;
 var Camera2D = class extends Object2 {
   static {
     __name(this, "Camera2D");
@@ -80092,18 +80826,18 @@ var Camera2D = class extends Object2 {
   tick(timeDelta) {
     if (this.#velocity.x !== 0 || this.#velocity.y !== 0) {
       this.#position = Vector2.create(this.#position.x + this.#velocity.x * timeDelta, this.#position.y + this.#velocity.y * timeDelta);
-      const damping = System195.Math.exp(-this.#inertiaDamping * timeDelta);
+      const damping = System196.Math.exp(-this.#inertiaDamping * timeDelta);
       this.#velocity = Vector2.create(this.#velocity.x * damping, this.#velocity.y * damping);
-      if (System195.Math.abs(this.#velocity.x) < 1 && System195.Math.abs(this.#velocity.y) < 1) {
+      if (System196.Math.abs(this.#velocity.x) < 1 && System196.Math.abs(this.#velocity.y) < 1) {
         this.#velocity = Vector2.zero();
       }
     }
     if (this.#tweenState) {
       const tween = this.#tweenState;
       tween.elapsedSeconds += timeDelta;
-      const linearRatio = System195.Math.min(1, tween.elapsedSeconds / tween.duration);
-      const easedRatio = 1 - System195.Math.pow(1 - linearRatio, 3);
-      this.#zoom = tween.fromZoom * System195.Math.pow(tween.toZoom / tween.fromZoom, easedRatio);
+      const linearRatio = System196.Math.min(1, tween.elapsedSeconds / tween.duration);
+      const easedRatio = 1 - System196.Math.pow(1 - linearRatio, 3);
+      this.#zoom = tween.fromZoom * System196.Math.pow(tween.toZoom / tween.fromZoom, easedRatio);
       this.#position = Vector2.create(lerp(tween.fromPosition.x, tween.toPosition.x, easedRatio), lerp(tween.fromPosition.y, tween.toPosition.y, easedRatio));
       if (linearRatio >= 1) {
         this.#tweenState = null;
@@ -80136,8 +80870,8 @@ var Camera2D = class extends Object2 {
   }
   convertScreenDeltaToWorld(screenDeltaX, screenDeltaY) {
     const radian = degreeToRadian(this.#rotation);
-    const cosine = System195.Math.cos(radian);
-    const sine = System195.Math.sin(radian);
+    const cosine = System196.Math.cos(radian);
+    const sine = System196.Math.sin(radian);
     const unrotatedX = screenDeltaX * cosine + screenDeltaY * sine;
     const unrotatedY = -screenDeltaX * sine + screenDeltaY * cosine;
     return Vector2.create(unrotatedX / this.#zoom, unrotatedY / this.#zoom);
@@ -80156,7 +80890,7 @@ var Camera2D = class extends Object2 {
   }
   tweenTo(targetPosition, targetZoom, duration = 0.4) {
     this.#velocity = Vector2.zero();
-    this.#tweenState = { fromPosition: Vector2.create(this.#position.x, this.#position.y), toPosition: Vector2.create(targetPosition.x, targetPosition.y), fromZoom: this.#zoom, toZoom: clamp(targetZoom, this.#minZoom, this.#maxZoom), duration: System195.Math.max(1e-4, duration), elapsedSeconds: 0 };
+    this.#tweenState = { fromPosition: Vector2.create(this.#position.x, this.#position.y), toPosition: Vector2.create(targetPosition.x, targetPosition.y), fromZoom: this.#zoom, toZoom: clamp(targetZoom, this.#minZoom, this.#maxZoom), duration: System196.Math.max(1e-4, duration), elapsedSeconds: 0 };
   }
   applyTransform(graphic) {
     graphic.translate(this.#viewSize.x * 0.5, this.#viewSize.y * 0.5);
@@ -80179,8 +80913,8 @@ var Camera2D = class extends Object2 {
   }
   worldToScreen(worldPosition) {
     const radian = degreeToRadian(this.#rotation);
-    const cosine = System195.Math.cos(radian);
-    const sine = System195.Math.sin(radian);
+    const cosine = System196.Math.cos(radian);
+    const sine = System196.Math.sin(radian);
     const scaledX = (worldPosition.x - this.#position.x) * this.#zoom;
     const scaledY = (worldPosition.y - this.#position.y) * this.#zoom;
     return Vector2.create(scaledX * cosine - scaledY * sine + this.#viewSize.x * 0.5, scaledX * sine + scaledY * cosine + this.#viewSize.y * 0.5);
@@ -80189,8 +80923,8 @@ var Camera2D = class extends Object2 {
     const halfViewWidth = this.#viewSize.x * 0.5 / this.#zoom;
     const halfViewHeight = this.#viewSize.y * 0.5 / this.#zoom;
     const radian = degreeToRadian(this.#rotation);
-    const cosine = System195.Math.abs(System195.Math.cos(radian));
-    const sine = System195.Math.abs(System195.Math.sin(radian));
+    const cosine = System196.Math.abs(System196.Math.cos(radian));
+    const sine = System196.Math.abs(System196.Math.sin(radian));
     return Vector2.create(halfViewWidth * cosine + halfViewHeight * sine, halfViewWidth * sine + halfViewHeight * cosine);
   }
   clampToBounds() {
@@ -80264,7 +80998,7 @@ var Camera2D = class extends Object2 {
     this.#velocity = Vector2.zero();
   }
 };
-var System196 = globalThis;
+var System197 = globalThis;
 var Typewriter = class extends Object2 {
   static {
     __name(this, "Typewriter");
@@ -80308,9 +81042,9 @@ var Typewriter = class extends Object2 {
       return;
     }
     const speed = this.#charactersPerSecond * (this.#isFastForward ? this.#fastForwardMultiplier : 1);
-    const previousWholeCount = System196.Math.floor(this.#revealedCount);
-    this.#revealedCount = System196.Math.min(this.#fullText.length, this.#revealedCount + speed * timeDelta);
-    const currentWholeCount = System196.Math.floor(this.#revealedCount);
+    const previousWholeCount = System197.Math.floor(this.#revealedCount);
+    this.#revealedCount = System197.Math.min(this.#fullText.length, this.#revealedCount + speed * timeDelta);
+    const currentWholeCount = System197.Math.floor(this.#revealedCount);
     if (currentWholeCount !== previousWholeCount) {
       this.#target.setVisibleCharacterCount(currentWholeCount);
       if (this.#characterRevealedEvent) {
@@ -80353,7 +81087,7 @@ var Typewriter = class extends Object2 {
     this.#completeEvent = completeEvent;
   }
 };
-var System197 = globalThis;
+var System198 = globalThis;
 var DialogueRunner = class extends Object2 {
   static {
     __name(this, "DialogueRunner");
@@ -80365,7 +81099,7 @@ var DialogueRunner = class extends Object2 {
   constructor() {
     super();
     this.#entryList = [];
-    this.#labelTable = new System197.Map();
+    this.#labelTable = new System198.Map();
     this.#cursor = 0;
     this.#isFinished = true;
   }
@@ -80518,7 +81252,7 @@ var DialogueScriptParser = class extends Object2 {
     return entryList;
   }
 };
-var System198 = globalThis;
+var System199 = globalThis;
 var BeepPlayer = class extends Object2 {
   static {
     __name(this, "BeepPlayer");
@@ -80543,16 +81277,16 @@ var BeepPlayer = class extends Object2 {
     }
     const startTime = audioContext.currentTime + delaySeconds;
     const endTime = startTime + durationSeconds;
-    const attackSeconds = System198.Math.min(5e-3, durationSeconds * 0.25);
-    const releaseSeconds = System198.Math.min(0.02, durationSeconds * 0.5);
-    const peakVolume = System198.Math.max(1e-4, this.#volume * volumeScale);
+    const attackSeconds = System199.Math.min(5e-3, durationSeconds * 0.25);
+    const releaseSeconds = System199.Math.min(0.02, durationSeconds * 0.5);
+    const peakVolume = System199.Math.max(1e-4, this.#volume * volumeScale);
     const oscillatorNode = audioContext.createOscillator();
     oscillatorNode.type = waveform;
     oscillatorNode.frequency.setValueAtTime(frequency, startTime);
     const gainNode = audioContext.createGain();
     gainNode.gain.setValueAtTime(1e-4, startTime);
     gainNode.gain.linearRampToValueAtTime(peakVolume, startTime + attackSeconds);
-    gainNode.gain.setValueAtTime(peakVolume, System198.Math.max(startTime + attackSeconds, endTime - releaseSeconds));
+    gainNode.gain.setValueAtTime(peakVolume, System199.Math.max(startTime + attackSeconds, endTime - releaseSeconds));
     gainNode.gain.exponentialRampToValueAtTime(1e-4, endTime);
     oscillatorNode.connect(gainNode);
     gainNode.connect(audioContext.destination);
@@ -80607,7 +81341,7 @@ var BeepPlayer = class extends Object2 {
     }
   }
   setVolume(volume) {
-    this.#volume = System198.Math.max(0, System198.Math.min(1, volume));
+    this.#volume = System199.Math.max(0, System199.Math.min(1, volume));
   }
   getVolume() {
     return this.#volume;
@@ -80619,7 +81353,7 @@ var BeepPlayer = class extends Object2 {
     return this.#isMuted;
   }
 };
-var System199 = globalThis;
+var System200 = globalThis;
 var SoundEffectPool = class extends Object2 {
   static {
     __name(this, "SoundEffectPool");
@@ -80674,7 +81408,7 @@ var SoundEffectPool = class extends Object2 {
     }
   }
   setVolume(volume) {
-    this.#volume = System199.Number.isFinite(volume) ? System199.Math.max(0, System199.Math.min(1, volume)) : 1;
+    this.#volume = System200.Number.isFinite(volume) ? System200.Math.max(0, System200.Math.min(1, volume)) : 1;
     for (let index = 0; index < this.#playerList.length; ++index) {
       this.#playerList[index].setVolume(this.#playerVolumeList[index] * this.#volume);
     }
@@ -80689,7 +81423,7 @@ var SoundEffectPool = class extends Object2 {
     return this.#playerList.length;
   }
 };
-var System200 = globalThis;
+var System201 = globalThis;
 var EFFECT_VOICE_COUNT = 12;
 var CONTEXT_RESUME_RETRY_INTERVAL = 0.5;
 var VOLUME_SMOOTHING_SECONDS = 0.05;
@@ -80729,11 +81463,11 @@ var SoundSystem = class {
     this.#externalMuteProvider = null;
     this.#autoplayAllowedProvider = null;
     this.#audioManager = audioManager;
-    this.#soundById = new System200.Map();
-    this.#assetsById = new System200.Map();
+    this.#soundById = new System201.Map();
+    this.#assetsById = new System201.Map();
     this.addSounds(soundTable);
-    this.#lastPlayTimeById = new System200.Map();
-    this.#lastVariantById = new System200.Map();
+    this.#lastPlayTimeById = new System201.Map();
+    this.#lastVariantById = new System201.Map();
     this.#musicBus = null;
     this.#effectBus = null;
     this.#voices = [];
@@ -80741,21 +81475,21 @@ var SoundSystem = class {
     this.#musicFadeSeconds = 0;
     this.#isMusicResumed = false;
     this.#playingMusic = null;
-    this.#musicPositions = new System200.Map();
+    this.#musicPositions = new System201.Map();
     this.#musicVolume = 1;
     this.#musicScale = 1;
     this.#soundEffectVolume = 1;
     this.#isUserMuted = false;
-    this.#isPageHidden = System200.document.visibilityState === "hidden";
+    this.#isPageHidden = System201.document.visibilityState === "hidden";
     this.#isMuted = false;
     this.#isContextPaused = false;
-    const coarsePointerQuery = typeof System200.window.matchMedia === "function" ? System200.window.matchMedia("(pointer: coarse)") : null;
+    const coarsePointerQuery = typeof System201.window.matchMedia === "function" ? System201.window.matchMedia("(pointer: coarse)") : null;
     this.#isBlurMuteEnabled = coarsePointerQuery !== null && coarsePointerQuery.matches;
     this.#isWindowBlurred = false;
     this.#isAutoplayTried = false;
-    this.#lastContextResumeTime = System200.Number.NEGATIVE_INFINITY;
-    System200.document.addEventListener("visibilitychange", () => {
-      this.#isPageHidden = System200.document.visibilityState === "hidden";
+    this.#lastContextResumeTime = System201.Number.NEGATIVE_INFINITY;
+    System201.document.addEventListener("visibilitychange", () => {
+      this.#isPageHidden = System201.document.visibilityState === "hidden";
       const isPageHidden = this.isPageHidden();
       if (!isPageHidden) {
         this.#isWindowBlurred = false;
@@ -80763,7 +81497,7 @@ var SoundSystem = class {
       this.applyMute();
       this.applyContextPause();
     });
-    System200.window.addEventListener("blur", () => {
+    System201.window.addEventListener("blur", () => {
       if (!this.isBlurMuteEnabled()) {
         return;
       }
@@ -80779,8 +81513,8 @@ var SoundSystem = class {
       this.applyMute();
       this.applyContextPause();
     }, "clearWindowBlurred");
-    System200.window.addEventListener("focus", clearWindowBlurred);
-    System200.window.addEventListener("pointerdown", clearWindowBlurred);
+    System201.window.addEventListener("focus", clearWindowBlurred);
+    System201.window.addEventListener("pointerdown", clearWindowBlurred);
   }
   addSounds(soundTable) {
     for (const soundRow of soundTable) {
@@ -80875,7 +81609,7 @@ var SoundSystem = class {
     const effectLoads = effectRows.map((soundRow) => {
       return this.loadSound(soundRow);
     });
-    await System200.Promise.all(effectLoads);
+    await System201.Promise.all(effectLoads);
     for (const musicRow of musicRows) {
       await this.loadSound(musicRow);
     }
@@ -80898,7 +81632,7 @@ var SoundSystem = class {
         console.warn("[sound] \uC18C\uB9AC\uB97C \uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. " + path, error);
       }
     });
-    await System200.Promise.all(loads);
+    await System201.Promise.all(loads);
   }
   setMusicVolume(volume) {
     this.#musicVolume = clampVolume(volume);
@@ -80922,7 +81656,7 @@ var SoundSystem = class {
       return;
     }
     this.#musicId = soundId;
-    this.#musicFadeSeconds = System200.Math.max(0, fadeSeconds);
+    this.#musicFadeSeconds = System201.Math.max(0, fadeSeconds);
     this.#isMusicResumed = isResumed;
     this.update();
   }
@@ -80941,8 +81675,8 @@ var SoundSystem = class {
     if (effectVolume <= 1e-3) {
       return;
     }
-    const now = System200.performance.now() / 1e3;
-    const lastPlayTime = this.#lastPlayTimeById.has(soundId) ? this.#lastPlayTimeById.get(soundId) : System200.Number.NEGATIVE_INFINITY;
+    const now = System201.performance.now() / 1e3;
+    const lastPlayTime = this.#lastPlayTimeById.has(soundId) ? this.#lastPlayTimeById.get(soundId) : System201.Number.NEGATIVE_INFINITY;
     const minimumInterval = typeof soundRow.minimumInterval === "number" ? soundRow.minimumInterval : 0;
     if (now - lastPlayTime < minimumInterval) {
       return;
@@ -80964,12 +81698,12 @@ var SoundSystem = class {
     source.buffer = audioBuffer;
     const pitchVariation = typeof soundRow.pitchVariation === "number" ? soundRow.pitchVariation : 0;
     if (pitchVariation > 0) {
-      source.playbackRate.value = 1 + (System200.Math.random() * 2 - 1) * pitchVariation;
+      source.playbackRate.value = 1 + (System201.Math.random() * 2 - 1) * pitchVariation;
     }
     const gainNode = audioContext.createGain();
     gainNode.gain.value = effectVolume;
     source.connect(gainNode);
-    const clampedPan = System200.Math.max(-MAXIMUM_PAN, System200.Math.min(MAXIMUM_PAN, pan));
+    const clampedPan = System201.Math.max(-MAXIMUM_PAN, System201.Math.min(MAXIMUM_PAN, pan));
     if (clampedPan !== 0 && typeof audioContext.createStereoPanner === "function") {
       const pannerNode = audioContext.createStereoPanner();
       pannerNode.pan.value = clampedPan;
@@ -80989,7 +81723,7 @@ var SoundSystem = class {
     source.start(0);
     const playSeconds = typeof soundRow.playSeconds === "number" ? soundRow.playSeconds : 0;
     if (playSeconds > 0) {
-      const fadeOutSeconds = typeof soundRow.fadeOutSeconds === "number" ? System200.Math.max(0, soundRow.fadeOutSeconds) : 0;
+      const fadeOutSeconds = typeof soundRow.fadeOutSeconds === "number" ? System201.Math.max(0, soundRow.fadeOutSeconds) : 0;
       const fadeStartTime = audioContext.currentTime + playSeconds;
       gainNode.gain.setValueAtTime(effectVolume, fadeStartTime);
       gainNode.gain.linearRampToValueAtTime(0, fadeStartTime + fadeOutSeconds);
@@ -81010,7 +81744,7 @@ var SoundSystem = class {
     const candidates = loadedIndices.length > 1 ? loadedIndices.filter((assetIndex) => {
       return assetIndex !== lastIndex;
     }) : loadedIndices;
-    const pickedIndex = candidates[System200.Math.floor(System200.Math.random() * candidates.length)];
+    const pickedIndex = candidates[System201.Math.floor(System201.Math.random() * candidates.length)];
     this.#lastVariantById.set(soundId, pickedIndex);
     return assets[pickedIndex];
   }
@@ -81018,7 +81752,7 @@ var SoundSystem = class {
     const matchingVoices = this.#voices.filter((voice) => {
       return soundId === "" || voice.soundId === soundId;
     });
-    const removeCount = matchingVoices.length - System200.Math.max(0, keepCount);
+    const removeCount = matchingVoices.length - System201.Math.max(0, keepCount);
     for (let voiceIndex = 0; voiceIndex < removeCount; ++voiceIndex) {
       this.stopVoice(matchingVoices[voiceIndex]);
     }
@@ -81042,7 +81776,7 @@ var SoundSystem = class {
       return;
     }
     const audioContext = this.getAudioManager().getAudioContext();
-    const clampedFadeSeconds = System200.Math.max(0, fadeSeconds);
+    const clampedFadeSeconds = System201.Math.max(0, fadeSeconds);
     for (const voice of matchingVoices) {
       if (clampedFadeSeconds <= 0 || audioContext === null || audioContext === void 0) {
         this.stopVoice(voice);
@@ -81089,7 +81823,7 @@ var SoundSystem = class {
     if (audioContext === null || isContextPaused || audioContext.state === "running") {
       return;
     }
-    const now = System200.performance.now() / 1e3;
+    const now = System201.performance.now() / 1e3;
     const lastContextResumeTime = this.getLastContextResumeTime();
     if (now - lastContextResumeTime < CONTEXT_RESUME_RETRY_INTERVAL) {
       return;
@@ -81257,7 +81991,7 @@ var SoundSystem = class {
     if (playingMusic.player !== null) {
       const player = playingMusic.player;
       const gainNode = playingMusic.gain;
-      System200.setTimeout(() => {
+      System201.setTimeout(() => {
         player.stop();
         player.setAudioAsset(null);
         gainNode.disconnect();
@@ -81271,7 +82005,7 @@ var SoundSystem = class {
   }
 };
 function readSoundPaths(soundRow) {
-  if (System200.Array.isArray(soundRow.paths)) {
+  if (System201.Array.isArray(soundRow.paths)) {
     return soundRow.paths;
   }
   if (typeof soundRow.path === "string") {
@@ -81281,17 +82015,17 @@ function readSoundPaths(soundRow) {
 }
 __name(readSoundPaths, "readSoundPaths");
 function readSoundRowLoadType(soundRow) {
-  if (System200.Object.values(AudioLoadType).includes(soundRow.loadType)) {
+  if (System201.Object.values(AudioLoadType).includes(soundRow.loadType)) {
     return soundRow.loadType;
   }
   return soundRow.isMusic ? AudioLoadType.streaming : AudioLoadType.decompressOnLoad;
 }
 __name(readSoundRowLoadType, "readSoundRowLoadType");
 function clampVolume(volume) {
-  if (typeof volume !== "number" || !System200.Number.isFinite(volume)) {
+  if (typeof volume !== "number" || !System201.Number.isFinite(volume)) {
     return 0;
   }
-  return System200.Math.max(0, System200.Math.min(1, volume));
+  return System201.Math.max(0, System201.Math.min(1, volume));
 }
 __name(clampVolume, "clampVolume");
 function readSoundRowVolume(soundRow) {
@@ -81309,7 +82043,7 @@ function readSoundSystem() {
   return currentSoundSystem;
 }
 __name(readSoundSystem, "readSoundSystem");
-var System201 = globalThis;
+var System202 = globalThis;
 var ScreenEffectType = { lensDistortion: "lensDistortion", bulge: "bulge", swirl: "swirl", kaleidoscope: "kaleidoscope", mirror: "mirror", ripple: "ripple", heatHaze: "heatHaze", jitter: "jitter", doubleVision: "doubleVision", pixelate: "pixelate", shockwave: "shockwave", wave: "wave", motionBlur: "motionBlur", zoomBlur: "zoomBlur", blur: "blur", gaussianBlur: "gaussianBlur", tiltShift: "tiltShift", godRays: "godRays", bloom: "bloom", anamorphic: "anamorphic", glitch: "glitch", vhs: "vhs", chromatic: "chromatic", whiteBalance: "whiteBalance", liftGammaGain: "liftGammaGain", colorGrade: "colorGrade", hueShift: "hueShift", splitToning: "splitToning", tonemap: "tonemap", gradientMap: "gradientMap", sepia: "sepia", grayscale: "grayscale", posterize: "posterize", dither: "dither", halftone: "halftone", sharpen: "sharpen", edgeDetect: "edgeDetect", oldFilm: "oldFilm", nightVision: "nightVision", invert: "invert", scanline: "scanline", grain: "grain", rain: "rain", fog: "fog", vignette: "vignette", spotlight: "spotlight", speedLines: "speedLines", letterbox: "letterbox", pixelDissolve: "pixelDissolve", wipe: "wipe", irisWipe: "irisWipe", diamondWipe: "diamondWipe", clockWipe: "clockWipe", blinds: "blinds", checkerWipe: "checkerWipe", noiseFade: "noiseFade", burn: "burn", tvOff: "tvOff", fade: "fade" };
 var EFFECT_ORDER = ["lensDistortion", "bulge", "swirl", "kaleidoscope", "mirror", "ripple", "heatHaze", "jitter", "doubleVision", "pixelate", "shockwave", "wave", "motionBlur", "zoomBlur", "blur", "gaussianBlur", "tiltShift", "godRays", "bloom", "anamorphic", "glitch", "vhs", "chromatic", "whiteBalance", "liftGammaGain", "colorGrade", "hueShift", "splitToning", "tonemap", "gradientMap", "sepia", "grayscale", "posterize", "dither", "halftone", "sharpen", "edgeDetect", "oldFilm", "nightVision", "invert", "scanline", "grain", "rain", "fog", "vignette", "spotlight", "speedLines", "letterbox", "pixelDissolve", "wipe", "irisWipe", "diamondWipe", "clockWipe", "blinds", "checkerWipe", "noiseFade", "burn", "tvOff", "fade"];
 var DEFAULT_PARAMETER_TABLE2 = { lensDistortion: [0.35, 0, 0, 0], bulge: [0.5, 0.5, 0.5, 0.5], swirl: [0.5, 0.5, 0.6, 0.5], kaleidoscope: [6, 0, 0, 0], mirror: [0, 0, 0, 0], ripple: [0.5, 0.5, 40, 6], heatHaze: [6, 1.5, 0, 0], jitter: [8, 24, 0, 0], doubleVision: [0.02, 3, 0, 0], pixelate: [12, 0, 0, 0], shockwave: [0.5, 0.5, 0, 0.1], wave: [18, 4, 0, 0], motionBlur: [0, 24, 0, 0], zoomBlur: [0.5, 0.5, 0.35, 0], blur: [4, 0, 0, 0], gaussianBlur: [4, 0, 0, 0], tiltShift: [0.5, 0.18, 6, 0], godRays: [0.5, 0.35, 0.6, 0.94], bloom: [0.65, 1.2, 4, 0], anamorphic: [0.75, 1.5, 24, 0], glitch: [20, 10, 0.08, 0], vhs: [0.01, 0.35, 0, 0], chromatic: [1, 0, 0, 0], whiteBalance: [0.4, 0, 0, 0], liftGammaGain: [0, 1, 1, 0], colorGrade: [1, 1, 1, 0], hueShift: [1, 0, 0, 0], splitToning: [0.1, 0.15, 0.45, 0.5], tonemap: [1, 0, 0, 0], gradientMap: [0.05, 0.03, 0.2, 0], sepia: [0, 0, 0, 0], grayscale: [0, 0, 0, 0], posterize: [5, 0, 0, 0], dither: [4, 2, 0, 0], halftone: [6, 0, 0, 0], sharpen: [0, 0, 0, 0], edgeDetect: [0, 0, 0, 0], oldFilm: [0, 0, 0, 0], nightVision: [0, 0, 0, 0], invert: [0, 0, 0, 0], scanline: [0.15, 0.5, 0, 0], grain: [0, 0, 0, 0], rain: [90, 8, 1.6, 0], fog: [0.35, 1, 0, 0], vignette: [0.45, 1.1, 0, 0], spotlight: [0.5, 0.5, 0.25, 0.2], speedLines: [0.5, 0.5, 14, 6], letterbox: [0.12, 0, 0, 0], pixelDissolve: [24, 0, 0, 0], wipe: [1, 0, 0.05, 0], irisWipe: [0.5, 0.5, 0.05, 0], diamondWipe: [0.05, 0, 0, 0], clockWipe: [0.02, 0, 0, 0], blinds: [10, 0.05, 0, 0], checkerWipe: [10, 0, 0, 0], noiseFade: [5, 0.2, 0, 0], burn: [5, 0.06, 0, 0], tvOff: [0, 0, 0, 0], fade: [0, 0, 0, 0] };
@@ -81844,8 +82578,8 @@ var ScreenEffect = class extends Object2 {
   constructor() {
     super();
     this.#webGL2RenderingContext = null;
-    this.#passTable = new System201.Map();
-    this.#effectTable = new System201.Map();
+    this.#passTable = new System202.Map();
+    this.#effectTable = new System202.Map();
     this.#sceneTarget = null;
     this.#pingTarget = null;
     this.#pongTarget = null;
@@ -81865,7 +82599,7 @@ var ScreenEffect = class extends Object2 {
     }
   }
   setRegion(x, y, width, height, cornerRadius = 0) {
-    this.#region = { x, y, width, height, cornerRadius: System201.Math.max(0, cornerRadius) };
+    this.#region = { x, y, width, height, cornerRadius: System202.Math.max(0, cornerRadius) };
   }
   clearRegion() {
     this.#region = null;
@@ -81899,10 +82633,10 @@ var ScreenEffect = class extends Object2 {
     let regionHeight = bufferHeight;
     let cornerRadius = 0;
     if (this.#region) {
-      regionX = System201.Math.max(0, System201.Math.round(this.#region.x));
-      regionY = System201.Math.max(0, System201.Math.round(this.#region.y));
-      regionWidth = System201.Math.min(bufferWidth - regionX, System201.Math.round(this.#region.width));
-      regionHeight = System201.Math.min(bufferHeight - regionY, System201.Math.round(this.#region.height));
+      regionX = System202.Math.max(0, System202.Math.round(this.#region.x));
+      regionY = System202.Math.max(0, System202.Math.round(this.#region.y));
+      regionWidth = System202.Math.min(bufferWidth - regionX, System202.Math.round(this.#region.width));
+      regionHeight = System202.Math.min(bufferHeight - regionY, System202.Math.round(this.#region.height));
       cornerRadius = this.#region.cornerRadius;
     }
     if (regionWidth <= 0 || regionHeight <= 0) {
@@ -82067,8 +82801,8 @@ var ScreenEffect = class extends Object2 {
     destroyRenderTarget(webGL2RenderingContext, this.#pongTarget);
     destroyRenderTarget(webGL2RenderingContext, this.#halfTargetA);
     destroyRenderTarget(webGL2RenderingContext, this.#halfTargetB);
-    const halfWidth = System201.Math.max(1, System201.Math.round(width / 2));
-    const halfHeight = System201.Math.max(1, System201.Math.round(height / 2));
+    const halfWidth = System202.Math.max(1, System202.Math.round(width / 2));
+    const halfHeight = System202.Math.max(1, System202.Math.round(height / 2));
     this.#sceneTarget = createRenderTarget(webGL2RenderingContext, width, height, false, true);
     this.#pingTarget = createRenderTarget(webGL2RenderingContext, width, height, false);
     this.#pongTarget = createRenderTarget(webGL2RenderingContext, width, height, false);
@@ -82160,7 +82894,7 @@ var ScreenEffect = class extends Object2 {
       return;
     }
     if (memberName === "") {
-      const strength = System201.Number(value);
+      const strength = System202.Number(value);
       effectState.strength = strength;
       effectState.isEnabled = strength > 0;
       return;
@@ -82173,7 +82907,7 @@ var ScreenEffect = class extends Object2 {
       effectState.isEnabled = value === true || value === "true";
       return;
     }
-    this.setParameter(effectType, memberName, System201.Number(value));
+    this.setParameter(effectType, memberName, System202.Number(value));
   }
   getTime() {
     return this.#time;
@@ -82210,7 +82944,7 @@ var ScreenEffect = class extends Object2 {
     super.destroy();
   }
 };
-var System202 = globalThis;
+var System203 = globalThis;
 var TIMELINE_EASING_DIRECTION_FUNCTION_NAMES = { in: "easeIn", out: "easeOut", inOut: "easeInOut" };
 var TIMELINE_EASING_NAMES = (() => {
   const nameList = ["linear", "step", "bezier"];
@@ -82222,8 +82956,8 @@ var TIMELINE_EASING_NAMES = (() => {
   return nameList;
 })();
 function createBezierEasing(x1, y1, x2, y2) {
-  const clampedX1 = System202.Math.max(0, System202.Math.min(1, x1));
-  const clampedX2 = System202.Math.max(0, System202.Math.min(1, x2));
+  const clampedX1 = System203.Math.max(0, System203.Math.min(1, x1));
+  const clampedX2 = System203.Math.max(0, System203.Math.min(1, x2));
   const sampleCurve = __name((t, p1, p2) => {
     const oneMinus = 1 - t;
     return 3 * oneMinus * oneMinus * t * p1 + 3 * oneMinus * t * t * p2 + t * t * t;
@@ -82242,15 +82976,15 @@ function createBezierEasing(x1, y1, x2, y2) {
     let t = progress;
     for (let iteration = 0; iteration < 8; ++iteration) {
       const error = sampleCurve(t, clampedX1, clampedX2) - progress;
-      if (System202.Math.abs(error) < 1e-5) {
+      if (System203.Math.abs(error) < 1e-5) {
         break;
       }
       const derivative = sampleDerivative(t, clampedX1, clampedX2);
-      if (System202.Math.abs(derivative) < 1e-6) {
+      if (System203.Math.abs(derivative) < 1e-6) {
         break;
       }
       t -= error / derivative;
-      t = System202.Math.max(0, System202.Math.min(1, t));
+      t = System203.Math.max(0, System203.Math.min(1, t));
     }
     return sampleCurve(t, y1, y2);
   };
@@ -82264,7 +82998,7 @@ function resolveTimelineEasing(easingName, curve = null) {
     return (progress) => 0;
   }
   if (easingName === "bezier") {
-    const controlPoints = System202.Array.isArray(curve) && curve.length >= 4 ? curve : [0.42, 0, 0.58, 1];
+    const controlPoints = System203.Array.isArray(curve) && curve.length >= 4 ? curve : [0.42, 0, 0.58, 1];
     return createBezierEasing(controlPoints[0], controlPoints[1], controlPoints[2], controlPoints[3]);
   }
   const separatorIndex = easingName.indexOf(".");
@@ -82283,15 +83017,15 @@ function resolveTimelineEasing(easingName, curve = null) {
 __name(resolveTimelineEasing, "resolveTimelineEasing");
 function parseTimelineColor(hexText) {
   const text = typeof hexText === "string" && hexText.startsWith("#") ? hexText.substring(1) : "ffffff";
-  const red = System202.parseInt(text.substring(0, 2), 16) / 255;
-  const green = System202.parseInt(text.substring(2, 4), 16) / 255;
-  const blue = System202.parseInt(text.substring(4, 6), 16) / 255;
-  const alpha = text.length >= 8 ? System202.parseInt(text.substring(6, 8), 16) / 255 : 1;
-  return [System202.Number.isFinite(red) ? red : 1, System202.Number.isFinite(green) ? green : 1, System202.Number.isFinite(blue) ? blue : 1, System202.Number.isFinite(alpha) ? alpha : 1];
+  const red = System203.parseInt(text.substring(0, 2), 16) / 255;
+  const green = System203.parseInt(text.substring(2, 4), 16) / 255;
+  const blue = System203.parseInt(text.substring(4, 6), 16) / 255;
+  const alpha = text.length >= 8 ? System203.parseInt(text.substring(6, 8), 16) / 255 : 1;
+  return [System203.Number.isFinite(red) ? red : 1, System203.Number.isFinite(green) ? green : 1, System203.Number.isFinite(blue) ? blue : 1, System203.Number.isFinite(alpha) ? alpha : 1];
 }
 __name(parseTimelineColor, "parseTimelineColor");
 function composeTimelineColor(channels) {
-  const toByte = __name((value) => System202.Math.round(System202.Math.max(0, System202.Math.min(1, value)) * 255).toString(16).padStart(2, "0"), "toByte");
+  const toByte = __name((value) => System203.Math.round(System203.Math.max(0, System203.Math.min(1, value)) * 255).toString(16).padStart(2, "0"), "toByte");
   return "#" + toByte(channels[0]) + toByte(channels[1]) + toByte(channels[2]) + toByte(channels[3] === void 0 ? 1 : channels[3]);
 }
 __name(composeTimelineColor, "composeTimelineColor");
@@ -82333,7 +83067,7 @@ var TIMELINE_PROPERTY_DEFINITIONS = { x: { kind: "number", label: "X", apply: __
 }, "apply") }, rotation: { kind: "number", label: "Rotation", apply: __name((node, value) => {
   node.setLocalRotation(value);
 }, "apply") }, opacity: { kind: "number", label: "Opacity", apply: __name((node, value) => {
-  node.setLocalOpacity(System202.Math.max(0, System202.Math.min(1, value)));
+  node.setLocalOpacity(System203.Math.max(0, System203.Math.min(1, value)));
 }, "apply") }, visible: { kind: "boolean", label: "Visible", apply: __name((node, value) => {
   node.setActive(value === true || value === "true");
 }, "apply") }, color: { kind: "color", label: "Color", apply: __name((node, value) => {
@@ -82346,22 +83080,22 @@ var TIMELINE_PROPERTY_DEFINITIONS = { x: { kind: "number", label: "X", apply: __
 }, "apply") }, number: { kind: "number", label: "Number", apply: __name((node, value) => {
   const textComponent = node.getComponent(Text);
   if (textComponent) {
-    textComponent.setText(String(System202.Math.round(value)));
+    textComponent.setText(String(System203.Math.round(value)));
   }
 }, "apply") }, fontSize: { kind: "number", label: "Font Size", apply: __name((node, value) => {
   const textComponent = node.getComponent(Text);
   if (textComponent) {
-    textComponent.setFontSize(System202.Math.round(value));
+    textComponent.setFontSize(System203.Math.round(value));
   }
 }, "apply") }, visibleCharacters: { kind: "number", label: "Visible Characters", apply: __name((node, value) => {
   const textComponent = node.getComponent(Text);
   if (textComponent) {
-    textComponent.setVisibleCharacterCount(System202.Math.round(value));
+    textComponent.setVisibleCharacterCount(System203.Math.round(value));
   }
 }, "apply") }, frame: { kind: "number", label: "Frame", apply: __name((node, value) => {
   const sprite = node.getComponent(ShaderSprite);
   if (sprite) {
-    applySpriteFrame(sprite, System202.Math.round(value));
+    applySpriteFrame(sprite, System203.Math.round(value));
   }
 }, "apply") }, effect: { kind: "number", label: "Effect Progress", apply: __name((node, value) => {
   const sprite = node.getComponent(ShaderSprite);
@@ -82369,8 +83103,8 @@ var TIMELINE_PROPERTY_DEFINITIONS = { x: { kind: "number", label: "X", apply: __
     sprite.setEffectProgress(value);
   }
 }, "apply") }, event: { kind: "string", label: "Event", apply: null } };
-var spriteFrameGridTable = new System202.WeakMap();
-var soundPlayerTable = new System202.WeakMap();
+var spriteFrameGridTable = new System203.WeakMap();
+var soundPlayerTable = new System203.WeakMap();
 var timelineAudioManager = null;
 function applySpriteFrame(sprite, frameIndex) {
   const image = sprite.getImage();
@@ -82385,7 +83119,7 @@ function applySpriteFrame(sprite, frameIndex) {
   const frameWidth = image.width / gridColumns;
   const frameHeight = image.height / gridRows;
   const column = wrappedIndex % gridColumns;
-  const row = System202.Math.floor(wrappedIndex / gridColumns);
+  const row = System203.Math.floor(wrappedIndex / gridColumns);
   sprite.setImageRect(Rect.create(column * frameWidth, row * frameHeight, frameWidth, frameHeight));
 }
 __name(applySpriteFrame, "applySpriteFrame");
@@ -82431,7 +83165,7 @@ var Timeline = class _Timeline extends Object2 {
     this.#description = null;
     this.#compiledTracks = [];
     this.#compiledMarkers = [];
-    this.#targetTable = new System202.Map();
+    this.#targetTable = new System203.Map();
     this.#targetResolver = null;
     this.#eventHandler = null;
     this.#markerHandler = null;
@@ -82441,22 +83175,22 @@ var Timeline = class _Timeline extends Object2 {
     this.#isPlaying = false;
     this.#isDirty = true;
     this.#particleSystems = [];
-    this.#particleFreeRunSet = new System202.Set();
+    this.#particleFreeRunSet = new System203.Set();
     this.setDescription(description ? description : _Timeline.createEmptyDescription());
   }
   static createEmptyDescription() {
     return { name: "Timeline", duration: 3, frameRate: 30, loop: true, stage: { width: 960, height: 540, backgroundColor: "#101114ff", nodes: [] }, tracks: [], markers: [] };
   }
   static async loadFromUrl(url) {
-    const response = await System202.fetch(url);
+    const response = await System203.fetch(url);
     if (!isResponseSuccess(response, url)) {
-      throw new System202.Error(`Timeline: HTTP ${response.status}: ${url}`);
+      throw new System203.Error(`Timeline: HTTP ${response.status}: ${url}`);
     }
     const description = await response.json();
     return new _Timeline(description);
   }
   static loadFromText(text) {
-    const description = System202.JSON.parse(text);
+    const description = System203.JSON.parse(text);
     return new _Timeline(description);
   }
   static createFromJsonAsset(jsonAsset) {
@@ -82464,7 +83198,7 @@ var Timeline = class _Timeline extends Object2 {
     if (!isLoaded || !jsonAsset.data) {
       return null;
     }
-    const description = System202.structuredClone(jsonAsset.data);
+    const description = System203.structuredClone(jsonAsset.data);
     return new _Timeline(description);
   }
   setDescription(description) {
@@ -82472,13 +83206,13 @@ var Timeline = class _Timeline extends Object2 {
     if (!this.#description.stage) {
       this.#description.stage = { width: 960, height: 540, backgroundColor: "#101114ff", nodes: [] };
     }
-    if (!System202.Array.isArray(this.#description.stage.nodes)) {
+    if (!System203.Array.isArray(this.#description.stage.nodes)) {
       this.#description.stage.nodes = [];
     }
-    if (!System202.Array.isArray(this.#description.tracks)) {
+    if (!System203.Array.isArray(this.#description.tracks)) {
       this.#description.tracks = [];
     }
-    if (!System202.Array.isArray(this.#description.markers)) {
+    if (!System203.Array.isArray(this.#description.markers)) {
       this.#description.markers = [];
     }
     this.invalidate();
@@ -82493,7 +83227,7 @@ var Timeline = class _Timeline extends Object2 {
     this.#compiledTracks = [];
     for (const track of this.#description.tracks) {
       const definition = TIMELINE_PROPERTY_DEFINITIONS[track.property];
-      const keys = System202.Array.isArray(track.keys) ? track.keys.slice() : [];
+      const keys = System203.Array.isArray(track.keys) ? track.keys.slice() : [];
       keys.sort((left, right) => left.time - right.time);
       const target = this.resolveTarget(track.target);
       const kind = definition ? definition.kind : typeof (keys.length > 0 ? keys[0].value : 0) === "number" ? "number" : "string";
@@ -82506,8 +83240,8 @@ var Timeline = class _Timeline extends Object2 {
   }
   collectParticleSystems() {
     this.#particleSystems = [];
-    this.#particleFreeRunSet = new System202.Set();
-    const eventTargetSet = new System202.Set();
+    this.#particleFreeRunSet = new System203.Set();
+    const eventTargetSet = new System203.Set();
     for (const compiledTrack of this.#compiledTracks) {
       if (compiledTrack.track.property === "event" && compiledTrack.target) {
         eventTargetSet.add(compiledTrack.target);
@@ -82568,7 +83302,7 @@ var Timeline = class _Timeline extends Object2 {
       }
     }
     eventList.sort((left, right) => left.time - right.time);
-    const stepSeconds = System202.Math.max(1 / 60, time / 600);
+    const stepSeconds = System203.Math.max(1 / 60, time / 600);
     let currentTime = 0;
     for (const eventEntry of eventList) {
       currentTime = this.advanceParticlesTo(currentTime, eventEntry.time, stepSeconds);
@@ -82578,7 +83312,7 @@ var Timeline = class _Timeline extends Object2 {
   }
   advanceParticlesTo(currentTime, targetTime, stepSeconds) {
     while (currentTime < targetTime - 1e-6) {
-      const stepDelta = System202.Math.min(stepSeconds, targetTime - currentTime);
+      const stepDelta = System203.Math.min(stepSeconds, targetTime - currentTime);
       this.simulateParticles(stepDelta);
       currentTime += stepDelta;
     }
@@ -82620,7 +83354,7 @@ var Timeline = class _Timeline extends Object2 {
     this.invalidate();
   }
   buildStage(parentNode, imageResolver = null) {
-    const nodeTable = new System202.Map();
+    const nodeTable = new System203.Map();
     const nodeDescriptions = this.#description.stage.nodes;
     const createdList = [];
     for (const nodeDescription of nodeDescriptions) {
@@ -82653,14 +83387,14 @@ var Timeline = class _Timeline extends Object2 {
     return false;
   }
   static createStageNode(nodeDescription, imageResolver = null) {
-    const description = System202.Object.assign({}, TIMELINE_NODE_DEFAULTS, nodeDescription);
+    const description = System203.Object.assign({}, TIMELINE_NODE_DEFAULTS, nodeDescription);
     const node = new WorldNode();
     node.setName(description.name);
     _Timeline.applyStageNodeDescription(node, description, imageResolver);
     return node;
   }
   static applyStageNodeDescription(node, nodeDescription, imageResolver = null) {
-    const description = System202.Object.assign({}, TIMELINE_NODE_DEFAULTS, nodeDescription);
+    const description = System203.Object.assign({}, TIMELINE_NODE_DEFAULTS, nodeDescription);
     node.setPivot(Vector2.create(description.pivotX, description.pivotY));
     node.setAnchor(Pivot.topLeft.clone());
     node.setContentSize(Vector2.create(description.width, description.height));
@@ -82675,13 +83409,13 @@ var Timeline = class _Timeline extends Object2 {
       paintComponent.setRoundSize(description.roundSize);
     } else if (description.type === "sprite") {
       const sprite = node.getOrAddComponent(ShaderSprite);
-      spriteFrameGridTable.set(sprite, { columns: System202.Math.max(1, description.frameColumns), rows: System202.Math.max(1, description.frameRows) });
+      spriteFrameGridTable.set(sprite, { columns: System203.Math.max(1, description.frameColumns), rows: System203.Math.max(1, description.frameRows) });
       let image = null;
       if (description.image && imageResolver) {
         image = imageResolver(description.image);
       }
       if (!image && description.image && description.image.startsWith("data:")) {
-        image = new System202.Image();
+        image = new System203.Image();
         image.onload = () => {
           applySpriteFrame(sprite, description.frame);
         };
@@ -82768,7 +83502,7 @@ var Timeline = class _Timeline extends Object2 {
     this.seek(0);
   }
   seek(time) {
-    this.#time = System202.Math.max(0, System202.Math.min(this.getDuration(), time));
+    this.#time = System203.Math.max(0, System203.Math.min(this.getDuration(), time));
     this.evaluate(this.#time);
     this.resimulateParticles(this.#time);
   }
@@ -82859,8 +83593,8 @@ var Timeline = class _Timeline extends Object2 {
           particleSystem.stop(true);
         } else if (eventName.startsWith("emit")) {
           const separatorIndex = eventName.indexOf(":");
-          const emitCount = separatorIndex >= 0 ? System202.Number(eventName.substring(separatorIndex + 1)) : 30;
-          particleSystem.emit(System202.Number.isFinite(emitCount) ? emitCount : 30);
+          const emitCount = separatorIndex >= 0 ? System203.Number(eventName.substring(separatorIndex + 1)) : 30;
+          particleSystem.emit(System203.Number.isFinite(emitCount) ? emitCount : 30);
         }
       }
     }
@@ -82914,7 +83648,7 @@ var Timeline = class _Timeline extends Object2 {
     }
     const easingFunction = resolveTimelineEasing(fromKey.easing, fromKey.curve);
     const progress = (time - fromKey.time) / segmentDuration;
-    const easedProgress = easingFunction(System202.Math.max(0, System202.Math.min(1, progress)));
+    const easedProgress = easingFunction(System203.Math.max(0, System203.Math.min(1, progress)));
     return interpolateValue(kind, fromKey.value, toKey.value, easedProgress);
   }
   static sampleTrack(track, time) {
@@ -82942,12 +83676,12 @@ var Timeline = class _Timeline extends Object2 {
     return this.#description.loop === true;
   }
   getDuration() {
-    const duration = System202.Number(this.#description.duration);
-    return System202.Number.isFinite(duration) && duration > 0 ? duration : 0;
+    const duration = System203.Number(this.#description.duration);
+    return System203.Number.isFinite(duration) && duration > 0 ? duration : 0;
   }
   getFrameRate() {
-    const frameRate = System202.Number(this.#description.frameRate);
-    return System202.Number.isFinite(frameRate) && frameRate > 0 ? frameRate : 30;
+    const frameRate = System203.Number(this.#description.frameRate);
+    return System203.Number.isFinite(frameRate) && frameRate > 0 ? frameRate : 30;
   }
   setEventHandler(eventHandler) {
     this.#eventHandler = eventHandler;
@@ -82959,11 +83693,11 @@ var Timeline = class _Timeline extends Object2 {
     this.#completeHandler = completeHandler;
   }
 };
-var System203 = globalThis;
+var System204 = globalThis;
 var DEFAULT_SIZE = 0.5;
 var DEFAULT_TRANSITION_MARGIN = 0.05;
 var DEFAULT_CROSS_FADE_DURATION = 0.5;
-var LodFadeMode = System203.Object.freeze({ none: "none", crossFade: "crossFade" });
+var LodFadeMode = System204.Object.freeze({ none: "none", crossFade: "crossFade" });
 function readEyeDistance(camera, referencePoint) {
   const eyePosition = camera.getEyePosition();
   return readHypot(referencePoint.x - eyePosition.x, referencePoint.y - eyePosition.y, referencePoint.z - eyePosition.z);
@@ -82972,12 +83706,12 @@ __name(readEyeDistance, "readEyeDistance");
 function readScreenRelativeHeight(camera, distance, size, lodBias) {
   const projectionMatrix = camera.getProjectionMatrix();
   const projectionElements = projectionMatrix.getElements();
-  const projectionScale = System203.Math.abs(projectionElements[5]);
+  const projectionScale = System204.Math.abs(projectionElements[5]);
   if (camera.isOrthographic()) {
     return size * projectionScale * lodBias;
   }
   if (distance <= 0) {
-    return System203.Infinity;
+    return System204.Infinity;
   }
   return size * projectionScale / distance * lodBias;
 }
@@ -83079,7 +83813,7 @@ var LodGroup = class {
     return this.#referencePoint;
   }
   setSize(size) {
-    if (!(size >= 0) || size === System203.Infinity) {
+    if (!(size >= 0) || size === System204.Infinity) {
       return;
     }
     this.#size = size;
@@ -83096,7 +83830,7 @@ var LodGroup = class {
     const scaleX = readHypot(elements[0], elements[1], elements[2]);
     const scaleY = readHypot(elements[4], elements[5], elements[6]);
     const scaleZ = readHypot(elements[8], elements[9], elements[10]);
-    const maximumScale = System203.Math.max(scaleX, scaleY, scaleZ);
+    const maximumScale = System204.Math.max(scaleX, scaleY, scaleZ);
     this.setReferencePoint(centerX, centerY, centerZ);
     this.setSize(mesh.boundingRadius * maximumScale);
   }
@@ -83114,7 +83848,7 @@ var LodGroup = class {
       this.#forcedLevel = -1;
       return;
     }
-    this.#forcedLevel = System203.Math.floor(levelIndex);
+    this.#forcedLevel = System204.Math.floor(levelIndex);
   }
   getForcedLevel() {
     return this.#forcedLevel;
@@ -83133,7 +83867,7 @@ var LodGroup = class {
     return this.#fadeMode;
   }
   setCrossFadeDuration(seconds2) {
-    if (!(seconds2 >= 0) || seconds2 === System203.Infinity) {
+    if (!(seconds2 >= 0) || seconds2 === System204.Infinity) {
       return;
     }
     this.#crossFadeDuration = seconds2;
@@ -83159,7 +83893,7 @@ var LodGroup = class {
     return levelIndex === currentLevel ? 1 : 0;
   }
   update(camera) {
-    const engine = System203.vanillaEngine;
+    const engine = System204.vanillaEngine;
     let lodBias = 1;
     let frameNumber = -1;
     if (engine !== void 0 && engine !== null) {
@@ -83176,7 +83910,7 @@ var LodGroup = class {
       level = selectLevel(this.#levelList, this.#screenRelativeHeight, this.#currentLevel, this.#transitionMargin);
     }
     if (this.#forcedLevel >= 0) {
-      level = System203.Math.min(this.#forcedLevel, this.#levelList.length);
+      level = System204.Math.min(this.#forcedLevel, this.#levelList.length);
     }
     this.updateFade(level, engine);
     this.applyLevel(level, this.#fadingLevel);
@@ -83211,7 +83945,7 @@ var LodGroup = class {
     if (this.#fadingLevel < 0 || !(duration > 0)) {
       return 1;
     }
-    return System203.Math.min(System203.Math.max((time - this.#fadeStartTime) / duration, 0), 1);
+    return System204.Math.min(System204.Math.max((time - this.#fadeStartTime) / duration, 0), 1);
   }
   applyLevel(level, fadingLevel) {
     const previousLevel = this.#currentLevel;
@@ -83270,7 +84004,7 @@ var LodGroup = class {
     return this.#screenRelativeHeight;
   }
 };
-var System204 = globalThis;
+var System205 = globalThis;
 var TERRAIN_MAXIMUM_LAYERS = 16;
 var TERRAIN_MAXIMUM_RESOLUTION = 4097;
 var WEIGHT_TOTAL = 255;
@@ -83281,11 +84015,11 @@ var NOISE_OCTAVE_COUNT = 4;
 var NOISE_GRADIENTS = [1, 0, -1, 0, 0, 1, 0, -1, 1, 1, -1, 1, 1, -1, -1, -1];
 var PAINT_MINIMUM_STRENGTH = 0.02;
 function clampUnit2(value) {
-  return System204.Math.min(System204.Math.max(value, 0), 1);
+  return System205.Math.min(System205.Math.max(value, 0), 1);
 }
 __name(clampUnit2, "clampUnit");
 function isTerrainResolution(resolution) {
-  if (!System204.Number.isInteger(resolution) || resolution < 3 || resolution > TERRAIN_MAXIMUM_RESOLUTION) {
+  if (!System205.Number.isInteger(resolution) || resolution < 3 || resolution > TERRAIN_MAXIMUM_RESOLUTION) {
     return false;
   }
   const cellCount = resolution - 1;
@@ -83293,13 +84027,13 @@ function isTerrainResolution(resolution) {
 }
 __name(isTerrainResolution, "isTerrainResolution");
 function readSliceCount(layerCount) {
-  return System204.Math.ceil(layerCount / 4);
+  return System205.Math.ceil(layerCount / 4);
 }
 __name(readSliceCount, "readSliceCount");
 function hashNoisePoint(column, row, seed) {
-  let hash = System204.Math.imul(column | 0, 668265261) ^ System204.Math.imul(row | 0, 374761393) ^ System204.Math.imul(seed | 0, 2654435761 | 0);
-  hash = System204.Math.imul(hash ^ hash >>> 15, 2246822507 | 0);
-  hash = System204.Math.imul(hash ^ hash >>> 13, 3266489909 | 0);
+  let hash = System205.Math.imul(column | 0, 668265261) ^ System205.Math.imul(row | 0, 374761393) ^ System205.Math.imul(seed | 0, 2654435761 | 0);
+  hash = System205.Math.imul(hash ^ hash >>> 15, 2246822507 | 0);
+  hash = System205.Math.imul(hash ^ hash >>> 13, 3266489909 | 0);
   return (hash ^ hash >>> 16) >>> 0;
 }
 __name(hashNoisePoint, "hashNoisePoint");
@@ -83309,8 +84043,8 @@ function readNoiseCorner(column, row, offsetX, offsetZ, seed) {
 }
 __name(readNoiseCorner, "readNoiseCorner");
 function readGradientNoise(x, z, seed) {
-  const column = System204.Math.floor(x);
-  const row = System204.Math.floor(z);
+  const column = System205.Math.floor(x);
+  const row = System205.Math.floor(z);
   const offsetX = x - column;
   const offsetZ = z - row;
   const blendX = offsetX * offsetX * offsetX * (offsetX * (offsetX * 6 - 15) + 10);
@@ -83337,14 +84071,14 @@ __name(readFractalNoise, "readFractalNoise");
 function readBrush(brush) {
   const strength = brush.strength !== void 0 ? brush.strength : 1;
   const falloff = brush.falloff !== void 0 ? brush.falloff : 0.5;
-  if (!System204.Number.isFinite(brush.x) || !System204.Number.isFinite(brush.z) || !(brush.radius > 0) || !System204.Number.isFinite(brush.radius) || !System204.Number.isFinite(strength) || !System204.Number.isFinite(falloff)) {
+  if (!System205.Number.isFinite(brush.x) || !System205.Number.isFinite(brush.z) || !(brush.radius > 0) || !System205.Number.isFinite(brush.radius) || !System205.Number.isFinite(strength) || !System205.Number.isFinite(falloff)) {
     return null;
   }
   return { x: brush.x, z: brush.z, radius: brush.radius, strength, falloff: clampUnit2(falloff) };
 }
 __name(readBrush, "readBrush");
 function readBrushMask(brush, deltaX, deltaZ) {
-  const distance = System204.Math.sqrt(deltaX * deltaX + deltaZ * deltaZ);
+  const distance = System205.Math.sqrt(deltaX * deltaX + deltaZ * deltaZ);
   if (distance >= brush.radius) {
     return 0;
   }
@@ -83357,10 +84091,10 @@ function readBrushMask(brush, deltaX, deltaZ) {
 }
 __name(readBrushMask, "readBrushMask");
 function createRegion(firstColumn, firstRow, lastColumn, lastRow, count) {
-  const column = System204.Math.max(firstColumn, 0);
-  const row = System204.Math.max(firstRow, 0);
-  const columnCount = System204.Math.min(lastColumn, count - 1) - column + 1;
-  const rowCount = System204.Math.min(lastRow, count - 1) - row + 1;
+  const column = System205.Math.max(firstColumn, 0);
+  const row = System205.Math.max(firstRow, 0);
+  const columnCount = System205.Math.min(lastColumn, count - 1) - column + 1;
+  const rowCount = System205.Math.min(lastRow, count - 1) - row + 1;
   if (!(columnCount > 0) || !(rowCount > 0)) {
     return null;
   }
@@ -83385,9 +84119,9 @@ var TerrainData = class _TerrainData extends Object {
     this.#depth = settings.depth;
     this.#layerCount = settings.layerCount;
     this.#weightResolution = settings.weightResolution;
-    this.#heights = new System204.Float32Array(settings.resolution * settings.resolution);
+    this.#heights = new System205.Float32Array(settings.resolution * settings.resolution);
     const texelCount = settings.weightResolution * settings.weightResolution;
-    this.#weights = new System204.Uint8Array(texelCount * 4 * readSliceCount(settings.layerCount));
+    this.#weights = new System205.Uint8Array(texelCount * 4 * readSliceCount(settings.layerCount));
     for (let texel = 0; texel < texelCount; ++texel) {
       this.#weights[texel * 4] = WEIGHT_TOTAL;
     }
@@ -83398,19 +84132,19 @@ var TerrainData = class _TerrainData extends Object {
     const depth = options.depth !== void 0 ? options.depth : 128;
     const layerCount = options.layerCount !== void 0 ? options.layerCount : 4;
     const weightResolution = options.weightResolution !== void 0 ? options.weightResolution : resolution - 1;
-    if (!isTerrainResolution(resolution) || !(width > 0) || !System204.Number.isFinite(width) || !(depth > 0) || !System204.Number.isFinite(depth)) {
+    if (!isTerrainResolution(resolution) || !(width > 0) || !System205.Number.isFinite(width) || !(depth > 0) || !System205.Number.isFinite(depth)) {
       return null;
     }
-    if (!System204.Number.isInteger(layerCount) || layerCount < 1 || layerCount > TERRAIN_MAXIMUM_LAYERS) {
+    if (!System205.Number.isInteger(layerCount) || layerCount < 1 || layerCount > TERRAIN_MAXIMUM_LAYERS) {
       return null;
     }
-    if (!System204.Number.isInteger(weightResolution) || weightResolution < 1 || weightResolution > TERRAIN_MAXIMUM_RESOLUTION) {
+    if (!System205.Number.isInteger(weightResolution) || weightResolution < 1 || weightResolution > TERRAIN_MAXIMUM_RESOLUTION) {
       return null;
     }
     return new _TerrainData({ resolution, width, depth, layerCount, weightResolution });
   }
   static createFromHeightSamples(samples, sampleWidth, sampleHeight, sampleMaximum, minimumHeight, maximumHeight, options = {}) {
-    if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !System204.Number.isFinite(minimumHeight) || !System204.Number.isFinite(maximumHeight)) {
+    if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !System205.Number.isFinite(minimumHeight) || !System205.Number.isFinite(maximumHeight)) {
       return null;
     }
     const terrainData = _TerrainData.create(options);
@@ -83422,11 +84156,11 @@ var TerrainData = class _TerrainData extends Object {
     const scale = (maximumHeight - minimumHeight) / sampleMaximum;
     for (let row = 0; row < resolution; ++row) {
       const sampleZ = row * (sampleHeight - 1) / (resolution - 1);
-      const sampleRow = System204.Math.min(System204.Math.floor(sampleZ), sampleHeight - 2);
+      const sampleRow = System205.Math.min(System205.Math.floor(sampleZ), sampleHeight - 2);
       const blendZ = sampleZ - sampleRow;
       for (let column = 0; column < resolution; ++column) {
         const sampleX = column * (sampleWidth - 1) / (resolution - 1);
-        const sampleColumn = System204.Math.min(System204.Math.floor(sampleX), sampleWidth - 2);
+        const sampleColumn = System205.Math.min(System205.Math.floor(sampleX), sampleWidth - 2);
         const blendX = sampleX - sampleColumn;
         const offset = sampleRow * sampleWidth + sampleColumn;
         const top = samples[offset] * (1 - blendX) + samples[offset + 1] * blendX;
@@ -83445,7 +84179,7 @@ var TerrainData = class _TerrainData extends Object {
         return null;
       }
     }
-    const view = new System204.DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = new System205.DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (view.getUint32(4, true) !== BYTES_VERSION) {
       return null;
     }
@@ -83456,7 +84190,7 @@ var TerrainData = class _TerrainData extends Object {
     const heights = terrainData.#heights;
     for (let index = 0; index < heights.length; ++index) {
       heights[index] = view.getFloat32(BYTES_HEADER_LENGTH + index * 4, true);
-      if (!System204.Number.isFinite(heights[index])) {
+      if (!System205.Number.isFinite(heights[index])) {
         return null;
       }
     }
@@ -83480,9 +84214,9 @@ var TerrainData = class _TerrainData extends Object {
     if (second === null) {
       return first;
     }
-    const column = System204.Math.min(first.column, second.column);
-    const row = System204.Math.min(first.row, second.row);
-    return { column, row, columnCount: System204.Math.max(first.column + first.columnCount, second.column + second.columnCount) - column, rowCount: System204.Math.max(first.row + first.rowCount, second.row + second.rowCount) - row };
+    const column = System205.Math.min(first.column, second.column);
+    const row = System205.Math.min(first.row, second.row);
+    return { column, row, columnCount: System205.Math.max(first.column + first.columnCount, second.column + second.columnCount) - column, rowCount: System205.Math.max(first.row + first.rowCount, second.row + second.rowCount) - row };
   }
   getResolution() {
     return this.#resolution;
@@ -83523,14 +84257,14 @@ var TerrainData = class _TerrainData extends Object {
   }
   setHeight(column, row, height) {
     const resolution = this.#resolution;
-    if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !System204.Number.isFinite(height)) {
+    if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !System205.Number.isFinite(height)) {
       return null;
     }
     this.#heights[row * resolution + column] = height;
     return { column, row, columnCount: 1, rowCount: 1 };
   }
   readHeights(region) {
-    const heights = new System204.Float32Array(region.columnCount * region.rowCount);
+    const heights = new System205.Float32Array(region.columnCount * region.rowCount);
     for (let row = 0; row < region.rowCount; ++row) {
       const offset = (region.row + row) * this.#resolution + region.column;
       heights.set(this.#heights.subarray(offset, offset + region.columnCount), row * region.columnCount);
@@ -83552,7 +84286,7 @@ var TerrainData = class _TerrainData extends Object {
   readWeights(region) {
     const sliceCount = this.getWeightSliceCount();
     const rowLength = region.columnCount * 4;
-    const weights = new System204.Uint8Array(rowLength * region.rowCount * sliceCount);
+    const weights = new System205.Uint8Array(rowLength * region.rowCount * sliceCount);
     for (let slice = 0; slice < sliceCount; ++slice) {
       for (let row = 0; row < region.rowCount; ++row) {
         const offset = this.readWeightOffset(region.column, region.row + row, slice);
@@ -83576,16 +84310,16 @@ var TerrainData = class _TerrainData extends Object {
     return region;
   }
   setLayerCount(layerCount) {
-    if (!System204.Number.isInteger(layerCount) || layerCount < 1 || layerCount > TERRAIN_MAXIMUM_LAYERS || layerCount === this.#layerCount) {
+    if (!System205.Number.isInteger(layerCount) || layerCount < 1 || layerCount > TERRAIN_MAXIMUM_LAYERS || layerCount === this.#layerCount) {
       return false;
     }
     const previousWeights = this.#weights;
     const previousLayerCount = this.#layerCount;
     const texelCount = this.#weightResolution * this.#weightResolution;
     this.#layerCount = layerCount;
-    this.#weights = new System204.Uint8Array(texelCount * 4 * readSliceCount(layerCount));
-    const keptCount = System204.Math.min(previousLayerCount, layerCount);
-    const values = new System204.Float64Array(TERRAIN_MAXIMUM_LAYERS);
+    this.#weights = new System205.Uint8Array(texelCount * 4 * readSliceCount(layerCount));
+    const keptCount = System205.Math.min(previousLayerCount, layerCount);
+    const values = new System205.Float64Array(TERRAIN_MAXIMUM_LAYERS);
     for (let texel = 0; texel < texelCount; ++texel) {
       let sum = 0;
       for (let layer = 0; layer < keptCount; ++layer) {
@@ -83607,8 +84341,8 @@ var TerrainData = class _TerrainData extends Object {
     const resolution = this.#resolution;
     const gridX = clampUnit2(x / this.#width) * (resolution - 1);
     const gridZ = clampUnit2(z / this.#depth) * (resolution - 1);
-    const column = System204.Math.min(System204.Math.floor(gridX), resolution - 2);
-    const row = System204.Math.min(System204.Math.floor(gridZ), resolution - 2);
+    const column = System205.Math.min(System205.Math.floor(gridX), resolution - 2);
+    const row = System205.Math.min(System205.Math.floor(gridZ), resolution - 2);
     const offsetX = gridX - column;
     const offsetZ = gridZ - row;
     const offset = row * resolution + column;
@@ -83625,13 +84359,13 @@ var TerrainData = class _TerrainData extends Object {
   writeVertexNormal(column, row, target, offset) {
     const resolution = this.#resolution;
     const heights = this.#heights;
-    const left = System204.Math.max(column - 1, 0);
-    const right = System204.Math.min(column + 1, resolution - 1);
-    const top = System204.Math.max(row - 1, 0);
-    const bottom = System204.Math.min(row + 1, resolution - 1);
+    const left = System205.Math.max(column - 1, 0);
+    const right = System205.Math.min(column + 1, resolution - 1);
+    const top = System205.Math.max(row - 1, 0);
+    const bottom = System205.Math.min(row + 1, resolution - 1);
     const slopeX = (heights[row * resolution + right] - heights[row * resolution + left]) / ((right - left) * this.getCellWidth());
     const slopeZ = (heights[bottom * resolution + column] - heights[top * resolution + column]) / ((bottom - top) * this.getCellDepth());
-    const inverseLength = 1 / System204.Math.sqrt(slopeX * slopeX + slopeZ * slopeZ + 1);
+    const inverseLength = 1 / System205.Math.sqrt(slopeX * slopeX + slopeZ * slopeZ + 1);
     target[offset] = -slopeX * inverseLength;
     target[offset + 1] = inverseLength;
     target[offset + 2] = -slopeZ * inverseLength;
@@ -83640,8 +84374,8 @@ var TerrainData = class _TerrainData extends Object {
     const resolution = this.#resolution;
     const gridX = clampUnit2(x / this.#width) * (resolution - 1);
     const gridZ = clampUnit2(z / this.#depth) * (resolution - 1);
-    const column = System204.Math.min(System204.Math.floor(gridX), resolution - 2);
-    const row = System204.Math.min(System204.Math.floor(gridZ), resolution - 2);
+    const column = System205.Math.min(System205.Math.floor(gridX), resolution - 2);
+    const row = System205.Math.min(System205.Math.floor(gridZ), resolution - 2);
     const offsetX = gridX - column;
     const offsetZ = gridZ - row;
     const corner = [0, 0, 0];
@@ -83655,12 +84389,12 @@ var TerrainData = class _TerrainData extends Object {
       sum[1] += corner[1] * amount;
       sum[2] += corner[2] * amount;
     }
-    const length = System204.Math.sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+    const length = System205.Math.sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
     return Vector3.create(sum[0] / length, sum[1] / length, sum[2] / length);
   }
   readSlope(x, z) {
     const normal = this.readNormal(x, z);
-    return System204.Math.acos(System204.Math.min(normal.y, 1));
+    return System205.Math.acos(System205.Math.min(normal.y, 1));
   }
   getLayerWeight(layerIndex, column, row) {
     const weightResolution = this.#weightResolution;
@@ -83671,14 +84405,14 @@ var TerrainData = class _TerrainData extends Object {
   }
   readLayerWeight(layerIndex, x, z) {
     const lastTexel = this.#weightResolution - 1;
-    const texelX = System204.Math.min(System204.Math.max(x / this.#width * this.#weightResolution - 0.5, 0), lastTexel);
-    const texelZ = System204.Math.min(System204.Math.max(z / this.#depth * this.#weightResolution - 0.5, 0), lastTexel);
-    const column = System204.Math.floor(texelX);
-    const row = System204.Math.floor(texelZ);
+    const texelX = System205.Math.min(System205.Math.max(x / this.#width * this.#weightResolution - 0.5, 0), lastTexel);
+    const texelZ = System205.Math.min(System205.Math.max(z / this.#depth * this.#weightResolution - 0.5, 0), lastTexel);
+    const column = System205.Math.floor(texelX);
+    const row = System205.Math.floor(texelZ);
     const blendX = texelX - column;
     const blendZ = texelZ - row;
-    const nextColumn = System204.Math.min(column + 1, lastTexel);
-    const nextRow = System204.Math.min(row + 1, lastTexel);
+    const nextColumn = System205.Math.min(column + 1, lastTexel);
+    const nextRow = System205.Math.min(row + 1, lastTexel);
     const top = this.getLayerWeight(layerIndex, column, row) * (1 - blendX) + this.getLayerWeight(layerIndex, nextColumn, row) * blendX;
     const bottom = this.getLayerWeight(layerIndex, column, nextRow) * (1 - blendX) + this.getLayerWeight(layerIndex, nextColumn, nextRow) * blendX;
     return (top * (1 - blendZ) + bottom * blendZ) / WEIGHT_TOTAL;
@@ -83695,9 +84429,9 @@ var TerrainData = class _TerrainData extends Object {
     }
     return dominantLayer;
   }
-  raycast(origin, direction, maximumDistance = System204.Infinity) {
-    const directionLength = System204.Math.sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
-    if (!(directionLength > 0) || !System204.Number.isFinite(directionLength)) {
+  raycast(origin, direction, maximumDistance = System205.Infinity) {
+    const directionLength = System205.Math.sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
+    if (!(directionLength > 0) || !System205.Number.isFinite(directionLength)) {
       return null;
     }
     const ray = { originX: origin.x, originY: origin.y, originZ: origin.z, directionX: direction.x / directionLength, directionY: direction.y / directionLength, directionZ: direction.z / directionLength };
@@ -83712,8 +84446,8 @@ var TerrainData = class _TerrainData extends Object {
       }
       const first = -start / step;
       const second = (size - start) / step;
-      enterDistance = System204.Math.max(enterDistance, System204.Math.min(first, second));
-      exitDistance = System204.Math.min(exitDistance, System204.Math.max(first, second));
+      enterDistance = System205.Math.max(enterDistance, System205.Math.min(first, second));
+      exitDistance = System205.Math.min(exitDistance, System205.Math.max(first, second));
     }
     if (!(enterDistance <= exitDistance)) {
       return null;
@@ -83730,14 +84464,14 @@ var TerrainData = class _TerrainData extends Object {
     const lastCell = this.#resolution - 2;
     const gridX = (ray.originX + ray.directionX * enterDistance) / cellWidth;
     const gridZ = (ray.originZ + ray.directionZ * enterDistance) / cellDepth;
-    let column = System204.Math.min(System204.Math.max(System204.Math.floor(gridX), 0), lastCell);
-    let row = System204.Math.min(System204.Math.max(System204.Math.floor(gridZ), 0), lastCell);
+    let column = System205.Math.min(System205.Math.max(System205.Math.floor(gridX), 0), lastCell);
+    let row = System205.Math.min(System205.Math.max(System205.Math.floor(gridZ), 0), lastCell);
     let distance = enterDistance;
     let gap = this.readRayGap(ray, distance);
     while (true) {
-      const distanceX = ray.directionX !== 0 ? ((column + (ray.directionX > 0 ? 1 : 0)) * cellWidth - ray.originX) / ray.directionX : System204.Infinity;
-      const distanceZ = ray.directionZ !== 0 ? ((row + (ray.directionZ > 0 ? 1 : 0)) * cellDepth - ray.originZ) / ray.directionZ : System204.Infinity;
-      const nextDistance = System204.Math.max(System204.Math.min(distanceX, distanceZ, exitDistance), distance);
+      const distanceX = ray.directionX !== 0 ? ((column + (ray.directionX > 0 ? 1 : 0)) * cellWidth - ray.originX) / ray.directionX : System205.Infinity;
+      const distanceZ = ray.directionZ !== 0 ? ((row + (ray.directionZ > 0 ? 1 : 0)) * cellDepth - ray.originZ) / ray.directionZ : System205.Infinity;
+      const nextDistance = System205.Math.max(System205.Math.min(distanceX, distanceZ, exitDistance), distance);
       const diagonalStep = ray.directionX / cellWidth - ray.directionZ / cellDepth;
       const diagonalDistance = diagonalStep !== 0 ? (column - row - (ray.originX / cellWidth - ray.originZ / cellDepth)) / diagonalStep : -1;
       for (const stopDistance of diagonalDistance > distance && diagonalDistance < nextDistance ? [diagonalDistance, nextDistance] : [nextDistance]) {
@@ -83777,7 +84511,7 @@ var TerrainData = class _TerrainData extends Object {
     }
     const cellWidth = this.getCellWidth();
     const cellDepth = this.getCellDepth();
-    return createRegion(System204.Math.ceil((values.x - values.radius) / cellWidth), System204.Math.ceil((values.z - values.radius) / cellDepth), System204.Math.floor((values.x + values.radius) / cellWidth), System204.Math.floor((values.z + values.radius) / cellDepth), this.#resolution);
+    return createRegion(System205.Math.ceil((values.x - values.radius) / cellWidth), System205.Math.ceil((values.z - values.radius) / cellDepth), System205.Math.floor((values.x + values.radius) / cellWidth), System205.Math.floor((values.z + values.radius) / cellDepth), this.#resolution);
   }
   readBrushWeightRegion(brush) {
     const values = readBrush(brush);
@@ -83786,7 +84520,7 @@ var TerrainData = class _TerrainData extends Object {
     }
     const texelWidth = this.#width / this.#weightResolution;
     const texelDepth = this.#depth / this.#weightResolution;
-    return createRegion(System204.Math.ceil((values.x - values.radius) / texelWidth - 0.5), System204.Math.ceil((values.z - values.radius) / texelDepth - 0.5), System204.Math.floor((values.x + values.radius) / texelWidth - 0.5), System204.Math.floor((values.z + values.radius) / texelDepth - 0.5), this.#weightResolution);
+    return createRegion(System205.Math.ceil((values.x - values.radius) / texelWidth - 0.5), System205.Math.ceil((values.z - values.radius) / texelDepth - 0.5), System205.Math.floor((values.x + values.radius) / texelWidth - 0.5), System205.Math.floor((values.z + values.radius) / texelDepth - 0.5), this.#weightResolution);
   }
   raiseHeights(brush) {
     const values = readBrush(brush);
@@ -83805,8 +84539,8 @@ var TerrainData = class _TerrainData extends Object {
     return this.applyHeightBrush(brush, (height, mask, column, row) => {
       let sum = 0;
       let count = 0;
-      for (let neighborRow = System204.Math.max(row - 1, 0); neighborRow <= System204.Math.min(row + 1, resolution - 1); ++neighborRow) {
-        for (let neighborColumn = System204.Math.max(column - 1, 0); neighborColumn <= System204.Math.min(column + 1, resolution - 1); ++neighborColumn) {
+      for (let neighborRow = System205.Math.max(row - 1, 0); neighborRow <= System205.Math.min(row + 1, resolution - 1); ++neighborRow) {
+        for (let neighborColumn = System205.Math.max(column - 1, 0); neighborColumn <= System205.Math.min(column + 1, resolution - 1); ++neighborColumn) {
           sum += savedHeights[(neighborRow - margin.row) * margin.columnCount + neighborColumn - margin.column];
           count += 1;
         }
@@ -83829,7 +84563,7 @@ var TerrainData = class _TerrainData extends Object {
   }
   levelHeights(brush, targetHeight) {
     const values = readBrush(brush);
-    if (values === null || !System204.Number.isFinite(targetHeight)) {
+    if (values === null || !System205.Number.isFinite(targetHeight)) {
       return null;
     }
     const strength = clampUnit2(values.strength);
@@ -83837,7 +84571,7 @@ var TerrainData = class _TerrainData extends Object {
   }
   addHeightNoise(brush, noiseSize, seed = 0) {
     const values = readBrush(brush);
-    if (values === null || !(noiseSize > 0) || !System204.Number.isFinite(noiseSize)) {
+    if (values === null || !(noiseSize > 0) || !System205.Number.isFinite(noiseSize)) {
       return null;
     }
     const cellWidth = this.getCellWidth();
@@ -83855,7 +84589,7 @@ var TerrainData = class _TerrainData extends Object {
     const texelCount = weightResolution * weightResolution;
     const texelWidth = this.#width / weightResolution;
     const texelDepth = this.#depth / weightResolution;
-    const layerValues = new System204.Float64Array(TERRAIN_MAXIMUM_LAYERS);
+    const layerValues = new System205.Float64Array(TERRAIN_MAXIMUM_LAYERS);
     for (let row = region.row; row < region.row + region.rowCount; ++row) {
       for (let column = region.column; column < region.column + region.columnCount; ++column) {
         const amount = strength * readBrushMask(values, (column + 0.5) * texelWidth - values.x, (row + 0.5) * texelDepth - values.z);
@@ -83868,7 +84602,7 @@ var TerrainData = class _TerrainData extends Object {
         }
         const previousWeight = layerValues[layerIndex];
         const remaining = WEIGHT_TOTAL - previousWeight;
-        let increase = System204.Math.floor(remaining * amount + 0.5);
+        let increase = System205.Math.floor(remaining * amount + 0.5);
         if (increase === 0 && remaining > 0 && amount >= PAINT_MINIMUM_STRENGTH) {
           increase = 1;
         }
@@ -83884,8 +84618,8 @@ var TerrainData = class _TerrainData extends Object {
   writeBytes() {
     const heights = this.#heights;
     const weightOffset = BYTES_HEADER_LENGTH + heights.length * 4;
-    const bytes = new System204.Uint8Array(weightOffset + this.#weights.length);
-    const view = new System204.DataView(bytes.buffer);
+    const bytes = new System205.Uint8Array(weightOffset + this.#weights.length);
+    const view = new System205.DataView(bytes.buffer);
     bytes.set(BYTES_MAGIC, 0);
     view.setUint32(4, BYTES_VERSION, true);
     view.setUint32(8, this.#resolution, true);
@@ -83928,7 +84662,7 @@ var TerrainData = class _TerrainData extends Object {
         continue;
       }
       valueSum += values[layer];
-      const nextSum = System204.Math.floor(valueSum * nextTotal / previousTotal + 0.5);
+      const nextSum = System205.Math.floor(valueSum * nextTotal / previousTotal + 0.5);
       this.#weights[((layer >> 2) * texelCount + texel) * 4 + (layer & 3)] = nextSum - writtenSum;
       writtenSum = nextSum;
     }
@@ -83941,8 +84675,8 @@ var TerrainData = class _TerrainData extends Object {
     return region.column >= 0 && region.row >= 0 && region.columnCount > 0 && region.rowCount > 0 && region.column + region.columnCount <= count && region.row + region.rowCount <= count;
   }
 };
-var System205 = globalThis;
-var sortIdTable = new System205.WeakMap();
+var System206 = globalThis;
+var sortIdTable = new System206.WeakMap();
 var nextSortId = 1;
 function readSortId(value) {
   if (value === void 0 || value === null || typeof value !== "object") {
@@ -83962,11 +84696,11 @@ var DRAW_PART_OUTLINE2 = 1;
 var DRAW_PART_BODY2 = 2;
 var DRAW_PART_ALL2 = 3;
 var INSTANCE_BUFFER_SPHERE3 = [0, 0, 0, 0];
-var DISSOLVE_SHAPE_VALUES = new System205.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT);
-var UV_MOTION_VALUES3 = new System205.Float64Array(UV_MOTION_FLOAT_COUNT);
+var DISSOLVE_SHAPE_VALUES = new System206.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT);
+var UV_MOTION_VALUES3 = new System206.Float64Array(UV_MOTION_FLOAT_COUNT);
 var HIDDEN_DEPTH_COMPARE_INDEX_LIST = ["never", "greater", "notEqual", "greaterEqual"].map(readCompareFunctionIndex);
 var SORT_KEY_COUNT = 6;
-var MATERIAL_EXTRA_PASS_LIST = System205.Object.freeze([ShaderPass.outline]);
+var MATERIAL_EXTRA_PASS_LIST = System206.Object.freeze([ShaderPass.outline]);
 function readItemShader(renderer, material) {
   const materialShader = material !== null ? material.getShader() : null;
   return materialShader !== null ? materialShader : renderer.getShader();
@@ -84000,7 +84734,7 @@ function writeCasterRecord(record, item) {
   record.dissolveTexture = dissolveTexture;
   record.uvMotionTexture = uvMotionTexture;
   if (record.values.length !== valueCount) {
-    record.values = new System205.Float32Array(valueCount);
+    record.values = new System206.Float32Array(valueCount);
     isChanged = true;
   }
   const values = record.values;
@@ -84071,7 +84805,7 @@ function writeCasterWorldOffsets(record, item) {
   let offsets = previousOffsets;
   let isChanged = false;
   if (offsets === null || offsets.length !== valueCount) {
-    offsets = new System205.Float64Array(valueCount);
+    offsets = new System206.Float64Array(valueCount);
     record.worldOffsets = offsets;
     isChanged = true;
   }
@@ -84087,7 +84821,7 @@ __name(writeCasterWorldOffsets, "writeCasterWorldOffsets");
 function writeSplitValues(values, offset, source) {
   for (let index = 0; index < 3; ++index) {
     const value = source[index];
-    const high = System205.Math.fround(value);
+    const high = System206.Math.fround(value);
     values[offset + index] = high;
     values[offset + 3 + index] = value - high;
   }
@@ -84125,7 +84859,7 @@ function readRelativeViewDepth(viewElements, renderOrigin, position) {
 }
 __name(readRelativeViewDepth, "readRelativeViewDepth");
 function writeRecordValue(values, index, value) {
-  const rounded = System205.Math.fround(value);
+  const rounded = System206.Math.fround(value);
   if (values[index] !== rounded) {
     values[index] = rounded;
     return true;
@@ -84136,7 +84870,7 @@ __name(writeRecordValue, "writeRecordValue");
 function writeRecordValues(values, offset, source, count) {
   let isChanged = false;
   for (let index = 0; index < count; ++index) {
-    const rounded = System205.Math.fround(source[index]);
+    const rounded = System206.Math.fround(source[index]);
     if (values[offset + index] !== rounded) {
       values[offset + index] = rounded;
       isChanged = true;
@@ -84171,7 +84905,7 @@ function isSameValues(values, other) {
   return true;
 }
 __name(isSameValues, "isSameValues");
-var DrawStage3D = System205.Object.freeze({ beforeOpaque: "beforeOpaque", afterOpaque: "afterOpaque", afterOutline: "afterOutline", afterTransparent: "afterTransparent", afterPostProcess: "afterPostProcess" });
+var DrawStage3D = System206.Object.freeze({ beforeOpaque: "beforeOpaque", afterOpaque: "afterOpaque", afterOutline: "afterOutline", afterTransparent: "afterTransparent", afterPostProcess: "afterPostProcess" });
 var DrawItem3D = class {
   static {
     __name(this, "DrawItem3D");
@@ -84303,7 +85037,7 @@ var DrawQueue3D = class {
   #depthRimViewMatrix = null;
   #depthRimProjectionMatrix = null;
   #depthRimLineStrengths = [];
-  #lodFadeSet = new System205.Set();
+  #lodFadeSet = new System206.Set();
   #subsurfaceProjectionMatrix = null;
   #isSubsurfaceFound = false;
   #screenReflectionViewMatrix = null;
@@ -84326,8 +85060,8 @@ var DrawQueue3D = class {
     this.#screenOutline = null;
     this.#postProcess = null;
     this.#opaqueItemList = null;
-    this.#sortKeys = new System205.Int32Array(0);
-    this.#sortOrder = new System205.Int32Array(0);
+    this.#sortKeys = new System206.Int32Array(0);
+    this.#sortOrder = new System206.Int32Array(0);
     this.#sortCount = -1;
     this.#opaqueScratch = [];
     this.#isResolved = false;
@@ -84340,14 +85074,14 @@ var DrawQueue3D = class {
     this.#casterList = [];
     this.#staticCasterList = [];
     this.#dynamicCasterList = [];
-    this.#lightKey = new System205.Float32Array(24);
-    this.#localLightKey = new System205.Float32Array(0);
+    this.#lightKey = new System206.Float32Array(24);
+    this.#localLightKey = new System206.Float32Array(0);
     this.#lineGroupPool = [];
     this.#lineGroupCount = 0;
     this.#lineGroupSerial = 0;
     this.#lineBatchSlotCount = 0;
-    this.#lineGroupOfMesh = new System205.WeakMap();
-    this.#lineJointCounts = new System205.Map();
+    this.#lineGroupOfMesh = new System206.WeakMap();
+    this.#lineJointCounts = new System206.Map();
     this.#skinnedOptionsPool = [];
     this.#transparentPool = [];
     this.#transparentList = [];
@@ -84463,7 +85197,7 @@ var DrawQueue3D = class {
       this.resolveItems(renderer);
       this.readReflectors();
       const requests = [];
-      const keySet = new System205.Set();
+      const keySet = new System206.Set();
       const itemList = this.#itemList;
       const meshItemList = [];
       const lineProgramList = [];
@@ -84525,12 +85259,13 @@ var DrawQueue3D = class {
           const featureMask = variantMasks.featureMask;
           const outlineFeatureMask = variantMasks.outlineFeatureMask;
           const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null, isAmbientOcclusionColored || renderer.isAmbientOcclusionColored()), renderer.isShadowEnabled()) : 0;
-          const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}`;
+          const isPointLightListed = isBodyDrawn && renderer.isPointLightListedDraw(lightSet, lightFeatureMask);
+          const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}/${isPointLightListed ? 1 : 0}`;
           if (keySet.has(key)) {
             continue;
           }
           keySet.add(key);
-          requests.push({ material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask });
+          requests.push({ material, instanceLayout, featureMask, lightFeatureMask, isPointLightListed, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask });
         }
         if (item.drawsDepthNormals) {
           const surfaceVariant = readLineSurfaceVariant(item.options, this.#isReflectorTextureFound);
@@ -84588,7 +85323,7 @@ var DrawQueue3D = class {
   }
   getHairShadow() {
     const hairShadow = this.#hairShadow;
-    return System205.Object.assign({}, hairShadow, { color: hairShadow.color.slice(), lightDirection: hairShadow.lightDirection !== null ? hairShadow.lightDirection.slice() : null });
+    return System206.Object.assign({}, hairShadow, { color: hairShadow.color.slice(), lightDirection: hairShadow.lightDirection !== null ? hairShadow.lightDirection.slice() : null });
   }
   isHairShadowDrawn() {
     return this.#isHairShadowFound && this.#hairShadow.strength > 0;
@@ -84616,8 +85351,8 @@ var DrawQueue3D = class {
     const screenRect = renderer.getScreenRect();
     const rectX = screenRect !== null ? viewport[0] + screenRect.x : viewport[0];
     const rectY = screenRect !== null ? viewport[1] + viewport[3] - screenRect.y - screenRect.height : viewport[1];
-    const rectWidth = System205.Math.max(1, screenRect !== null ? screenRect.width : viewport[2]);
-    const rectHeight = System205.Math.max(1, screenRect !== null ? screenRect.height : viewport[3]);
+    const rectWidth = System206.Math.max(1, screenRect !== null ? screenRect.width : viewport[2]);
+    const rectHeight = System206.Math.max(1, screenRect !== null ? screenRect.height : viewport[3]);
     if (path === FrontHairShadowPath.screenSpace) {
       const casterList = this.#hairCasterList;
       let casterCount = 0;
@@ -84629,7 +85364,7 @@ var DrawQueue3D = class {
       }
       setListLength(casterList, casterCount);
       const depthTarget = renderer.readHairShadowTarget();
-      depthTarget.resize(System205.Math.max(1, System205.Math.ceil(rectWidth * hairShadow.resolutionScale)), System205.Math.max(1, System205.Math.ceil(rectHeight * hairShadow.resolutionScale)));
+      depthTarget.resize(System206.Math.max(1, System206.Math.ceil(rectWidth * hairShadow.resolutionScale)), System206.Math.max(1, System206.Math.ceil(rectHeight * hairShadow.resolutionScale)));
       const viewProjectionMatrix = projectionMatrix.clone();
       viewProjectionMatrix.multiply(viewMatrix);
       const isScissorEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
@@ -84640,7 +85375,7 @@ var DrawQueue3D = class {
         webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
       }
     }
-    this.#hairShadowFrame = { path, color: hairShadow.color.map((value) => 1 + (value - 1) * hairShadow.strength), rect: [rectX, rectY, 1 / rectWidth, 1 / rectHeight], offset, softness: hairShadow.softness * pixelScale, clipShift: [2 * offset[0] / System205.Math.max(1, viewport[2]), 2 * offset[1] / System205.Math.max(1, viewport[3])] };
+    this.#hairShadowFrame = { path, color: hairShadow.color.map((value) => 1 + (value - 1) * hairShadow.strength), rect: [rectX, rectY, 1 / rectWidth, 1 / rectHeight], offset, softness: hairShadow.softness * pixelScale, clipShift: [2 * offset[0] / System206.Math.max(1, viewport[2]), 2 * offset[1] / System206.Math.max(1, viewport[3])] };
   }
   drawHairShadow(renderer) {
     const frame = this.#hairShadowFrame;
@@ -84750,7 +85485,7 @@ var DrawQueue3D = class {
         for (const name in blendedOptions) {
           delete blendedOptions[name];
         }
-        System205.Object.assign(blendedOptions, itemOptions, { material: blendedMaterial, castsShadow: false, castsCharacterShadow: false });
+        System206.Object.assign(blendedOptions, itemOptions, { material: blendedMaterial, castsShadow: false, castsCharacterShadow: false });
         this.addMesh(drawable.mesh, modelMatrix, blendedOptions);
       }
     }
@@ -84851,7 +85586,7 @@ var DrawQueue3D = class {
     shadowAtlas.followQualitySettings();
     const tileCount = shadowAtlas.getTileCount();
     if (this.#localLightKey.length !== 2 + tileCount * 25) {
-      this.#localLightKey = new System205.Float32Array(2 + tileCount * 25);
+      this.#localLightKey = new System206.Float32Array(2 + tileCount * 25);
     }
     const lightKey = this.#localLightKey;
     lightKey[0] = shadowAtlas.getResolution();
@@ -84930,7 +85665,7 @@ var DrawQueue3D = class {
         continue;
       }
       if (casterIndex >= recordList.length) {
-        recordList.push({ mesh: null, material: void 0, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, uvMotionTexture: null, values: new System205.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+        recordList.push({ mesh: null, material: void 0, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, uvMotionTexture: null, values: new System206.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
       }
       const record = recordList[casterIndex];
       casterIndex += 1;
@@ -85246,7 +85981,7 @@ var DrawQueue3D = class {
         entryCount += 1;
       }
       entry.depthSum += item.depth;
-      entry.renderQueue = System205.Math.min(entry.renderQueue, item.renderQueue);
+      entry.renderQueue = System206.Math.min(entry.renderQueue, item.renderQueue);
       entry.itemList[entry.itemCount] = item;
       entry.itemCount += 1;
       entry.isDepthPrepassed = entry.isDepthPrepassed || item.state[DRAW_STATE_IS_DEPTH_PREPASSED];
@@ -85275,9 +86010,9 @@ var DrawQueue3D = class {
     const screenRect = renderer.getScreenRect();
     const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
     if (screenRect !== null) {
-      const left = System205.Math.floor(screenRect.x);
-      const bottom = System205.Math.floor(viewport[3] - screenRect.y - screenRect.height);
-      webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System205.Math.max(1, System205.Math.round(screenRect.width)), System205.Math.max(1, System205.Math.round(screenRect.height)));
+      const left = System206.Math.floor(screenRect.x);
+      const bottom = System206.Math.floor(viewport[3] - screenRect.y - screenRect.height);
+      webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System206.Math.max(1, System206.Math.round(screenRect.width)), System206.Math.max(1, System206.Math.round(screenRect.height)));
     }
     return viewport;
   }
@@ -85760,7 +86495,7 @@ var DrawQueue3D = class {
         entryCount += 1;
       }
       entry.depthSum += item.depth;
-      entry.renderQueue = System205.Math.min(entry.renderQueue, item.renderQueue);
+      entry.renderQueue = System206.Math.min(entry.renderQueue, item.renderQueue);
       entry.itemList[entry.itemCount] = item;
       entry.itemCount += 1;
       entry.isDepthPrepassed = entry.isDepthPrepassed || isDepthPrepassed;
@@ -85847,9 +86582,9 @@ var DrawQueue3D = class {
     let keys = this.#sortKeys;
     let isSame = count === this.#sortCount;
     if (keys.length < count * SORT_KEY_COUNT) {
-      keys = new System205.Int32Array(count * SORT_KEY_COUNT);
+      keys = new System206.Int32Array(count * SORT_KEY_COUNT);
       this.#sortKeys = keys;
-      this.#sortOrder = new System205.Int32Array(count);
+      this.#sortOrder = new System206.Int32Array(count);
       isSame = false;
     }
     for (let index = 0; index < count; ++index) {
@@ -85964,7 +86699,7 @@ var DrawQueue3D = class {
     }
   }
 };
-var System206 = globalThis;
+var System207 = globalThis;
 var VERTEX_FLOAT_COUNT2 = 6;
 var DEFAULT_PATCH_SIZE = 64;
 var MAXIMUM_PATCH_SIZE = 128;
@@ -85974,9 +86709,9 @@ var EDGE_RIGHT = 2;
 var EDGE_TOP = 4;
 var EDGE_BOTTOM = 8;
 var EDGE_COMBINATION_COUNT = 16;
-var LEVEL_COLORS = System206.Object.freeze([[1, 0.3, 0.3, 1], [1, 0.7, 0.2, 1], [0.9, 1, 0.3, 1], [0.3, 1, 0.4, 1], [0.3, 0.9, 1, 1], [0.4, 0.5, 1, 1], [0.8, 0.4, 1, 1], [1, 1, 1, 1]]);
+var LEVEL_COLORS = System207.Object.freeze([[1, 0.3, 0.3, 1], [1, 0.7, 0.2, 1], [0.9, 1, 0.3, 1], [0.3, 1, 0.4, 1], [0.3, 0.9, 1, 1], [0.4, 0.5, 1, 1], [0.8, 0.4, 1, 1], [1, 1, 1, 1]]);
 function createTerrainIndices(patchSize) {
-  const levelCount = System206.Math.log2(patchSize) + 1;
+  const levelCount = System207.Math.log2(patchSize) + 1;
   const pointCount = patchSize + 1;
   const indexList = [];
   const starts = [];
@@ -86014,20 +86749,20 @@ function createTerrainIndices(patchSize) {
       counts.push(indexList.length - start);
     }
   }
-  return { indices: System206.Uint16Array.from(indexList), starts, counts, levelCount };
+  return { indices: System207.Uint16Array.from(indexList), starts, counts, levelCount };
 }
 __name(createTerrainIndices, "createTerrainIndices");
 function writeTerrainPatchErrors(terrainData, firstColumn, firstRow, patchSize, levelCount, errors, offset) {
   const resolution = terrainData.getResolution();
   const heights = terrainData.getHeights();
   const origin = firstRow * resolution + firstColumn;
-  let minimumHeight = System206.Infinity;
-  let maximumHeight = -System206.Infinity;
+  let minimumHeight = System207.Infinity;
+  let maximumHeight = -System207.Infinity;
   for (let row = 0; row <= patchSize; ++row) {
     for (let column = 0; column <= patchSize; ++column) {
       const height = heights[origin + row * resolution + column];
-      minimumHeight = System206.Math.min(minimumHeight, height);
-      maximumHeight = System206.Math.max(maximumHeight, height);
+      minimumHeight = System207.Math.min(minimumHeight, height);
+      maximumHeight = System207.Math.max(maximumHeight, height);
     }
   }
   errors[offset] = 0;
@@ -86035,10 +86770,10 @@ function writeTerrainPatchErrors(terrainData, firstColumn, firstRow, patchSize, 
     const step = 1 << level;
     let error = errors[offset + level - 1];
     for (let row = 0; row <= patchSize; ++row) {
-      const cellRow = System206.Math.min(row - row % step, patchSize - step);
+      const cellRow = System207.Math.min(row - row % step, patchSize - step);
       const offsetZ = (row - cellRow) / step;
       for (let column = 0; column <= patchSize; ++column) {
-        const cellColumn = System206.Math.min(column - column % step, patchSize - step);
+        const cellColumn = System207.Math.min(column - column % step, patchSize - step);
         const offsetX = (column - cellColumn) / step;
         const cell = origin + cellRow * resolution + cellColumn;
         const first = heights[cell];
@@ -86051,7 +86786,7 @@ function writeTerrainPatchErrors(terrainData, firstColumn, firstRow, patchSize, 
           const corner = heights[cell + step];
           height = first + (corner - first) * offsetX + (last - corner) * offsetZ;
         }
-        error = System206.Math.max(error, System206.Math.abs(heights[origin + row * resolution + column] - height));
+        error = System207.Math.max(error, System207.Math.abs(heights[origin + row * resolution + column] - height));
       }
     }
     errors[offset + level] = error;
@@ -86062,18 +86797,18 @@ __name(writeTerrainPatchErrors, "writeTerrainPatchErrors");
 function limitTerrainLevels(levels, patchCount) {
   for (let index = 0; index < levels.length; ++index) {
     if (index % patchCount > 0) {
-      levels[index] = System206.Math.min(levels[index], levels[index - 1] + 1);
+      levels[index] = System207.Math.min(levels[index], levels[index - 1] + 1);
     }
     if (index >= patchCount) {
-      levels[index] = System206.Math.min(levels[index], levels[index - patchCount] + 1);
+      levels[index] = System207.Math.min(levels[index], levels[index - patchCount] + 1);
     }
   }
   for (let index = levels.length - 1; index >= 0; --index) {
     if (index % patchCount < patchCount - 1) {
-      levels[index] = System206.Math.min(levels[index], levels[index + 1] + 1);
+      levels[index] = System207.Math.min(levels[index], levels[index + 1] + 1);
     }
     if (index + patchCount < levels.length) {
-      levels[index] = System206.Math.min(levels[index], levels[index + patchCount] + 1);
+      levels[index] = System207.Math.min(levels[index], levels[index + patchCount] + 1);
     }
   }
 }
@@ -86098,7 +86833,7 @@ function readTerrainEdgeMask(levels, patchCount, column, row) {
 }
 __name(readTerrainEdgeMask, "readTerrainEdgeMask");
 function readAxisDistance(value, minimum, maximum) {
-  return System206.Math.max(minimum - value, value - maximum, 0);
+  return System207.Math.max(minimum - value, value - maximum, 0);
 }
 __name(readAxisDistance, "readAxisDistance");
 function uploadTerrainTexture(webGL2RenderingContext, upload) {
@@ -86158,7 +86893,7 @@ var Terrain3D = class extends Object {
     this.#weightResolution = terrainData.getWeightResolution();
     const cellCount = this.#resolution - 1;
     const requestedSize = options.patchSize !== void 0 && options.patchSize >= 1 ? options.patchSize : DEFAULT_PATCH_SIZE;
-    this.#patchSize = System206.Math.min(2 ** System206.Math.floor(System206.Math.log2(requestedSize)), MAXIMUM_PATCH_SIZE, cellCount);
+    this.#patchSize = System207.Math.min(2 ** System207.Math.floor(System207.Math.log2(requestedSize)), MAXIMUM_PATCH_SIZE, cellCount);
     this.#patchCount = cellCount / this.#patchSize;
     this.#pixelError = DEFAULT_PIXEL_ERROR;
     this.#material = null;
@@ -86189,9 +86924,9 @@ var Terrain3D = class extends Object {
     webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, null);
     this.#constantAttributeBuffer = createConstantAttributeBuffer(webGL2RenderingContext);
     const pointCount = this.#patchSize + 1;
-    this.#vertexData = new System206.Float32Array(pointCount * pointCount * VERTEX_FLOAT_COUNT2);
-    this.#errors = new System206.Float64Array(this.#patchCount * this.#patchCount * this.#levelCount);
-    this.#levels = new System206.Uint8Array(this.#patchCount * this.#patchCount);
+    this.#vertexData = new System207.Float32Array(pointCount * pointCount * VERTEX_FLOAT_COUNT2);
+    this.#errors = new System207.Float64Array(this.#patchCount * this.#patchCount * this.#levelCount);
+    this.#levels = new System207.Uint8Array(this.#patchCount * this.#patchCount);
     this.#patchList = [];
     for (let row = 0; row < this.#patchCount; ++row) {
       for (let column = 0; column < this.#patchCount; ++column) {
@@ -86217,7 +86952,7 @@ var Terrain3D = class extends Object {
     webGL2RenderingContext.bindVertexArray(null);
     webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
     const pointCount = this.#patchSize + 1;
-    const drawable = { vertexArray, isIndexed: true, indexBuffer: this.#indexBuffer, indexCount: this.#indexCount, indexComponentType: webGL2RenderingContext.UNSIGNED_SHORT, vertexCount: pointCount * pointCount, outlineVertexArray: null, outlineIndexCount: 0, meshDescription: {}, morphWeights: new System206.Float32Array(0) };
+    const drawable = { vertexArray, isIndexed: true, indexBuffer: this.#indexBuffer, indexCount: this.#indexCount, indexComponentType: webGL2RenderingContext.UNSIGNED_SHORT, vertexCount: pointCount * pointCount, outlineVertexArray: null, outlineIndexCount: 0, meshDescription: {}, morphWeights: new System207.Float32Array(0) };
     const mesh = createDrawableMesh(drawable, this.#constantAttributeBuffer, 0, null);
     mesh.isSkinned = false;
     const options = { indexStart: this.#indexStarts[0], indexCount: this.#indexCounts[0] };
@@ -86255,7 +86990,7 @@ var Terrain3D = class extends Object {
     center[0] = (patch.column * 2 + 1) * halfWidth;
     center[1] = (range.minimumHeight + range.maximumHeight) * 0.5;
     center[2] = (patch.row * 2 + 1) * halfDepth;
-    patch.mesh.boundingRadius = System206.Math.sqrt(halfWidth * halfWidth + halfHeight * halfHeight + halfDepth * halfDepth);
+    patch.mesh.boundingRadius = System207.Math.sqrt(halfWidth * halfWidth + halfHeight * halfHeight + halfDepth * halfDepth);
   }
   updateHeights(terrainData, region = void 0) {
     if (region === null || terrainData.getResolution() !== this.#resolution) {
@@ -86263,10 +86998,10 @@ var Terrain3D = class extends Object {
     }
     const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
     const lastPoint = this.#resolution - 1;
-    const firstColumn = region !== void 0 ? System206.Math.max(region.column - 1, 0) : 0;
-    const firstRow = region !== void 0 ? System206.Math.max(region.row - 1, 0) : 0;
-    const lastColumn = region !== void 0 ? System206.Math.min(region.column + region.columnCount, lastPoint) : lastPoint;
-    const lastRow = region !== void 0 ? System206.Math.min(region.row + region.rowCount, lastPoint) : lastPoint;
+    const firstColumn = region !== void 0 ? System207.Math.max(region.column - 1, 0) : 0;
+    const firstRow = region !== void 0 ? System207.Math.max(region.row - 1, 0) : 0;
+    const lastColumn = region !== void 0 ? System207.Math.min(region.column + region.columnCount, lastPoint) : lastPoint;
+    const lastRow = region !== void 0 ? System207.Math.min(region.row + region.rowCount, lastPoint) : lastPoint;
     const patchSize = this.#patchSize;
     const rowFloatCount = (patchSize + 1) * VERTEX_FLOAT_COUNT2;
     let updatedCount = 0;
@@ -86276,8 +87011,8 @@ var Terrain3D = class extends Object {
       if (lastColumn < patchColumn || firstColumn > patchColumn + patchSize || lastRow < patchRow || firstRow > patchRow + patchSize) {
         continue;
       }
-      const patchFirstRow = System206.Math.max(firstRow - patchRow, 0);
-      const patchLastRow = System206.Math.min(lastRow - patchRow, patchSize);
+      const patchFirstRow = System207.Math.max(firstRow - patchRow, 0);
+      const patchLastRow = System207.Math.min(lastRow - patchRow, patchSize);
       this.writePatchVertices(terrainData, patch.column, patch.row, patchFirstRow, patchLastRow);
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, patch.vertexBuffer);
       webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, patchFirstRow * rowFloatCount * 4, this.#vertexData, patchFirstRow * rowFloatCount, (patchLastRow - patchFirstRow + 1) * rowFloatCount);
@@ -86295,7 +87030,7 @@ var Terrain3D = class extends Object {
     }
     const weightResolution = terrainData.getWeightResolution();
     const sliceCount = terrainData.getWeightSliceCount();
-    const isRecreated = region === void 0 || this.#weightTexture === null || weightResolution !== this.#weightResolution || sliceCount !== System206.Math.ceil(this.#layerCount / 4);
+    const isRecreated = region === void 0 || this.#weightTexture === null || weightResolution !== this.#weightResolution || sliceCount !== System207.Math.ceil(this.#layerCount / 4);
     this.#weightResolution = weightResolution;
     this.#layerCount = terrainData.getLayerCount();
     this.uploadTexture((webGL2RenderingContext) => {
@@ -86340,14 +87075,14 @@ var Terrain3D = class extends Object {
   }
   uploadNormals(terrainData, firstColumn, firstRow, lastColumn, lastRow) {
     const step = this.#normalStep;
-    const column = System206.Math.ceil(firstColumn / step);
-    const row = System206.Math.ceil(firstRow / step);
-    const columnCount = System206.Math.floor(lastColumn / step) - column + 1;
-    const rowCount = System206.Math.floor(lastRow / step) - row + 1;
+    const column = System207.Math.ceil(firstColumn / step);
+    const row = System207.Math.ceil(firstRow / step);
+    const columnCount = System207.Math.floor(lastColumn / step) - column + 1;
+    const rowCount = System207.Math.floor(lastRow / step) - row + 1;
     if (columnCount <= 0 || rowCount <= 0) {
       return;
     }
-    const values = new System206.Float32Array(columnCount * rowCount * 2);
+    const values = new System207.Float32Array(columnCount * rowCount * 2);
     const normal = [0, 0, 0];
     for (let rowIndex = 0; rowIndex < rowCount; ++rowIndex) {
       for (let columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
@@ -86403,7 +87138,7 @@ var Terrain3D = class extends Object {
     return this.#position;
   }
   setPixelError(pixelError) {
-    if (!(pixelError >= 0) || pixelError === System206.Infinity) {
+    if (!(pixelError >= 0) || pixelError === System207.Infinity) {
       return;
     }
     this.#pixelError = pixelError;
@@ -86414,7 +87149,7 @@ var Terrain3D = class extends Object {
   setLevelColored(isLevelColored) {
     this.#isLevelColored = isLevelColored;
     for (const patch of this.#patchList) {
-      patch.item.setOption("tintColor", isLevelColored ? LEVEL_COLORS[System206.Math.min(patch.level, LEVEL_COLORS.length - 1)] : void 0);
+      patch.item.setOption("tintColor", isLevelColored ? LEVEL_COLORS[System207.Math.min(patch.level, LEVEL_COLORS.length - 1)] : void 0);
     }
   }
   getPatchCount() {
@@ -86450,9 +87185,9 @@ var Terrain3D = class extends Object {
     return this.#layerCount;
   }
   selectLevels(camera, viewportHeight) {
-    const engine = System206.vanillaEngine;
+    const engine = System207.vanillaEngine;
     const lodBias = engine !== void 0 && engine !== null ? engine.getLodBias() : 1;
-    const projectionScale = System206.Math.abs(camera.getProjectionMatrix().getElements()[5]) * viewportHeight * 0.5 * lodBias;
+    const projectionScale = System207.Math.abs(camera.getProjectionMatrix().getElements()[5]) * viewportHeight * 0.5 * lodBias;
     const isOrthographic = camera.isOrthographic();
     const eyePosition = camera.getEyePosition();
     const eyeX = eyePosition.x - this.#position.x;
@@ -86466,7 +87201,7 @@ var Terrain3D = class extends Object {
       const distanceX = readAxisDistance(eyeX, patch.column * patchWidth, (patch.column + 1) * patchWidth);
       const distanceY = readAxisDistance(eyeY, patch.minimumHeight, patch.maximumHeight);
       const distanceZ = readAxisDistance(eyeZ, patch.row * patchDepth, (patch.row + 1) * patchDepth);
-      const distance = isOrthographic ? 1 : System206.Math.sqrt(distanceX * distanceX + distanceY * distanceY + distanceZ * distanceZ);
+      const distance = isOrthographic ? 1 : System207.Math.sqrt(distanceX * distanceX + distanceY * distanceY + distanceZ * distanceZ);
       let level = this.#levelCount - 1;
       while (level > 0 && this.#errors[index * this.#levelCount + level] * projectionScale > this.#pixelError * distance) {
         level -= 1;
@@ -86487,7 +87222,7 @@ var Terrain3D = class extends Object {
       options.indexStart = this.#indexStarts[level * EDGE_COMBINATION_COUNT + edgeMask];
       options.indexCount = this.#indexCounts[level * EDGE_COMBINATION_COUNT + edgeMask];
       if (this.#isLevelColored) {
-        options.tintColor = LEVEL_COLORS[System206.Math.min(level, LEVEL_COLORS.length - 1)];
+        options.tintColor = LEVEL_COLORS[System207.Math.min(level, LEVEL_COLORS.length - 1)];
       }
       patch.item.markDirty();
     }
@@ -86501,7 +87236,7 @@ var Terrain3D = class extends Object {
   readWorldHeight(terrainData, x, z) {
     return terrainData.readHeight(x - this.#position.x, z - this.#position.z) + this.#position.y;
   }
-  raycast(terrainData, origin, direction, maximumDistance = System206.Infinity) {
+  raycast(terrainData, origin, direction, maximumDistance = System207.Infinity) {
     const position = this.#position;
     const hit = terrainData.raycast(Vector3.create(origin.x - position.x, origin.y - position.y, origin.z - position.z), direction, maximumDistance);
     if (hit !== null) {
@@ -86524,7 +87259,7 @@ var Terrain3D = class extends Object {
     this.#normalTexture = null;
   }
 };
-var System207 = globalThis;
+var System208 = globalThis;
 var DEFAULT_LAYER_COUNT = 4;
 var DEFAULT_TEXTURE_SIZE = 512;
 var MAXIMUM_TEXTURE_SIZE = 4096;
@@ -86536,34 +87271,34 @@ function resampleTerrainImage(image, size) {
   }
   const resampleAxis = __name((source, sourceCount, lineCount, sourceStride, lineStride, targetStride, targetLineStride, target) => {
     const scale = sourceCount / size;
-    const support = System207.Math.max(scale, 1);
+    const support = System208.Math.max(scale, 1);
     for (let index = 0; index < size; ++index) {
       const center = (index + 0.5) * scale - 0.5;
-      const first = System207.Math.ceil(center - support);
-      const last = System207.Math.floor(center + support);
+      const first = System208.Math.ceil(center - support);
+      const last = System208.Math.floor(center + support);
       let weightSum = 0;
       for (let sample = first; sample <= last; ++sample) {
-        weightSum += System207.Math.max(1 - System207.Math.abs(sample - center) / support, 0);
+        weightSum += System208.Math.max(1 - System208.Math.abs(sample - center) / support, 0);
       }
       for (let line = 0; line < lineCount; ++line) {
         for (let channel = 0; channel < 4; ++channel) {
           let sum = 0;
           for (let sample = first; sample <= last; ++sample) {
             const wrapped = (sample % sourceCount + sourceCount) % sourceCount;
-            sum += source[wrapped * sourceStride + line * lineStride + channel] * System207.Math.max(1 - System207.Math.abs(sample - center) / support, 0);
+            sum += source[wrapped * sourceStride + line * lineStride + channel] * System208.Math.max(1 - System208.Math.abs(sample - center) / support, 0);
           }
           target[index * targetStride + line * targetLineStride + channel] = sum / weightSum;
         }
       }
     }
   }, "resampleAxis");
-  const middle = new System207.Float64Array(size * image.height * 4);
+  const middle = new System208.Float64Array(size * image.height * 4);
   resampleAxis(image.data, image.width, image.height, 4, image.width * 4, 4, size * 4, middle);
-  const values = new System207.Float64Array(size * size * 4);
+  const values = new System208.Float64Array(size * size * 4);
   resampleAxis(middle, image.height, size, size * 4, 4, size * 4, 4, values);
-  const result = new System207.Uint8Array(size * size * 4);
+  const result = new System208.Uint8Array(size * size * 4);
   for (let index = 0; index < result.length; ++index) {
-    result[index] = System207.Math.floor(values[index] + 0.5);
+    result[index] = System208.Math.floor(values[index] + 0.5);
   }
   return result;
 }
@@ -86572,14 +87307,14 @@ function readImage(image) {
   if (image === null || image === void 0 || !(image.width > 0) || !(image.height > 0)) {
     return null;
   }
-  if (System207.ArrayBuffer.isView(image.data)) {
-    const data = new System207.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
+  if (System208.ArrayBuffer.isView(image.data)) {
+    const data = new System208.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
     return data.length === image.width * image.height * 4 ? { width: image.width, height: image.height, data } : null;
   }
-  const canvas = new System207.OffscreenCanvas(image.width, image.height);
+  const canvas = new System208.OffscreenCanvas(image.width, image.height);
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.drawImage(image, 0, 0);
-  return { width: image.width, height: image.height, data: new System207.Uint8Array(context.getImageData(0, 0, image.width, image.height).data.buffer) };
+  return { width: image.width, height: image.height, data: new System208.Uint8Array(context.getImageData(0, 0, image.width, image.height).data.buffer) };
 }
 __name(readImage, "readImage");
 var TerrainLayerSet = class extends Object2 {
@@ -86601,11 +87336,11 @@ var TerrainLayerSet = class extends Object2 {
   constructor(renderer, options = {}) {
     super();
     this.#renderer = renderer;
-    this.#layerCount = System207.Math.floor(System207.Math.max(1, System207.Math.min(options.layerCount !== void 0 ? options.layerCount : DEFAULT_LAYER_COUNT, TERRAIN_MAXIMUM_LAYERS)));
-    this.#textureSize = System207.Math.floor(System207.Math.max(1, System207.Math.min(options.textureSize !== void 0 ? options.textureSize : DEFAULT_TEXTURE_SIZE, MAXIMUM_TEXTURE_SIZE)));
+    this.#layerCount = System208.Math.floor(System208.Math.max(1, System208.Math.min(options.layerCount !== void 0 ? options.layerCount : DEFAULT_LAYER_COUNT, TERRAIN_MAXIMUM_LAYERS)));
+    this.#textureSize = System208.Math.floor(System208.Math.max(1, System208.Math.min(options.textureSize !== void 0 ? options.textureSize : DEFAULT_TEXTURE_SIZE, MAXIMUM_TEXTURE_SIZE)));
     this.#anisotropy = readRequestedTextureAnisotropy(true, options.anisotropy !== void 0 ? options.anisotropy : DEFAULT_ANISOTROPY);
-    this.#layerColors = new System207.Float32Array(this.#layerCount * LAYER_VECTOR_SIZE);
-    this.#layerSettings = new System207.Float32Array(this.#layerCount * LAYER_VECTOR_SIZE);
+    this.#layerColors = new System208.Float32Array(this.#layerCount * LAYER_VECTOR_SIZE);
+    this.#layerSettings = new System208.Float32Array(this.#layerCount * LAYER_VECTOR_SIZE);
     this.#version = 1;
     this.#qualitySerial = -2;
     this.#colorTexture = this.createArrayTexture(true);
@@ -86639,14 +87374,14 @@ var TerrainLayerSet = class extends Object2 {
     if (layer === void 0) {
       return;
     }
-    const readUnit = __name((value, fallback) => typeof value === "number" && value >= 0 ? System207.Math.min(value, 1) : fallback, "readUnit");
-    if (values.tileSize > 0 && values.tileSize < System207.Infinity) {
+    const readUnit = __name((value, fallback) => typeof value === "number" && value >= 0 ? System208.Math.min(value, 1) : fallback, "readUnit");
+    if (values.tileSize > 0 && values.tileSize < System208.Infinity) {
       layer.tileSize = values.tileSize;
     }
     if (values.color !== void 0) {
       layer.color = [values.color[0], values.color[1], values.color[2]];
     }
-    if (typeof values.normalScale === "number" && System207.Number.isFinite(values.normalScale)) {
+    if (typeof values.normalScale === "number" && System208.Number.isFinite(values.normalScale)) {
       layer.normalScale = values.normalScale;
     }
     layer.roughness = readUnit(values.roughness, layer.roughness);
@@ -86680,7 +87415,7 @@ var TerrainLayerSet = class extends Object2 {
     const colorImage = readImage(baseColorImage);
     const redImage = readImage(heightImage);
     const size = this.#textureSize;
-    const texels = new System207.Uint8Array(size * size * 4).fill(255);
+    const texels = new System208.Uint8Array(size * size * 4).fill(255);
     const colors = colorImage !== null ? resampleTerrainImage(colorImage, size) : null;
     const heights = redImage !== null ? resampleTerrainImage(redImage, size) : null;
     for (let offset = 0; offset < texels.length; offset += 4) {
@@ -86702,7 +87437,7 @@ var TerrainLayerSet = class extends Object2 {
     const slopeImage = readImage(normalImage);
     const surfaceImage = readImage(occlusionRoughnessImage);
     const size = this.#textureSize;
-    const texels = new System207.Uint8Array(size * size * 4).fill(255);
+    const texels = new System208.Uint8Array(size * size * 4).fill(255);
     const normals = slopeImage !== null ? resampleTerrainImage(slopeImage, size) : null;
     const surfaces = surfaceImage !== null ? resampleTerrainImage(surfaceImage, size) : null;
     for (let offset = 0; offset < texels.length; offset += 4) {
@@ -86741,11 +87476,11 @@ var TerrainLayerSet = class extends Object2 {
           webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_BASE_LEVEL, 0);
           webGL2RenderingContext.generateMipmap(target);
         }
-        webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_BASE_LEVEL, System207.Math.max(0, System207.Math.min(textureQuality.mipmapLimit, readTextureLevelCount(this.#textureSize, this.#textureSize) - 1)));
+        webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_BASE_LEVEL, System208.Math.max(0, System208.Math.min(textureQuality.mipmapLimit, readTextureLevelCount(this.#textureSize, this.#textureSize) - 1)));
         if (anisotropicExtension) {
           const maximumAnisotropy = webGL2RenderingContext.getParameter(anisotropicExtension.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
           const anisotropy = readTextureAnisotropy(this.#anisotropy, textureQuality.anisotropyQuality);
-          webGL2RenderingContext.texParameterf(target, anisotropicExtension.TEXTURE_MAX_ANISOTROPY_EXT, System207.Math.max(1, System207.Math.min(anisotropy, maximumAnisotropy)));
+          webGL2RenderingContext.texParameterf(target, anisotropicExtension.TEXTURE_MAX_ANISOTROPY_EXT, System208.Math.max(1, System208.Math.min(anisotropy, maximumAnisotropy)));
         }
       }
       webGL2RenderingContext.bindTexture(target, null);
@@ -86780,7 +87515,7 @@ var TerrainLayerSet = class extends Object2 {
     webGL2RenderingContext.deleteTexture(this.#detailTexture);
   }
 };
-var System208 = globalThis;
+var System209 = globalThis;
 var WEIGHT_TEXTURE_UNIT = 12;
 var NORMAL_TEXTURE_UNIT2 = 13;
 var COLOR_TEXTURE_UNIT = 14;
@@ -86863,12 +87598,12 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
 }
 __name(readTerrainUniformChunk, "readTerrainUniformChunk");
 function readTerrainSurfaceChunk(layerCount, isTriplanar, isHeightBlended, isToon) {
-  const sliceCount = System208.Math.ceil(layerCount / 4);
+  const sliceCount = System209.Math.ceil(layerCount / 4);
   const layers = [];
   for (let layer = 0; layer < layerCount; ++layer) {
-    layers.push({ index: layer, weight: "weights" + System208.Math.floor(layer / 4) + "." + "xyzw"[layer % 4] });
+    layers.push({ index: layer, weight: "weights" + System209.Math.floor(layer / 4) + "." + "xyzw"[layer % 4] });
   }
-  const slices = System208.Array.from({ length: sliceCount }, (value, slice) => slice);
+  const slices = System209.Array.from({ length: sliceCount }, (value, slice) => slice);
   let text = isToon ? "void applySurface(inout ToonSurface surface) {\n" : "void applySurface(inout Surface surface) {\n";
   text += `	terrainPosition = surface.localPosition;
 	terrainPositionDx = dFdx(terrainPosition);
@@ -86892,7 +87627,7 @@ function readTerrainSurfaceChunk(layerCount, isTriplanar, isHeightBlended, isToo
 `;
   }
   const readSum = __name((name) => slices.map((slice) => {
-    const count = System208.Math.min(layerCount - slice * 4, 4);
+    const count = System209.Math.min(layerCount - slice * 4, 4);
     return `dot(${name}${slice}, vec4(1.0${", 1.0".repeat(count - 1)}${", 0.0".repeat(4 - count)}))`;
   }).join(" + "), "readSum");
   const threshold = "0.003";
@@ -86972,19 +87707,19 @@ var TerrainShading = class {
     this.heightTransition = DEFAULT_HEIGHT_TRANSITION;
     this.triplanarSharpness = DEFAULT_TRIPLANAR_SHARPNESS;
     this.version = 0;
-    this.uploadedMap = new System208.WeakMap();
+    this.uploadedMap = new System209.WeakMap();
     this.setHeightTransition(options.heightTransition);
     this.setTriplanarSharpness(options.triplanarSharpness);
   }
   setHeightTransition(heightTransition) {
-    if (heightTransition >= 0 && heightTransition < System208.Infinity) {
-      this.heightTransition = System208.Math.max(System208.Math.min(heightTransition, 1), 1e-3);
+    if (heightTransition >= 0 && heightTransition < System209.Infinity) {
+      this.heightTransition = System209.Math.max(System209.Math.min(heightTransition, 1), 1e-3);
       this.version += 1;
     }
   }
   setTriplanarSharpness(triplanarSharpness) {
-    if (triplanarSharpness >= 0 && triplanarSharpness < System208.Infinity) {
-      this.triplanarSharpness = System208.Math.max(1, System208.Math.min(triplanarSharpness, 16));
+    if (triplanarSharpness >= 0 && triplanarSharpness < System209.Infinity) {
+      this.triplanarSharpness = System209.Math.max(1, System209.Math.min(triplanarSharpness, 16));
       this.version += 1;
     }
   }
@@ -87008,7 +87743,7 @@ var TerrainShading = class {
     if (uploaded.terrain !== terrain || uploaded.terrainLayerCount !== terrain.getLayerCount()) {
       uploaded.terrain = terrain;
       uploaded.terrainLayerCount = terrain.getLayerCount();
-      const sliceCount = System208.Math.ceil(terrain.getLayerCount() / 4);
+      const sliceCount = System209.Math.ceil(terrain.getLayerCount() / 4);
       webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("terrainMapTransform"), terrain.readMapTransform());
       webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("terrainSliceMask"), 1, sliceCount > 1 ? 1 : 0, sliceCount > 2 ? 1 : 0, sliceCount > 3 ? 1 : 0);
     }
@@ -87036,7 +87771,7 @@ var TerrainMaterial = class _TerrainMaterial extends LitMaterial {
   constructor(layerSet, options = {}) {
     const isTriplanar = options.isTriplanar === true;
     const isHeightBlended = options.isHeightBlended === true;
-    super(System208.Object.assign({}, options, { uniformChunk: readTerrainUniformChunk(layerSet.getLayerCount(), isTriplanar, isHeightBlended), surfaceChunk: readTerrainSurfaceChunk(layerSet.getLayerCount(), isTriplanar, isHeightBlended, false) }));
+    super(System209.Object.assign({}, options, { uniformChunk: readTerrainUniformChunk(layerSet.getLayerCount(), isTriplanar, isHeightBlended), surfaceChunk: readTerrainSurfaceChunk(layerSet.getLayerCount(), isTriplanar, isHeightBlended, false) }));
     this.#shading = new TerrainShading(layerSet, options);
   }
   createInstance() {
@@ -87094,18 +87829,18 @@ var TerrainToonMaterial = class extends ToonMaterial {
     this.#shading.bind(terrain, webGL2RenderingContext, shaderProgram);
   }
 };
-var System209 = globalThis;
+var System210 = globalThis;
 function readPositionBounds(positions) {
   if (positions.length < 3) {
     return null;
   }
-  const minimum = [System209.Infinity, System209.Infinity, System209.Infinity];
-  const maximum = [-System209.Infinity, -System209.Infinity, -System209.Infinity];
+  const minimum = [System210.Infinity, System210.Infinity, System210.Infinity];
+  const maximum = [-System210.Infinity, -System210.Infinity, -System210.Infinity];
   for (let index = 0; index < positions.length; index += 3) {
     for (let axis = 0; axis < 3; ++axis) {
       const value = positions[index + axis];
-      minimum[axis] = System209.Math.min(minimum[axis], value);
-      maximum[axis] = System209.Math.max(maximum[axis], value);
+      minimum[axis] = System210.Math.min(minimum[axis], value);
+      maximum[axis] = System210.Math.max(maximum[axis], value);
     }
   }
   return { minimum, maximum };
@@ -87118,7 +87853,7 @@ function uniteBounds(bounds, other) {
   if (other === null) {
     return bounds;
   }
-  return { minimum: bounds.minimum.map((value, axis) => System209.Math.min(value, other.minimum[axis])), maximum: bounds.maximum.map((value, axis) => System209.Math.max(value, other.maximum[axis])) };
+  return { minimum: bounds.minimum.map((value, axis) => System210.Math.min(value, other.minimum[axis])), maximum: bounds.maximum.map((value, axis) => System210.Math.max(value, other.maximum[axis])) };
 }
 __name(uniteBounds, "uniteBounds");
 function readBoundsCenter(bounds) {
@@ -87126,7 +87861,7 @@ function readBoundsCenter(bounds) {
 }
 __name(readBoundsCenter, "readBoundsCenter");
 function readBoundsRadius(bounds) {
-  return System209.Math.hypot(...bounds.maximum.map((value, axis) => (value - bounds.minimum[axis]) * 0.5));
+  return System210.Math.hypot(...bounds.maximum.map((value, axis) => (value - bounds.minimum[axis]) * 0.5));
 }
 __name(readBoundsRadius, "readBoundsRadius");
 function readBoundsCorners(bounds) {
@@ -87148,8 +87883,8 @@ function transformBounds(bounds, matrix) {
 }
 __name(transformBounds, "transformBounds");
 function readSkinnedBounds(skinnedModel) {
-  const minimum = [System209.Infinity, System209.Infinity, System209.Infinity];
-  const maximum = [-System209.Infinity, -System209.Infinity, -System209.Infinity];
+  const minimum = [System210.Infinity, System210.Infinity, System210.Infinity];
+  const maximum = [-System210.Infinity, -System210.Infinity, -System210.Infinity];
   const skinList = skinnedModel.getSkinList();
   for (const drawable of skinnedModel.getDrawableList()) {
     const { positions, joints, weights } = drawable.meshDescription;
@@ -87179,12 +87914,12 @@ function readSkinnedBounds(skinnedModel) {
       resultX /= weightSum;
       resultY /= weightSum;
       resultZ /= weightSum;
-      minimum[0] = System209.Math.min(minimum[0], resultX);
-      minimum[1] = System209.Math.min(minimum[1], resultY);
-      minimum[2] = System209.Math.min(minimum[2], resultZ);
-      maximum[0] = System209.Math.max(maximum[0], resultX);
-      maximum[1] = System209.Math.max(maximum[1], resultY);
-      maximum[2] = System209.Math.max(maximum[2], resultZ);
+      minimum[0] = System210.Math.min(minimum[0], resultX);
+      minimum[1] = System210.Math.min(minimum[1], resultY);
+      minimum[2] = System210.Math.min(minimum[2], resultZ);
+      maximum[0] = System210.Math.max(maximum[0], resultX);
+      maximum[1] = System210.Math.max(maximum[1], resultY);
+      maximum[2] = System210.Math.max(maximum[2], resultZ);
     }
   }
   return minimum[0] <= maximum[0] ? { minimum, maximum } : null;
@@ -87192,7 +87927,7 @@ function readSkinnedBounds(skinnedModel) {
 __name(readSkinnedBounds, "readSkinnedBounds");
 function readFitTransform(bounds, size, axis) {
   const extents = bounds.maximum.map((value, index) => value - bounds.minimum[index]);
-  const extent = axis === "height" ? extents[1] : System209.Math.max(extents[0], extents[1], extents[2]);
+  const extent = axis === "height" ? extents[1] : System210.Math.max(extents[0], extents[1], extents[2]);
   const scale = extent > 0 ? size / extent : 1;
   const center = readBoundsCenter(bounds);
   return { scale, translation: [-center[0] * scale, -bounds.minimum[1] * scale, -center[2] * scale] };
@@ -87202,26 +87937,26 @@ function readFitView(bounds, view) {
   const eye = Vector3.from(view.eyePosition);
   const target = Vector3.from(view.targetPosition);
   const offset = target.subtract(eye);
-  const eyeDistance = System209.Math.hypot(offset.x, offset.y, offset.z);
+  const eyeDistance = System210.Math.hypot(offset.x, offset.y, offset.z);
   const forward = eyeDistance > 0 ? [offset.x / eyeDistance, offset.y / eyeDistance, offset.z / eyeDistance] : [0, 0, -1];
   const right = readNormalizedCross(forward, view.upDirection, [1, 0, 0]);
   const up = readNormalizedCross(right, forward, [0, 1, 0]);
   const center = readBoundsCenter(bounds);
   const radius = readBoundsRadius(bounds);
-  const tangentY = System209.Math.tan(view.fieldOfView * 0.5);
+  const tangentY = System210.Math.tan(view.fieldOfView * 0.5);
   const tangentX = tangentY * view.aspectRatio;
   let distance = 0;
   let height = 0;
   for (const corner of readBoundsCorners(bounds)) {
     const relative = corner.map((value, axis) => value - center[axis]);
-    const horizontal = System209.Math.abs(readDot(relative, right)) * view.margin;
-    const vertical = System209.Math.abs(readDot(relative, up)) * view.margin;
+    const horizontal = System210.Math.abs(readDot(relative, right)) * view.margin;
+    const vertical = System210.Math.abs(readDot(relative, up)) * view.margin;
     const depth = readDot(relative, forward);
-    distance = System209.Math.max(distance, horizontal / tangentX - depth, vertical / tangentY - depth);
-    height = System209.Math.max(height, vertical * 2, horizontal * 2 / view.aspectRatio);
+    distance = System210.Math.max(distance, horizontal / tangentX - depth, vertical / tangentY - depth);
+    height = System210.Math.max(height, vertical * 2, horizontal * 2 / view.aspectRatio);
   }
   if (view.isOrthographic) {
-    distance = System209.Math.max(eyeDistance, radius * 2);
+    distance = System210.Math.max(eyeDistance, radius * 2);
   }
   return { eyePosition: center.map((value, axis) => value - forward[axis] * distance), targetPosition: center, orthographicHeight: view.isOrthographic ? height : 0 };
 }
@@ -87232,24 +87967,24 @@ function readDot(vector, other) {
 __name(readDot, "readDot");
 function readNormalizedCross(vector, other, fallback) {
   const cross = [vector[1] * other[2] - vector[2] * other[1], vector[2] * other[0] - vector[0] * other[2], vector[0] * other[1] - vector[1] * other[0]];
-  const length = System209.Math.hypot(cross[0], cross[1], cross[2]);
+  const length = System210.Math.hypot(cross[0], cross[1], cross[2]);
   return length > 1e-6 ? cross.map((value) => value / length) : fallback;
 }
 __name(readNormalizedCross, "readNormalizedCross");
 function readFitShadow(casterBounds, sceneBounds, margin) {
   const focusPosition = readBoundsCenter(casterBounds);
-  const extent = System209.Math.max(readBoundsRadius(casterBounds) * (1 + margin), 1e-4);
+  const extent = System210.Math.max(readBoundsRadius(casterBounds) * (1 + margin), 1e-4);
   const sceneCenter = readBoundsCenter(sceneBounds);
-  const sceneDistance = System209.Math.hypot(sceneCenter[0] - focusPosition[0], sceneCenter[1] - focusPosition[1], sceneCenter[2] - focusPosition[2]);
-  const halfDepth = System209.Math.max(extent, sceneDistance + readBoundsRadius(sceneBounds)) * 1.01;
+  const sceneDistance = System210.Math.hypot(sceneCenter[0] - focusPosition[0], sceneCenter[1] - focusPosition[1], sceneCenter[2] - focusPosition[2]);
+  const halfDepth = System210.Math.max(extent, sceneDistance + readBoundsRadius(sceneBounds)) * 1.01;
   const nearDistance = halfDepth * 0.01;
   return { focusPosition, extent, nearDistance, farDistance: halfDepth * 2 + nearDistance };
 }
 __name(readFitShadow, "readFitShadow");
-var System210 = globalThis;
+var System211 = globalThis;
 var SCENE3D_KIND = "scene3d";
 var SCENE3D_VERSION = 1;
-var SceneSection3D = System210.Object.freeze({ light: "light", environment: "environment", fog: "fog", shadow: "shadow", toon: "toon", postProcess: "postProcess", screenOutline: "screenOutline", hairShadow: "hairShadow", lightmap: "lightmap", lightProbes: "lightProbes", reflectionProbes: "reflectionProbes" });
+var SceneSection3D = System211.Object.freeze({ light: "light", environment: "environment", fog: "fog", shadow: "shadow", toon: "toon", postProcess: "postProcess", screenOutline: "screenOutline", hairShadow: "hairShadow", lightmap: "lightmap", lightProbes: "lightProbes", reflectionProbes: "reflectionProbes" });
 var COLOR_SPACE_LIST = ["gamma", "linear"];
 var BAKE_MODE_LIST = ["realtime", "mixed", "baked"];
 var COMPARE_FUNCTION_LIST2 = ["never", "less", "equal", "lessEqual", "greater", "notEqual", "greaterEqual", "always"];
@@ -87276,12 +88011,12 @@ var SKIN_MATERIAL_TABLE = { ...LIT_MATERIAL_TABLE, shading: { choice: ["skin", "
 var UNLIT_MATERIAL_TABLE = { baseColorFactor: "vector3", opacity: "number", emissiveFactor: "vector3", baseColorTexture: "texture" };
 var COMMON_DRAW_OPTION_TABLE = { castsShadow: "boolean", receivesShadow: "boolean", castsCharacterShadow: "boolean", receivesCharacterShadow: "boolean", shadowExtinction: "number", tintColor: "vector4", tintAmount: "number", alpha: "number", alphaCutoff: "number", isAlphaIgnored: "boolean", blendMode: { choice: BLEND_MODE_LIST }, cullMode: { choice: CULL_MODE_LIST }, renderQueue: "number", depthWrite: "boolean", depthCompare: { choice: COMPARE_FUNCTION_LIST2 }, stencilState: { table: STENCIL_TABLE }, isDepthPrepassed: "boolean", isCulled: "boolean", isDrawnAfterPostProcess: "boolean", lineId: "number", hasOutline: "boolean", hasScreenOutline: "boolean", hasCreaseLine: "boolean", depthRimStrength: "number", screenReflection: "number", isHairShadowCaster: "boolean", receivesHairShadow: "boolean", uvTransform: "vector4", normalScale: "number", boxProjectionScale: "number", colorScale: "number", glowScale: "number", emissiveColor: "vector3", emissiveIntensity: "number", softEdge: "number", shadeOffset: "number", specularScale: "number", rimScale: "number", dissolveMode: { choice: ["none", "mask", "uv", "position"] }, dissolveAmount: "number", dissolveFeather: "number", dissolveOrigin: "vector3", dissolveDirection: "vector3", dissolveNoiseStrength: "number", dissolveNoiseScale: "number", dissolveEdgeWidth: "number", dissolveColor: "vector3", dissolveEmission: "number", isFakeShadow: "boolean", fakeShadowDirection: "vector3", fakeShadowOffset: "number", fakeShadowColor: "vector3" };
 var TOON_MATERIAL_TABLE = { ...COMMON_DRAW_OPTION_TABLE, baseColorTexture: "texture", emissiveTexture: "texture", normalTexture: "texture", maskTexture: "texture", controlTexture: "texture", decalTexture: "texture", decalColor: "numbers", decalEmission: "number", decalUvTransform: "vector4", minimumBrightness: "number", maximumBrightness: "number", shadeGradeStrength: "number", shadeColorTexture: "texture", shadeColorBlend: { choice: ["multiply", "replace"] }, faceShadowTexture: "texture", faceForward: "vector3", faceRight: "vector3", faceShadowSoftness: "number", hairHighlightStrength: "number", hairHighlightColor: "vector3", hairHighlightExponent: "number", hairHighlightShift: "number", hairHighlightFeather: "number", hairHighlightSecondaryStrength: "number", hairHighlightSecondaryColor: "vector3", hairHighlightSecondaryExponent: "number", hairHighlightSecondaryShift: "number", hairTangentAxis: { choice: ["u", "v"] }, hairShiftTexture: "texture", hairShiftScale: "number", rampRow: "number", rampRowFromControl: "boolean", specularRampOffsetStrength: "number", vertexShadeOffsetChannel: { choice: ["x", "y", "z", "w"] }, vertexShadeOffsetScale: "number", vertexDiffuseChannel: { choice: ["x", "y", "z", "w"] }, vertexDiffuseStrength: "number", sunDirectionOverride: "vector3", sunDirectionSpace: { choice: ["object", "view", "world"] }, sunDirectionBlend: { choice: ["replace", "add"] }, matcapTexture: "texture", matcapStrength: "number", matcapBlend: { choice: ["multiply", "add"] }, matcapBlur: "number", matcapUvScale: "number", matcapUvRotation: "number", isMatcapRollStabilized: "boolean", isMatcapMaskInverted: "boolean", matcapNormalTexture: "texture", matcapNormalScale: "number", matcapNormalUvTransform: "vector4", angelRingTexture: "texture", angelRingColor: "vector3", angelRingOffsetU: "number", angelRingOffsetV: "number", isAngelRingAlpha: "boolean", hatchingTexture: "texture", hatchingScale: "number", hatchingStrength: "number", hatchingLevels: "numbers", parallaxScale: "number", parallaxOffset: "number", isParallaxHeightFromControl: "boolean", emissionScroll: "vector2", emissionRotationSpeed: "number", isEmissionPingPong: "boolean", emissionColorShift: "vector3", emissionColorShiftSpeed: "number", emissionViewShift: "vector3", emissionViewShiftAmount: "number", outlineColor: "vector4", outlineWidthScale: "number", outlineOffsetZ: "number", outlineVertexDepthScale: "number", outlineWidthTexture: "texture", outlineColorTexture: "texture", outlineBaseColorBlend: "number", outlineBaseColorMode: { choice: ["multiply", "replace"] }, outlineBaseColorScale: "number" };
-var DATA_TEXTURE_NAME_SET = new System210.Set(["normalTexture", "metallicRoughnessTexture", "occlusionTexture", "opacityTexture", "specularTexture", "detailTexture", "microTexture", "irisNormalTexture", "hairTangentTexture", "maskTexture", "controlTexture", "faceShadowTexture", "hairShiftTexture", "matcapNormalTexture", "hatchingTexture", "outlineWidthTexture"]);
-var MATERIAL_TYPE_LIST = System210.Object.freeze(["lit", "toon", "unlit", "skin"]);
-var MATERIAL_TABLE_BY_TYPE = System210.Object.freeze({ lit: LIT_MATERIAL_TABLE, toon: TOON_MATERIAL_TABLE, unlit: UNLIT_MATERIAL_TABLE, skin: SKIN_MATERIAL_TABLE });
+var DATA_TEXTURE_NAME_SET = new System211.Set(["normalTexture", "metallicRoughnessTexture", "occlusionTexture", "opacityTexture", "specularTexture", "detailTexture", "microTexture", "irisNormalTexture", "hairTangentTexture", "maskTexture", "controlTexture", "faceShadowTexture", "hairShiftTexture", "matcapNormalTexture", "hatchingTexture", "outlineWidthTexture"]);
+var MATERIAL_TYPE_LIST = System211.Object.freeze(["lit", "toon", "unlit", "skin"]);
+var MATERIAL_TABLE_BY_TYPE = System211.Object.freeze({ lit: LIT_MATERIAL_TABLE, toon: TOON_MATERIAL_TABLE, unlit: UNLIT_MATERIAL_TABLE, skin: SKIN_MATERIAL_TABLE });
 var MATERIAL_HEAD_TABLE = { name: "string", type: { choice: MATERIAL_TYPE_LIST }, isMaterialFollowed: "boolean" };
-var MESH_PARAMETER_TABLE = System210.Object.freeze({ box: { width: 1, height: 1, depth: 1 }, roundedBox: { width: 1, height: 1, depth: 1, segments: 4, radius: 0.1 }, sphere: { radius: 0.5, widthSegments: 48, heightSegments: 32 }, cylinder: { radiusTop: 0.5, radiusBottom: 0.5, height: 1, radialSegments: 48 }, capsule: { radius: 0.25, length: 0.5, capSegments: 12, radialSegments: 32 }, torus: { radius: 0.4, tube: 0.1, radialSegments: 20, tubularSegments: 48 }, plane: { width: 1, depth: 1 } });
-var MESH_TABLE = { type: { choice: System210.Object.keys(MESH_PARAMETER_TABLE) }, width: "number", height: "number", depth: "number", radius: "number", segments: "number", widthSegments: "number", heightSegments: "number", radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number" };
+var MESH_PARAMETER_TABLE = System211.Object.freeze({ box: { width: 1, height: 1, depth: 1 }, roundedBox: { width: 1, height: 1, depth: 1, segments: 4, radius: 0.1 }, sphere: { radius: 0.5, widthSegments: 48, heightSegments: 32 }, cylinder: { radiusTop: 0.5, radiusBottom: 0.5, height: 1, radialSegments: 48 }, capsule: { radius: 0.25, length: 0.5, capSegments: 12, radialSegments: 32 }, torus: { radius: 0.4, tube: 0.1, radialSegments: 20, tubularSegments: 48 }, plane: { width: 1, depth: 1 } });
+var MESH_TABLE = { type: { choice: System211.Object.keys(MESH_PARAMETER_TABLE) }, width: "number", height: "number", depth: "number", radius: "number", segments: "number", widthSegments: "number", heightSegments: "number", radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number" };
 var OBJECT_TABLE = { name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean", tag: "string", userData: "record", prefab: "file", model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } }, material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } }, animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE } };
 var SCENE_TABLE = { kind: "string", version: "number", name: "string", colorSpace: { choice: COLOR_SPACE_LIST }, activeCamera: "string", cameras: { list: { table: CAMERA_TABLE } }, light: { table: LIGHT_TABLE }, environment: { table: ENVIRONMENT_TABLE }, fog: { table: FOG_TABLE }, shadow: { table: SHADOW_TABLE }, toon: { table: TOON_TABLE }, postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE }, lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } }, materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } } };
 var PREFAB_EXCLUDED_NAME_LIST = ["model", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
@@ -87292,15 +88027,15 @@ function isDataTextureName(name) {
 }
 __name(isDataTextureName, "isDataTextureName");
 function isNumber(value) {
-  return typeof value === "number" && System210.Number.isFinite(value);
+  return typeof value === "number" && System211.Number.isFinite(value);
 }
 __name(isNumber, "isNumber");
 function isRecord(value) {
-  return typeof value === "object" && value !== null && !System210.Array.isArray(value);
+  return typeof value === "object" && value !== null && !System211.Array.isArray(value);
 }
 __name(isRecord, "isRecord");
 function throwInvalid(path, expectation) {
-  throw new System210.Error(`Scene3D: ${path} \uC740(\uB294) ${expectation} \uC774\uC5B4\uC57C \uD55C\uB2E4.`);
+  throw new System211.Error(`Scene3D: ${path} \uC740(\uB294) ${expectation} \uC774\uC5B4\uC57C \uD55C\uB2E4.`);
 }
 __name(throwInvalid, "throwInvalid");
 function checkSceneValue(value, type, path) {
@@ -87315,7 +88050,7 @@ function checkSceneValue(value, type, path) {
       return;
     }
     if (type.list !== void 0) {
-      if (!System210.Array.isArray(value)) {
+      if (!System211.Array.isArray(value)) {
         throwInvalid(path, "\uBC30\uC5F4");
       }
       value.forEach((item, index) => checkSceneValue(item, type.list, `${path}[${index}]`));
@@ -87359,19 +88094,19 @@ function checkSceneValue(value, type, path) {
       return;
     }
     case "drawable": {
-      if (typeof value !== "string" && !(isNumber(value) && value >= 0 && System210.Number.isInteger(value))) {
+      if (typeof value !== "string" && !(isNumber(value) && value >= 0 && System211.Number.isInteger(value))) {
         throwInvalid(path, "\uB4DC\uB85C\uC5B4\uBE14\uC758 \uC774\uB984\uC774\uB098 \uBC88\uD638");
       }
       return;
     }
     case "numbers": {
-      if (!System210.Array.isArray(value) || !value.every(isNumber)) {
+      if (!System211.Array.isArray(value) || !value.every(isNumber)) {
         throwInvalid(path, "\uC218\uC758 \uBC30\uC5F4");
       }
       return;
     }
     case "weights": {
-      if (!isRecord(value) || !System210.Object.values(value).every(isNumber)) {
+      if (!isRecord(value) || !System211.Object.values(value).every(isNumber)) {
         throwInvalid(path, "\uC774\uB984\uB9C8\uB2E4 \uC218\uC778 \uAC1D\uCCB4");
       }
       return;
@@ -87400,7 +88135,7 @@ function checkSceneValue(value, type, path) {
     }
     default: {
       const length = VECTOR_LENGTH_TABLE[type];
-      if (!System210.Array.isArray(value) || value.length !== length || !value.every(isNumber)) {
+      if (!System211.Array.isArray(value) || value.length !== length || !value.every(isNumber)) {
         throwInvalid(path, `\uC218 ${length} \uAC1C\uC758 \uBC30\uC5F4`);
       }
     }
@@ -87408,8 +88143,8 @@ function checkSceneValue(value, type, path) {
 }
 __name(checkSceneValue, "checkSceneValue");
 function checkSceneRecord(record, table, path) {
-  for (const name of System210.Object.keys(record)) {
-    if (System210.Object.prototype.hasOwnProperty.call(table, name)) {
+  for (const name of System211.Object.keys(record)) {
+    if (System211.Object.prototype.hasOwnProperty.call(table, name)) {
       checkSceneValue(record[name], table[name], path === "" ? name : `${path}.${name}`);
     }
   }
@@ -87431,11 +88166,11 @@ __name(readMaterialType, "readMaterialType");
 function checkSceneObject(object, path) {
   checkSceneValue(object, { table: OBJECT_TABLE }, path);
   if (typeof object.model === "string" && isRecord(object.mesh)) {
-    throw new System210.Error(`Scene3D: ${path} \uC5D0 model \uACFC mesh \uAC00 \uAC19\uC774 \uC788\uB2E4. \uD558\uB098\uB9CC \uC801\uB294\uB2E4.`);
+    throw new System211.Error(`Scene3D: ${path} \uC5D0 model \uACFC mesh \uAC00 \uAC19\uC774 \uC788\uB2E4. \uD558\uB098\uB9CC \uC801\uB294\uB2E4.`);
   }
   const excludedName = typeof object.prefab === "string" ? PREFAB_EXCLUDED_NAME_LIST.find((name) => object[name] !== void 0 && object[name] !== null) : void 0;
   if (excludedName !== void 0) {
-    throw new System210.Error(`Scene3D: ${path} \uC5D0 prefab \uACFC ${excludedName} \uC774(\uAC00) \uAC19\uC774 \uC788\uB2E4. \uD504\uB9AC\uD339\uC744 \uB193\uC740 \uBB3C\uCCB4\uC5D0\uB294 \uC790\uB9AC\uC640 \uBCF4\uC784, tag, userData \uB9CC \uC801\uB294\uB2E4.`);
+    throw new System211.Error(`Scene3D: ${path} \uC5D0 prefab \uACFC ${excludedName} \uC774(\uAC00) \uAC19\uC774 \uC788\uB2E4. \uD504\uB9AC\uD339\uC744 \uB193\uC740 \uBB3C\uCCB4\uC5D0\uB294 \uC790\uB9AC\uC640 \uBCF4\uC784, tag, userData \uB9CC \uC801\uB294\uB2E4.`);
   }
 }
 __name(checkSceneObject, "checkSceneObject");
@@ -87448,20 +88183,20 @@ function checkSceneSection(section, values) {
   if (section === SceneSection3D.fog && isRecord(values)) {
     for (const name of ["color", "startDistance", "endDistance"]) {
       if (values[name] === void 0 || values[name] === null) {
-        throw new System210.Error(`Scene3D: fog.${name} \uC774(\uAC00) \uC5C6\uB2E4. \uC548\uAC1C\uB294 color, startDistance, endDistance \uB97C \uBAA8\uB450 \uC801\uB294\uB2E4.`);
+        throw new System211.Error(`Scene3D: fog.${name} \uC774(\uAC00) \uC5C6\uB2E4. \uC548\uAC1C\uB294 color, startDistance, endDistance \uB97C \uBAA8\uB450 \uC801\uB294\uB2E4.`);
       }
     }
   }
 }
 __name(checkSceneSection, "checkSceneSection");
 function checkNames(list, path) {
-  const nameSet = new System210.Set();
+  const nameSet = new System211.Set();
   (list !== void 0 && list !== null ? list : []).forEach((item, index) => {
     if (!isRecord(item) || typeof item.name !== "string" || item.name === "") {
-      throw new System210.Error(`Scene3D: ${path}[${index}].name \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System211.Error(`Scene3D: ${path}[${index}].name \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     if (nameSet.has(item.name)) {
-      throw new System210.Error(`Scene3D: ${path} \uC5D0 \uC774\uB984 "${item.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+      throw new System211.Error(`Scene3D: ${path} \uC5D0 \uC774\uB984 "${item.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
     }
     nameSet.add(item.name);
   });
@@ -87469,18 +88204,18 @@ function checkNames(list, path) {
 }
 __name(checkNames, "checkNames");
 function checkSceneParents(objects, findObject = null) {
-  const objectTable = findObject === null ? new System210.Map(objects.map((object) => [object.name, object])) : null;
-  const checkedSet = new System210.Set();
+  const objectTable = findObject === null ? new System211.Map(objects.map((object) => [object.name, object])) : null;
+  const checkedSet = new System211.Set();
   for (const object of objects) {
-    const visitedSet = new System210.Set([object.name]);
+    const visitedSet = new System211.Set([object.name]);
     let current = object;
     while (typeof current.parent === "string" && !checkedSet.has(current.name)) {
       const parent = objectTable !== null ? objectTable.get(current.parent) : findObject(current.parent);
       if (parent === void 0) {
-        throw new System210.Error(`Scene3D: \uBB3C\uCCB4 "${current.name}" \uC758 \uBD80\uBAA8 "${current.parent}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+        throw new System211.Error(`Scene3D: \uBB3C\uCCB4 "${current.name}" \uC758 \uBD80\uBAA8 "${current.parent}" \uC774(\uAC00) \uC5C6\uB2E4.`);
       }
       if (visitedSet.has(parent.name)) {
-        throw new System210.Error(`Scene3D: \uBB3C\uCCB4 "${object.name}" \uC758 \uBD80\uBAA8\uAC00 \uB3CC\uACE0 \uB3C8\uB2E4.`);
+        throw new System211.Error(`Scene3D: \uBB3C\uCCB4 "${object.name}" \uC758 \uBD80\uBAA8\uAC00 \uB3CC\uACE0 \uB3C8\uB2E4.`);
       }
       visitedSet.add(parent.name);
       current = parent;
@@ -87492,35 +88227,35 @@ __name(checkSceneParents, "checkSceneParents");
 function parseSceneText(jsonText) {
   let data = null;
   try {
-    data = System210.JSON.parse(jsonText.charCodeAt(0) === 65279 ? jsonText.slice(1) : jsonText);
+    data = System211.JSON.parse(jsonText.charCodeAt(0) === 65279 ? jsonText.slice(1) : jsonText);
   } catch (error) {
-    throw new System210.Error(`Scene3D: \uC52C \uD30C\uC77C\uC774 JSON \uC774 \uC544\uB2C8\uB2E4. (${error.message})`);
+    throw new System211.Error(`Scene3D: \uC52C \uD30C\uC77C\uC774 JSON \uC774 \uC544\uB2C8\uB2E4. (${error.message})`);
   }
   if (!isRecord(data) || data.kind !== SCENE3D_KIND) {
-    throw new System210.Error(`Scene3D: 3D \uC52C \uD30C\uC77C\uC774 \uC544\uB2C8\uB2E4. (\uB9E8 \uC704\uC758 kind \uAC00 "${SCENE3D_KIND}" \uC5EC\uC57C \uD55C\uB2E4)`);
+    throw new System211.Error(`Scene3D: 3D \uC52C \uD30C\uC77C\uC774 \uC544\uB2C8\uB2E4. (\uB9E8 \uC704\uC758 kind \uAC00 "${SCENE3D_KIND}" \uC5EC\uC57C \uD55C\uB2E4)`);
   }
-  if (!System210.Number.isInteger(data.version) || data.version < 1) {
-    throw new System210.Error("Scene3D: version \uC740 1 \uC774\uC0C1\uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4.");
+  if (!System211.Number.isInteger(data.version) || data.version < 1) {
+    throw new System211.Error("Scene3D: version \uC740 1 \uC774\uC0C1\uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4.");
   }
   if (data.version > SCENE3D_VERSION) {
-    throw new System210.Error(`Scene3D: \uC774 \uC5D4\uC9C4\uC774 \uC77D\uB294 \uC52C \uD30C\uC77C\uC740 ${SCENE3D_VERSION} \uD310\uAE4C\uC9C0\uB2E4. (\uD30C\uC77C\uC740 ${data.version} \uD310)`);
+    throw new System211.Error(`Scene3D: \uC774 \uC5D4\uC9C4\uC774 \uC77D\uB294 \uC52C \uD30C\uC77C\uC740 ${SCENE3D_VERSION} \uD310\uAE4C\uC9C0\uB2E4. (\uD30C\uC77C\uC740 ${data.version} \uD310)`);
   }
   checkSceneRecord(data, SCENE_TABLE, "");
-  for (const section of System210.Object.values(SceneSection3D)) {
+  for (const section of System211.Object.values(SceneSection3D)) {
     checkSceneSection(section, data[section]);
   }
   const cameraNameSet = checkNames(data.cameras, "cameras");
   if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
-    throw new System210.Error(`Scene3D: activeCamera "${data.activeCamera}" \uC774(\uAC00) cameras \uC5D0 \uC5C6\uB2E4.`);
+    throw new System211.Error(`Scene3D: activeCamera "${data.activeCamera}" \uC774(\uAC00) cameras \uC5D0 \uC5C6\uB2E4.`);
   }
   const materialNameSet = checkNames(data.materials, "materials");
-  const objects = System210.Array.isArray(data.objects) ? data.objects : [];
+  const objects = System211.Array.isArray(data.objects) ? data.objects : [];
   checkNames(objects, "objects");
   objects.forEach((object, index) => {
     checkSceneObject(object, `objects[${index}]`);
     for (const materialName of readObjectMaterialNames(object)) {
       if (!materialNameSet.has(materialName)) {
-        throw new System210.Error(`Scene3D: \uBB3C\uCCB4 "${object.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) materials \uC5D0 \uC5C6\uB2E4.`);
+        throw new System211.Error(`Scene3D: \uBB3C\uCCB4 "${object.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) materials \uC5D0 \uC5C6\uB2E4.`);
       }
     }
   });
@@ -87531,10 +88266,10 @@ __name(parseSceneText, "parseSceneText");
 function readScenePrefab(data, file) {
   const directory = readSceneDirectory(file);
   const readMaterialName = __name((name) => `${file}#${name}`, "readMaterialName");
-  const materials = (isRecord(data) && System210.Array.isArray(data.materials) ? data.materials : []).map((material) => {
+  const materials = (isRecord(data) && System211.Array.isArray(data.materials) ? data.materials : []).map((material) => {
     const result = { ...cloneSceneValue(material), name: readMaterialName(material.name) };
     const table = MATERIAL_TABLE_BY_TYPE[readMaterialType(material)];
-    for (const name of System210.Object.keys(result)) {
+    for (const name of System211.Object.keys(result)) {
       if (table[name] !== "texture") {
         continue;
       }
@@ -87546,7 +88281,7 @@ function readScenePrefab(data, file) {
     }
     return result;
   });
-  const objects = (System210.Array.isArray(data.objects) ? data.objects : []).map((object) => {
+  const objects = (System211.Array.isArray(data.objects) ? data.objects : []).map((object) => {
     const result = cloneSceneValue(object);
     delete result.isSlot;
     delete result.lightmapName;
@@ -87555,7 +88290,7 @@ function readScenePrefab(data, file) {
         result[name] = joinScenePath(directory, result[name]);
       }
     }
-    for (const user of [result, ...System210.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : []]) {
+    for (const user of [result, ...System211.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : []]) {
       if (typeof user.material === "string") {
         user.material = readMaterialName(user.material);
       }
@@ -87567,7 +88302,7 @@ function readScenePrefab(data, file) {
 __name(readScenePrefab, "readScenePrefab");
 function readObjectMaterialNames(object) {
   const nameList = typeof object.material === "string" ? [object.material] : [];
-  for (const entry of System210.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
+  for (const entry of System211.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
     if (typeof entry.material === "string") {
       nameList.push(entry.material);
     }
@@ -87580,25 +88315,25 @@ function isDrawOrderFixed(settings) {
 }
 __name(isDrawOrderFixed, "isDrawOrderFixed");
 function writeSceneValue(value, indentation) {
-  if (System210.Array.isArray(value)) {
+  if (System211.Array.isArray(value)) {
     if (value.length === 0) {
       return "[]";
     }
     if (value.every((item) => typeof item !== "object" || item === null)) {
-      return "[" + value.map((item) => System210.JSON.stringify(item)).join(", ") + "]";
+      return "[" + value.map((item) => System211.JSON.stringify(item)).join(", ") + "]";
     }
     const childIndentation = indentation + "	";
     return "[\n" + value.map((item) => childIndentation + writeSceneValue(item, childIndentation)).join(",\n") + "\n" + indentation + "]";
   }
   if (isRecord(value)) {
-    const nameList = System210.Object.keys(value).filter((name) => value[name] !== void 0);
+    const nameList = System211.Object.keys(value).filter((name) => value[name] !== void 0);
     if (nameList.length === 0) {
       return "{}";
     }
     const childIndentation = indentation + "	";
-    return "{\n" + nameList.map((name) => `${childIndentation}${System210.JSON.stringify(name)}: ${writeSceneValue(value[name], childIndentation)}`).join(",\n") + "\n" + indentation + "}";
+    return "{\n" + nameList.map((name) => `${childIndentation}${System211.JSON.stringify(name)}: ${writeSceneValue(value[name], childIndentation)}`).join(",\n") + "\n" + indentation + "}";
   }
-  return System210.JSON.stringify(value);
+  return System211.JSON.stringify(value);
 }
 __name(writeSceneValue, "writeSceneValue");
 function writeSceneText(data) {
@@ -87606,12 +88341,12 @@ function writeSceneText(data) {
 }
 __name(writeSceneText, "writeSceneText");
 function cloneSceneValue(value) {
-  if (System210.Array.isArray(value)) {
+  if (System211.Array.isArray(value)) {
     return value.map(cloneSceneValue);
   }
   if (isRecord(value)) {
     const result = {};
-    for (const name of System210.Object.keys(value)) {
+    for (const name of System211.Object.keys(value)) {
       if (value[name] !== void 0) {
         result[name] = cloneSceneValue(value[name]);
       }
@@ -87623,7 +88358,7 @@ function cloneSceneValue(value) {
 __name(cloneSceneValue, "cloneSceneValue");
 function mergeSceneRecord(record, changes) {
   const result = isRecord(record) ? { ...record } : {};
-  for (const name of System210.Object.keys(changes)) {
+  for (const name of System211.Object.keys(changes)) {
     const value = changes[name];
     if (value === void 0) {
       continue;
@@ -87643,13 +88378,13 @@ function isSameSceneValue(value, other) {
   if (value === other) {
     return true;
   }
-  if (System210.Array.isArray(value)) {
-    return System210.Array.isArray(other) && value.length === other.length && value.every((item, index) => isSameSceneValue(item, other[index]));
+  if (System211.Array.isArray(value)) {
+    return System211.Array.isArray(other) && value.length === other.length && value.every((item, index) => isSameSceneValue(item, other[index]));
   }
   if (!isRecord(value) || !isRecord(other)) {
     return (value === void 0 || value === null) && (other === void 0 || other === null);
   }
-  const nameSet = new System210.Set([...System210.Object.keys(value), ...System210.Object.keys(other)]);
+  const nameSet = new System211.Set([...System211.Object.keys(value), ...System211.Object.keys(other)]);
   for (const name of nameSet) {
     if (!isSameSceneValue(value[name], other[name])) {
       return false;
@@ -87688,12 +88423,12 @@ function readSceneDirectory(path) {
 __name(readSceneDirectory, "readSceneDirectory");
 function readSceneFileUrl(sceneUrl, path) {
   if (isAbsolutePath(path)) {
-    return new System210.URL(path, sceneUrl).href;
+    return new System211.URL(path, sceneUrl).href;
   }
-  return new System210.URL(path.split("/").map(System210.encodeURIComponent).join("/"), sceneUrl).href;
+  return new System211.URL(path.split("/").map(System211.encodeURIComponent).join("/"), sceneUrl).href;
 }
 __name(readSceneFileUrl, "readSceneFileUrl");
-var System211 = globalThis;
+var System212 = globalThis;
 var GLB_MAGIC2 = "glTF";
 var BINARY_FBX_MAGIC = "Kaydara FBX Binary";
 var HEAD_BYTE_COUNT = 1024;
@@ -87702,10 +88437,10 @@ var DEFORMER_TYPE_LIST = ["Skin", "Cluster", "BlendShape", "BlendShapeChannel"];
 var SPHERIC_ROTATION_ORDER = 6;
 var WARNING_NAME_COUNT = 5;
 var SCALE_TOLERANCE = 1e-5;
-var RADIAN_TO_DEGREE = 180 / System211.Math.PI;
+var RADIAN_TO_DEGREE = 180 / System212.Math.PI;
 var IMAGE_MAGIC_LIST = [[0, [137, 80, 78, 71]], [0, [255, 216, 255]], [8, [87, 69, 66, 80]], [0, [71, 73, 70, 56]], [0, [66, 77]]];
 function readSceneModelFormat(bytes) {
-  const headText = System211.String.fromCharCode(...bytes.subarray(0, HEAD_BYTE_COUNT));
+  const headText = System212.String.fromCharCode(...bytes.subarray(0, HEAD_BYTE_COUNT));
   if (headText.startsWith(GLB_MAGIC2)) {
     return "glb";
   }
@@ -87713,16 +88448,16 @@ function readSceneModelFormat(bytes) {
     return "fbx";
   }
   if (headText.includes("FBXHeaderExtension") || headText.trimStart().startsWith(";") && headText.includes("FBX")) {
-    throw new System211.Error("\uAE00\uB85C \uC800\uC7A5\uD55C FBX \uB294 \uC77D\uC9C0 \uC54A\uB294\uB2E4. \uC774\uC9C4(Binary) FBX \uB85C \uB2E4\uC2DC \uB0B4\uBCF4\uB0B8\uB2E4");
+    throw new System212.Error("\uAE00\uB85C \uC800\uC7A5\uD55C FBX \uB294 \uC77D\uC9C0 \uC54A\uB294\uB2E4. \uC774\uC9C4(Binary) FBX \uB85C \uB2E4\uC2DC \uB0B4\uBCF4\uB0B8\uB2E4");
   }
-  throw new System211.Error("GLB(.glb, .vrm)\uB3C4 \uC774\uC9C4 FBX(.fbx)\uB3C4 \uC544\uB2C8\uB2E4");
+  throw new System212.Error("GLB(.glb, .vrm)\uB3C4 \uC774\uC9C4 FBX(.fbx)\uB3C4 \uC544\uB2C8\uB2E4");
 }
 __name(readSceneModelFormat, "readSceneModelFormat");
 async function readSceneFbx(arrayBuffer, file) {
   const fbxLoader = new FbxLoader();
   const topNodeList = await fbxLoader.parseNodeRecords(arrayBuffer);
   const sceneData = await fbxLoader.interpret(topNodeList);
-  const objectRecordById = new System211.Map(topNodeList.find((node) => node.name === "Objects").children.map((record) => [record.properties[0].value, record]));
+  const objectRecordById = new System212.Map(topNodeList.find((node) => node.name === "Objects").children.map((record) => [record.properties[0].value, record]));
   const warningList = listUnreadParts(sceneData, topNodeList, objectRecordById);
   sceneData.animationList = sceneData.animationList.filter((animation) => animation.channels.length > 0);
   addRigidSkins(sceneData, objectRecordById);
@@ -87745,7 +88480,7 @@ async function readSceneFbx(arrayBuffer, file) {
     }
     const directory = readSceneDirectory(file);
     const pathList = nameList.filter((path) => !isAbsolutePath(path.replaceAll("\\", "/"))).concat(nameList.map((path) => fbxLoader.extractFileName(path)));
-    missingTextureList.push({ textureId, name, pathList: System211.Array.from(new System211.Set(pathList.map((path) => joinModelPath(directory, path)))) });
+    missingTextureList.push({ textureId, name, pathList: System212.Array.from(new System212.Set(pathList.map((path) => joinModelPath(directory, path)))) });
   }
   return { sceneData, missingTextureList, warningList };
 }
@@ -87766,7 +88501,7 @@ __name(writeSceneFbxTexture, "writeSceneFbxTexture");
 function createFbxMaterialJson(sceneData) {
   const textures = [];
   const imageBytesList = [];
-  const textureIndexById = new System211.Map();
+  const textureIndexById = new System212.Map();
   for (const textureId of listUsedTextureIds(sceneData)) {
     const video = sceneData.videoById.get(sceneData.textureById.get(textureId).videoId);
     if (video !== void 0 && video.contentBytes !== null && video.contentBytes.length > 0) {
@@ -87775,7 +88510,7 @@ function createFbxMaterialJson(sceneData) {
       imageBytesList.push(video.contentBytes);
     }
   }
-  const materials = System211.Array.from(sceneData.materialById.values(), (fbxMaterial) => {
+  const materials = System212.Array.from(sceneData.materialById.values(), (fbxMaterial) => {
     const material = { name: fbxMaterial.name, doubleSided: true, alphaMode: fbxMaterial.opacity < 1 ? "BLEND" : "OPAQUE", pbrMetallicRoughness: { baseColorFactor: [...fbxMaterial.diffuseColor, fbxMaterial.opacity] } };
     if (textureIndexById.has(fbxMaterial.diffuseTextureId)) {
       material.pbrMetallicRoughness.baseColorTexture = { index: textureIndexById.get(fbxMaterial.diffuseTextureId) };
@@ -87789,7 +88524,7 @@ function createFbxMaterialJson(sceneData) {
 }
 __name(createFbxMaterialJson, "createFbxMaterialJson");
 function listUsedTextureIds(sceneData) {
-  const textureIdSet = new System211.Set();
+  const textureIdSet = new System212.Set();
   for (const material of sceneData.materialById.values()) {
     for (const textureId of [material.diffuseTextureId, material.normalTextureId, material.specularTextureId, material.glossTextureId]) {
       if (textureId !== null) {
@@ -87797,7 +88532,7 @@ function listUsedTextureIds(sceneData) {
       }
     }
   }
-  return System211.Array.from(textureIdSet);
+  return System212.Array.from(textureIdSet);
 }
 __name(listUsedTextureIds, "listUsedTextureIds");
 function readFileNames(record) {
@@ -87837,9 +88572,9 @@ function listUnreadParts(sceneData, topNodeList, objectRecordById) {
   if (findProperty(settingsRecord, "CoordAxis") !== void 0 && right.reduce((sum, value, index) => sum + value * coord[index], 0) < 0) {
     warningList.push("\uC67C\uC190 \uC88C\uD45C\uB85C \uC800\uC7A5\uD55C \uD30C\uC77C\uC774\uB2E4. \uC624\uB978\uC190 \uC88C\uD45C\uB85C \uC77D\uC5B4 \uC88C\uC6B0\uAC00 \uB4A4\uC9D1\uD78C\uB2E4");
   }
-  const deformerIdList = System211.Array.from(objectRecordById.keys()).filter((id) => objectRecordById.get(id).name === "Deformer");
+  const deformerIdList = System212.Array.from(objectRecordById.keys()).filter((id) => objectRecordById.get(id).name === "Deformer");
   const readDeformerType = __name((id) => objectRecordById.get(id).properties[2]?.value ?? "", "readDeformerType");
-  const shapeCountByChannel = new System211.Map();
+  const shapeCountByChannel = new System212.Map();
   for (const connection of topNodeList.find((node) => node.name === "Connections").children) {
     const [type, sourceId, destinationId] = connection.properties.map((property) => property.value);
     const sourceRecord = objectRecordById.get(sourceId);
@@ -87865,9 +88600,9 @@ function isScaleInheritedOtherwise(sceneData, node, record) {
   if (scaledNode === void 0 || inheritType !== 0 && inheritType !== 2) {
     return false;
   }
-  const listValues = __name((candidate, path) => animationList.flatMap((animation) => animation.channels).filter((channel) => nodeList[channel.nodeIndex] === candidate && channel.path === path).flatMap((channel) => System211.Array.from(channel.values)), "listValues");
+  const listValues = __name((candidate, path) => animationList.flatMap((animation) => animation.channels).filter((channel) => nodeList[channel.nodeIndex] === candidate && channel.path === path).flatMap((channel) => System212.Array.from(channel.values)), "listValues");
   const scaleValues = [...scaledNode.scale, ...listValues(scaledNode, "scale")];
-  const isDifferent = __name((left, right) => System211.Math.abs(left - right) > SCALE_TOLERANCE, "isDifferent");
+  const isDifferent = __name((left, right) => System212.Math.abs(left - right) > SCALE_TOLERANCE, "isDifferent");
   if (inheritType === 2) {
     return scaleValues.some((value) => isDifferent(value, 1));
   }
@@ -87891,7 +88626,7 @@ function addRigidSkins(sceneData, objectRecordById) {
     matrix.scale(scale[0], scale[1], scale[2]);
     sceneData.geometryById.set(node.id, geometry);
     sceneData.skinDeformerById.set(node.id, { clusterIds: [node.id], geometryId: node.id });
-    sceneData.clusterById.set(node.id, { vertexIndices: System211.Array.from({ length: geometry.originalVertexCount }, (value, index) => index), weights: new System211.Array(geometry.originalVertexCount).fill(1), transform: System211.Array.from(matrix.getElements()), transformLink: null, boneNodeId: node.id });
+    sceneData.clusterById.set(node.id, { vertexIndices: System212.Array.from({ length: geometry.originalVertexCount }, (value, index) => index), weights: new System212.Array(geometry.originalVertexCount).fill(1), transform: System212.Array.from(matrix.getElements()), transformLink: null, boneNodeId: node.id });
     node.geometryId = node.id;
     node.skinId = node.id;
   }
@@ -87920,19 +88655,19 @@ function readAxisRotation(up, front) {
     return [0, 0, 0];
   }
   if (front[0] !== 0) {
-    return [System211.Math.atan2(-up[2], up[1]) * RADIAN_TO_DEGREE, -front[0] * 90, 0];
+    return [System212.Math.atan2(-up[2], up[1]) * RADIAN_TO_DEGREE, -front[0] * 90, 0];
   }
-  return [System211.Math.atan2(front[1], front[2]) * RADIAN_TO_DEGREE, 0, System211.Math.atan2(up[0], right[0]) * RADIAN_TO_DEGREE];
+  return [System212.Math.atan2(front[1], front[2]) * RADIAN_TO_DEGREE, 0, System212.Math.atan2(up[0], right[0]) * RADIAN_TO_DEGREE];
 }
 __name(readAxisRotation, "readAxisRotation");
-var System212 = globalThis;
-var SKIN_SHADING_TABLE = System212.Object.freeze({ skin: SKIN_SHADING_SKIN, eye: SKIN_SHADING_EYE, hair: SKIN_SHADING_HAIR, occlusion: SKIN_SHADING_OCCLUSION, fluid: SKIN_SHADING_FLUID, facialHair: SKIN_SHADING_FACIALHAIR });
-var DEFAULT_OUTLINE_COLOR = System212.Object.freeze([0.05, 0.05, 0.08, 1]);
-var DEFAULT_OUTLINE_DISTANCE_SCALE = System212.Object.freeze({ referenceDistance: 0, minimumScale: 0.5, maximumScale: 4 });
-var DEFAULT_BLOOM = System212.Object.freeze({ isEnabled: true, strength: 0.6, thresholdStart: 0.9, thresholdEnd: 1.6, threshold: 1, knee: 0.25 });
-var DEFAULT_COLOR_GRADE = System212.Object.freeze({ saturation: 1, contrast: 1, toneColor: [1, 1, 1], toneAmount: 0, hazeColor: [0, 0, 0], hazeAmount: 0 });
-var DEFAULT_AMBIENT_OCCLUSION = System212.Object.freeze({ intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 });
-var DEFAULT_CREASE = System212.Object.freeze({ angle: 60, width: 1, opacity: 1 });
+var System213 = globalThis;
+var SKIN_SHADING_TABLE = System213.Object.freeze({ skin: SKIN_SHADING_SKIN, eye: SKIN_SHADING_EYE, hair: SKIN_SHADING_HAIR, occlusion: SKIN_SHADING_OCCLUSION, fluid: SKIN_SHADING_FLUID, facialHair: SKIN_SHADING_FACIALHAIR });
+var DEFAULT_OUTLINE_COLOR = System213.Object.freeze([0.05, 0.05, 0.08, 1]);
+var DEFAULT_OUTLINE_DISTANCE_SCALE = System213.Object.freeze({ referenceDistance: 0, minimumScale: 0.5, maximumScale: 4 });
+var DEFAULT_BLOOM = System213.Object.freeze({ isEnabled: true, strength: 0.6, thresholdStart: 0.9, thresholdEnd: 1.6, threshold: 1, knee: 0.25 });
+var DEFAULT_COLOR_GRADE = System213.Object.freeze({ saturation: 1, contrast: 1, toneColor: [1, 1, 1], toneAmount: 0, hazeColor: [0, 0, 0], hazeAmount: 0 });
+var DEFAULT_AMBIENT_OCCLUSION = System213.Object.freeze({ intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 });
+var DEFAULT_CREASE = System213.Object.freeze({ angle: 60, width: 1, opacity: 1 });
 var DEFAULT_SCREEN_OUTLINE_WIDTH = 2;
 function isGiven(value) {
   return value !== void 0 && value !== null;
@@ -87950,7 +88685,7 @@ function readGroup(settings, name) {
 __name(readGroup, "readGroup");
 function readGivenValues(settings) {
   const result = {};
-  for (const name of System212.Object.keys(settings)) {
+  for (const name of System213.Object.keys(settings)) {
     if (isGiven(settings[name])) {
       result[name] = settings[name];
     }
@@ -88205,10 +88940,10 @@ function hasRemovedSetting(previous, next) {
   if (!isGiven(next)) {
     return true;
   }
-  if (typeof previous !== "object" || System212.Array.isArray(previous)) {
+  if (typeof previous !== "object" || System213.Array.isArray(previous)) {
     return false;
   }
-  return System212.Object.keys(previous).some((name) => hasRemovedSetting(previous[name], next[name]));
+  return System213.Object.keys(previous).some((name) => hasRemovedSetting(previous[name], next[name]));
 }
 __name(hasRemovedSetting, "hasRemovedSetting");
 function createSceneGeometry(settings) {
@@ -88242,15 +88977,15 @@ function createSceneGeometry(settings) {
 }
 __name(createSceneGeometry, "createSceneGeometry");
 function encodeColorChannel(value, colorSpace) {
-  const amount = System212.Math.max(0, value);
+  const amount = System213.Math.max(0, value);
   if (colorSpace !== ColorSpace.linear) {
-    return System212.Math.pow(amount, 1 / 2.2);
+    return System213.Math.pow(amount, 1 / 2.2);
   }
-  return amount <= 31308e-7 ? amount * 12.92 : 1.055 * System212.Math.pow(amount, 1 / 2.4) - 0.055;
+  return amount <= 31308e-7 ? amount * 12.92 : 1.055 * System213.Math.pow(amount, 1 / 2.4) - 0.055;
 }
 __name(encodeColorChannel, "encodeColorChannel");
 function encodeDisplayColor(color, colorSpace) {
-  return color.map((value) => System212.Math.min(1, encodeColorChannel(value, colorSpace)));
+  return color.map((value) => System213.Math.min(1, encodeColorChannel(value, colorSpace)));
 }
 __name(encodeDisplayColor, "encodeDisplayColor");
 function readFollowedToonOptions(gltfMaterial, textures, colorSpace) {
@@ -88273,7 +89008,7 @@ function readFollowedToonOptions(gltfMaterial, textures, colorSpace) {
 __name(readFollowedToonOptions, "readFollowedToonOptions");
 function readDrawOptions(settings, table, textures) {
   const options = {};
-  for (const name of System212.Object.keys(table)) {
+  for (const name of System213.Object.keys(table)) {
     const value = settings[name];
     if (!isGiven(value)) {
       continue;
@@ -88286,14 +89021,14 @@ function readDrawOptions(settings, table, textures) {
     } else if (name === "stencilState") {
       options[name] = new StencilState(readGivenValues(value));
     } else {
-      options[name] = System212.Array.isArray(value) ? value.slice() : value;
+      options[name] = System213.Array.isArray(value) ? value.slice() : value;
     }
   }
   return options;
 }
 __name(readDrawOptions, "readDrawOptions");
 function applyMaterialState(material, settings) {
-  for (const name of System212.Object.keys(MATERIAL_STATE_TABLE)) {
+  for (const name of System213.Object.keys(MATERIAL_STATE_TABLE)) {
     const value = settings[name];
     if (!isGiven(value)) {
       continue;
@@ -88314,7 +89049,7 @@ function readToonMaterial(settings, toonMaterialTable) {
       state[name] = settings[name];
     }
   }
-  const key = System212.JSON.stringify(state);
+  const key = System213.JSON.stringify(state);
   let toonMaterial = toonMaterialTable.get(key);
   if (toonMaterial === void 0) {
     toonMaterial = new ToonMaterial({ name: "sceneToon" });
@@ -88344,7 +89079,7 @@ function createMaterialOptions(settings, textures, followed, colorSpace, toonMat
   } else {
     material = followed !== null ? followed.litMaterial.createInstance() : new LitMaterial({ name: settings.name });
   }
-  for (const name of System212.Object.keys(type === "unlit" ? table : MATERIAL_TABLE_BY_TYPE.lit)) {
+  for (const name of System213.Object.keys(type === "unlit" ? table : MATERIAL_TABLE_BY_TYPE.lit)) {
     const value = settings[name];
     if (!isGiven(value)) {
       continue;
@@ -88429,7 +89164,7 @@ __name(applySkinValues, "applySkinValues");
 function readMaterialTextureEntries(settings) {
   const table = MATERIAL_TABLE_BY_TYPE[readMaterialType(settings)];
   const entryList = [];
-  for (const name of System212.Object.keys(table)) {
+  for (const name of System213.Object.keys(table)) {
     const value = settings[name];
     if (table[name] !== "texture" || !isGiven(value)) {
       continue;
@@ -88442,10 +89177,10 @@ function readMaterialTextureEntries(settings) {
   return entryList;
 }
 __name(readMaterialTextureEntries, "readMaterialTextureEntries");
-var System213 = globalThis;
-var STALE_TASK = System213.Symbol("staleTask");
-var EMPTY_RECORD = System213.Object.freeze({});
-var EMPTY_TEXTURE_TABLE = new System213.Map();
+var System214 = globalThis;
+var STALE_TASK = System214.Symbol("staleTask");
+var EMPTY_RECORD = System214.Object.freeze({});
+var EMPTY_TEXTURE_TABLE = new System214.Map();
 var DEFAULT_SHADOW_STRENGTH = 0.6;
 var DEFAULT_SHADOW_MARGIN = 0.05;
 var DEFAULT_FIT_MARGIN = 1.1;
@@ -88454,16 +89189,16 @@ var SOURCE_VALUE_NAME_LIST = ["prefab", "model", "mesh", "material", "drawableMa
 var MOTION_SAMPLE_COUNT = 12;
 var BYTE_SCALE = 1 / 255;
 function readFileBytes(file, path) {
-  if (file instanceof System213.Uint8Array) {
+  if (file instanceof System214.Uint8Array) {
     return file;
   }
-  if (file instanceof System213.ArrayBuffer) {
-    return new System213.Uint8Array(file);
+  if (file instanceof System214.ArrayBuffer) {
+    return new System214.Uint8Array(file);
   }
-  if (System213.ArrayBuffer.isView(file)) {
-    return new System213.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+  if (System214.ArrayBuffer.isView(file)) {
+    return new System214.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
   }
-  throw new System213.Error(`Scene3D: \uD30C\uC77C ${path} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (\uC77D\uB294 \uD568\uC218\uAC00 Uint8Array \uB97C \uB3CC\uB824\uC8FC\uC9C0 \uC54A\uC558\uB2E4)`);
+  throw new System214.Error(`Scene3D: \uD30C\uC77C ${path} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (\uC77D\uB294 \uD568\uC218\uAC00 Uint8Array \uB97C \uB3CC\uB824\uC8FC\uC9C0 \uC54A\uC558\uB2E4)`);
 }
 __name(readFileBytes, "readFileBytes");
 function readArrayBuffer(bytes) {
@@ -88479,7 +89214,7 @@ function isHdrFile(bytes) {
 }
 __name(isHdrFile, "isHdrFile");
 function decodeImageBytes(bytes) {
-  return decodeStraightImage(new System213.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  return decodeStraightImage(new System214.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 __name(decodeImageBytes, "decodeImageBytes");
 async function readFacePixels(bytes) {
@@ -88488,14 +89223,14 @@ async function readFacePixels(bytes) {
     return { size: hdrImage.getWidth(), data: hdrImage.getData() };
   }
   const image = await decodeImageBytes(bytes);
-  const canvas = new System213.OffscreenCanvas(image.width, image.height);
+  const canvas = new System214.OffscreenCanvas(image.width, image.height);
   const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
   canvasRenderingContext.drawImage(image, 0, 0);
   const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
-  const data = new System213.Float32Array(pixels.length);
+  const data = new System214.Float32Array(pixels.length);
   for (let index = 0; index < pixels.length; ++index) {
     const value = pixels[index] * BYTE_SCALE;
-    data[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System213.Math.pow((value + 0.055) / 1.055, 2.4);
+    data[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System214.Math.pow((value + 0.055) / 1.055, 2.4);
   }
   return { size: image.width, data };
 }
@@ -88637,24 +89372,24 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#colorSpace = options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
     this.#data = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: options.name !== void 0 ? options.name : "", colorSpace: this.#colorSpace };
     this.#readFile = options.readFile !== void 0 ? options.readFile : null;
-    this.#givenFileTable = new System213.Map();
-    this.#fileRevisionTable = new System213.Map();
-    this.#fetchedFileTable = new System213.Map();
+    this.#givenFileTable = new System214.Map();
+    this.#fileRevisionTable = new System214.Map();
+    this.#fetchedFileTable = new System214.Map();
     this.#queue = new DrawQueue3D();
     this.#camera = new Camera3D();
     this.#recordList = [];
-    this.#recordTable = new System213.Map();
+    this.#recordTable = new System214.Map();
     this.#recordSerial = 0;
-    this.#heldObjectSet = new System213.Set();
-    this.#heldMaterialSet = new System213.Set();
-    this.#prefabTable = new System213.Map();
-    this.#prefabMaterialTable = new System213.Map();
-    this.#stalePrefabFileSet = new System213.Set();
+    this.#heldObjectSet = new System214.Set();
+    this.#heldMaterialSet = new System214.Set();
+    this.#prefabTable = new System214.Map();
+    this.#prefabMaterialTable = new System214.Map();
+    this.#stalePrefabFileSet = new System214.Set();
     this.#isObjectListDirty = false;
     this.#layoutSerial = 0;
     this.#elapsedTime = 0;
-    this.#viewSet = new System213.Set();
-    this.#taskPromise = System213.Promise.resolve();
+    this.#viewSet = new System214.Set();
+    this.#taskPromise = System214.Promise.resolve();
     this.#pendingTaskCount = 0;
     this.#resourceSerial = 0;
     this.#isDestroyed = false;
@@ -88676,28 +89411,28 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   static async loadFromUrl(webGL2RenderingContext, url) {
-    const sceneUrl = new System213.URL(url, System213.document !== void 0 ? System213.document.baseURI : System213.location.href).href;
+    const sceneUrl = new System214.URL(url, System214.document !== void 0 ? System214.document.baseURI : System214.location.href).href;
     const readUrl = __name(async (fileUrl) => {
-      const response = await System213.fetch(fileUrl);
+      const response = await System214.fetch(fileUrl);
       if (!isResponseSuccess(response, fileUrl)) {
-        throw new System213.Error(`Scene3D: \uD30C\uC77C\uC744 \uBC1B\uC9C0 \uBABB\uD588\uB2E4. (${fileUrl}, ${response.status})`);
+        throw new System214.Error(`Scene3D: \uD30C\uC77C\uC744 \uBC1B\uC9C0 \uBABB\uD588\uB2E4. (${fileUrl}, ${response.status})`);
       }
-      return new System213.Uint8Array(await response.arrayBuffer());
+      return new System214.Uint8Array(await response.arrayBuffer());
     }, "readUrl");
-    const jsonText = new System213.TextDecoder().decode(await readUrl(sceneUrl));
+    const jsonText = new System214.TextDecoder().decode(await readUrl(sceneUrl));
     return _Scene3D.createFromFiles(webGL2RenderingContext, jsonText, (path) => readUrl(readSceneFileUrl(sceneUrl, path)));
   }
   static async createFromFiles(webGL2RenderingContext, jsonText, readFile) {
     const data = parseSceneText(jsonText);
     const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
-    const engine = System213.vanillaEngine;
+    const engine = System214.vanillaEngine;
     if (engine !== void 0 && engine !== null && readEngineColorSpace() !== colorSpace) {
-      System213.console.warn(`Scene3D: \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC5D4\uC9C4\uC758 \uC0C9 \uACF5\uAC04(${readEngineColorSpace()})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC774 \uC52C\uC740 \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
+      System214.console.warn(`Scene3D: \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC5D4\uC9C4\uC758 \uC0C9 \uACF5\uAC04(${readEngineColorSpace()})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC774 \uC52C\uC740 \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
     }
     const scene = new _Scene3D(webGL2RenderingContext, { colorSpace, readFile });
     scene.#data = data;
     scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
-    scene.#recordTable = new System213.Map(scene.#recordList.map((record) => [record.data.name, record]));
+    scene.#recordTable = new System214.Map(scene.#recordList.map((record) => [record.data.name, record]));
     try {
       await scene.#enqueue((serial) => scene.#buildResources(serial));
     } catch (error) {
@@ -88711,7 +89446,7 @@ var Scene3D = class _Scene3D extends Object2 {
       return;
     }
     this.#isDestroyed = true;
-    for (const view of System213.Array.from(this.#viewSet)) {
+    for (const view of System214.Array.from(this.#viewSet)) {
       this.detachFromView(view);
     }
     this.#releaseResources();
@@ -88773,19 +89508,19 @@ var Scene3D = class _Scene3D extends Object2 {
     return isGiven(value) ? cloneSceneValue(value) : null;
   }
   setSettings(section, values) {
-    if (!System213.Object.values(SceneSection3D).includes(section)) {
-      throw new System213.Error(`Scene3D: \uBAA8\uB974\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
+    if (!System214.Object.values(SceneSection3D).includes(section)) {
+      throw new System214.Error(`Scene3D: \uBAA8\uB974\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
     }
     const previousValue = this.#data[section];
     let nextValue = void 0;
     if (values !== null) {
-      nextValue = typeof values === "object" && !System213.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
+      nextValue = typeof values === "object" && !System214.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
     }
     checkSceneSection(section, nextValue);
     this.#writeDataValue(section, nextValue);
     this.#applySection(section);
     if (!this.#isSectionLoadNeeded(section)) {
-      return System213.Promise.resolve();
+      return System214.Promise.resolve();
     }
     return this.#enqueue(async (serial) => {
       try {
@@ -88808,7 +89543,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   setActiveCamera(name) {
     if (!this.getCameraNameList().includes(name)) {
-      throw new System213.Error(`Scene3D: \uCE74\uBA54\uB77C "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System214.Error(`Scene3D: \uCE74\uBA54\uB77C "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     this.#data.activeCamera = name;
   }
@@ -88856,7 +89591,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   setMaterialSettings(name, values) {
     if (this.#prefabMaterialTable.has(name)) {
-      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uC7AC\uC9C8\uC740 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${name}", \uC6D0\uBCF8 \uD30C\uC77C\uC744 \uACE0\uCE5C\uB2E4)`);
+      throw new System214.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uC7AC\uC9C8\uC740 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${name}", \uC6D0\uBCF8 \uD30C\uC77C\uC744 \uACE0\uCE5C\uB2E4)`);
     }
     const materials = this.#readList("materials");
     const index = materials.findIndex((material) => material.name === name);
@@ -88882,18 +89617,18 @@ var Scene3D = class _Scene3D extends Object2 {
   renameMaterial(name, newName) {
     const material = this.#readList("materials").find((entry) => entry.name === name);
     if (material === void 0) {
-      throw new System213.Error(`Scene3D: \uC7AC\uC9C8 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System214.Error(`Scene3D: \uC7AC\uC9C8 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     if (typeof newName !== "string" || newName === "") {
-      throw new System213.Error("Scene3D: \uC7AC\uC9C8\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+      throw new System214.Error("Scene3D: \uC7AC\uC9C8\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
     }
     if (newName === name) {
       return;
     }
     if (this.getMaterialNameList().includes(newName) || this.#prefabMaterialTable.has(newName)) {
-      throw new System213.Error(`Scene3D: \uC7AC\uC9C8\uC758 \uC774\uB984 "${newName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+      throw new System214.Error(`Scene3D: \uC7AC\uC9C8\uC758 \uC774\uB984 "${newName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
     }
-    for (const entry of new System213.Set([material, ...this.#heldMaterialSet])) {
+    for (const entry of new System214.Set([material, ...this.#heldMaterialSet])) {
       if (entry.name === name) {
         entry.name = newName;
       }
@@ -88918,7 +89653,7 @@ var Scene3D = class _Scene3D extends Object2 {
   removeMaterial(name) {
     const user = this.#recordList.find((record) => readObjectMaterialNames(record.data).includes(name));
     if (user !== void 0) {
-      throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${user.data.name}" \uC774(\uAC00) \uC7AC\uC9C8 "${name}" \uC744(\uB97C) \uC4F4\uB2E4.`);
+      throw new System214.Error(`Scene3D: \uBB3C\uCCB4 "${user.data.name}" \uC774(\uAC00) \uC7AC\uC9C8 "${name}" \uC744(\uB97C) \uC4F4\uB2E4.`);
     }
     this.#data.materials = this.#readList("materials").filter((material) => material.name !== name);
     this.#deleteMaterialEntry(name);
@@ -88936,7 +89671,7 @@ var Scene3D = class _Scene3D extends Object2 {
   findObjectsByUserData(name, value = void 0) {
     return this.#recordList.filter((record) => {
       const userData = record.data.userData;
-      return isGiven(userData) && System213.Object.prototype.hasOwnProperty.call(userData, name) && (value === void 0 || isSameSceneValue(userData[name], value));
+      return isGiven(userData) && System214.Object.prototype.hasOwnProperty.call(userData, name) && (value === void 0 || isSameSceneValue(userData[name], value));
     }).map((record) => record.object);
   }
   findSlot() {
@@ -88947,19 +89682,19 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.addObjectList([settings]).then((objectList) => objectList[0]);
   }
   addObjectList(settingsList) {
-    const dataTable = new System213.Map();
+    const dataTable = new System214.Map();
     for (const settings of settingsList) {
       const data = mergeSceneRecord(null, settings);
       if (typeof data.name !== "string" || data.name === "") {
-        throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+        throw new System214.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
       }
       if (this.#recordTable.has(data.name) || dataTable.has(data.name)) {
-        throw new System213.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+        throw new System214.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
       }
       dataTable.set(data.name, data);
     }
-    this.#checkObjects(System213.Array.from(dataTable.values(), (data) => ({ data, previousData: null })), dataTable);
-    const recordList = System213.Array.from(dataTable.values(), (data) => this.#createRecord(data));
+    this.#checkObjects(System214.Array.from(dataTable.values(), (data) => ({ data, previousData: null })), dataTable);
+    const recordList = System214.Array.from(dataTable.values(), (data) => this.#createRecord(data));
     for (const record of recordList) {
       this.#recordList.push(record);
       this.#recordTable.set(record.data.name, record);
@@ -88980,7 +89715,7 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.#changeObjects(settingsList.map((settings) => {
       const record = this.#findRecord(settings.name);
       if (record === null) {
-        throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${settings.name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+        throw new System214.Error(`Scene3D: \uBB3C\uCCB4 "${settings.name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
       }
       return { record, values: settings };
     }), false);
@@ -88988,10 +89723,10 @@ var Scene3D = class _Scene3D extends Object2 {
   renameObject(name, newName) {
     const record = this.#findRecord(name);
     if (record === null) {
-      throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System214.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     if (typeof newName !== "string" || newName === "") {
-      throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+      throw new System214.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
     }
     this.#checkDocumentRecord(record);
     if (newName === name) {
@@ -88999,7 +89734,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     for (const nextName of [newName, ...record.partList.map((part) => `${newName}/${part.partName}`)]) {
       if (this.#recordTable.has(nextName)) {
-        throw new System213.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${nextName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+        throw new System214.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${nextName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
       }
     }
     for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
@@ -89028,18 +89763,18 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#isObjectListDirty = true;
   }
   reorderObjectList(nameList, nextName = null) {
-    const movedSet = new System213.Set();
+    const movedSet = new System214.Set();
     for (const name of nameList) {
       const record = this.#findRecord(name);
       if (record === null) {
-        throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+        throw new System214.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
       }
       this.#checkDocumentRecord(record);
       movedSet.add(record);
     }
     const nextRecord = nextName !== null ? this.#findRecord(nextName) : null;
     if (nextName !== null && (nextRecord === null || movedSet.has(nextRecord))) {
-      throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${nextName}" \uC55E\uC5D0 \uB193\uC9C0 \uBABB\uD55C\uB2E4. (\uC5C6\uAC70\uB098 \uC62E\uAE30\uB294 \uBB3C\uCCB4\uB2E4)`);
+      throw new System214.Error(`Scene3D: \uBB3C\uCCB4 "${nextName}" \uC55E\uC5D0 \uB193\uC9C0 \uBABB\uD55C\uB2E4. (\uC5C6\uAC70\uB098 \uC62E\uAE30\uB294 \uBB3C\uCCB4\uB2E4)`);
     }
     if (nextRecord !== null) {
       this.#checkDocumentRecord(nextRecord);
@@ -89059,7 +89794,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (removedList.length === 0) {
       return;
     }
-    const childTable = new System213.Map();
+    const childTable = new System214.Map();
     for (const record of this.#recordList) {
       const parentName = record.data.parent;
       if (isGiven(parentName)) {
@@ -89181,15 +89916,15 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.#changeObjects([{ record, values }], isFileChanged);
   }
   #changeObjects(entryList, isFileChanged) {
-    const changeTable = new System213.Map();
-    const dataTable = new System213.Map();
+    const changeTable = new System214.Map();
+    const dataTable = new System214.Map();
     for (const { record, values } of entryList) {
       if (record.isRemoved) {
-        throw new System213.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
+        throw new System214.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
       }
       this.#checkDocumentRecord(record);
       if (values.name !== void 0 && values.name !== record.data.name) {
-        throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4. (renameObject \uB85C \uBC14\uAFBC\uB2E4)");
+        throw new System214.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4. (renameObject \uB85C \uBC14\uAFBC\uB2E4)");
       }
       this.#writeAnimationTime(record);
       const change = changeTable.get(record);
@@ -89206,7 +89941,7 @@ var Scene3D = class _Scene3D extends Object2 {
       }
     }
     if (sourceRecordList.length === 0) {
-      return System213.Promise.resolve();
+      return System214.Promise.resolve();
     }
     changeTable.forEach((change) => this.#heldObjectSet.add(change.previousData));
     return this.#enqueue(async (serial) => {
@@ -89360,7 +90095,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   #checkDocumentRecord(record) {
     if (record.root !== null) {
-      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uBB3C\uCCB4 "${record.data.name}" \uC740(\uB294) \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. (\uC6D0\uBCF8 \uD30C\uC77C ${record.root.data.prefab} \uC744(\uB97C) \uACE0\uCE5C\uB2E4)`);
+      throw new System214.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uBB3C\uCCB4 "${record.data.name}" \uC740(\uB294) \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. (\uC6D0\uBCF8 \uD30C\uC77C ${record.root.data.prefab} \uC744(\uB97C) \uACE0\uCE5C\uB2E4)`);
     }
   }
   #createRecord(data) {
@@ -89376,10 +90111,10 @@ var Scene3D = class _Scene3D extends Object2 {
     for (const { data, previousData } of changeList) {
       checkSceneObject(data, `\uBB3C\uCCB4 "${data.name}"`);
       if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials) {
-        materialNameSet = materialNameSet !== null ? materialNameSet : new System213.Set(this.getMaterialNameList());
+        materialNameSet = materialNameSet !== null ? materialNameSet : new System214.Set(this.getMaterialNameList());
         for (const materialName of readObjectMaterialNames(data)) {
           if (!materialNameSet.has(materialName)) {
-            throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
+            throw new System214.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
           }
         }
       }
@@ -89439,7 +90174,7 @@ var Scene3D = class _Scene3D extends Object2 {
       record.clipName = animation.clip;
       return;
     }
-    System213.console.warn(`Scene3D: \uBB3C\uCCB4 "${record.data.name}" \uC758 \uBAA8\uD615\uC5D0 \uD074\uB9BD "${animation.clip}" \uC774(\uAC00) \uC5C6\uC2B5\uB2C8\uB2E4. (\uC788\uB294 \uAC83: ${nameList.join(", ")})`);
+    System214.console.warn(`Scene3D: \uBB3C\uCCB4 "${record.data.name}" \uC758 \uBAA8\uD615\uC5D0 \uD074\uB9BD "${animation.clip}" \uC774(\uAC00) \uC5C6\uC2B5\uB2C8\uB2E4. (\uC788\uB294 \uAC83: ${nameList.join(", ")})`);
   }
   #enqueue(task) {
     this.#pendingTaskCount += 1;
@@ -89488,7 +90223,7 @@ var Scene3D = class _Scene3D extends Object2 {
       return fetchedPromise;
     }
     if (this.#readFile === null) {
-      throw new System213.Error(`Scene3D: \uD30C\uC77C ${key} \uC744(\uB97C) \uC77D\uC744 \uD568\uC218\uAC00 \uC5C6\uB2E4. (\uC0DD\uC131\uC758 readFile \uC774\uB098 setFileBytes)`);
+      throw new System214.Error(`Scene3D: \uD30C\uC77C ${key} \uC744(\uB97C) \uC77D\uC744 \uD568\uC218\uAC00 \uC5C6\uB2E4. (\uC0DD\uC131\uC758 readFile \uC774\uB098 setFileBytes)`);
     }
     return readFileBytes(await this.#readFile(key), key);
   }
@@ -89496,7 +90231,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (this.#readFile === null) {
       return;
     }
-    const pathSet = new System213.Set(filePathList);
+    const pathSet = new System214.Set(filePathList);
     for (const record of recordList) {
       if (isGiven(record.data.model) && !this.#modelTable.has(this.#readSourceKey(record))) {
         pathSet.add(record.data.model);
@@ -89505,7 +90240,7 @@ var Scene3D = class _Scene3D extends Object2 {
         pathSet.add(record.data.prefab);
       }
     }
-    const usedMaterialNameSet = new System213.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
+    const usedMaterialNameSet = new System214.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
     for (const material of [...this.#readList("materials"), ...this.#prefabMaterialTable.values()]) {
       if (usedMaterialNameSet.has(material.name) && !this.#materialTable.has(material.name)) {
         readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
@@ -89542,12 +90277,12 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#reflectionProbes = null;
     this.#reflectionProbeResolution = 0;
     this.#isProbeDirty = false;
-    this.#textureTable = new System213.Map();
-    this.#materialTable = new System213.Map();
-    this.#toonMaterialTable = new System213.Map();
-    this.#modelTable = new System213.Map();
-    this.#meshTable = new System213.Map();
-    this.#meshMaterialTable = new System213.Map();
+    this.#textureTable = new System214.Map();
+    this.#materialTable = new System214.Map();
+    this.#toonMaterialTable = new System214.Map();
+    this.#modelTable = new System214.Map();
+    this.#meshTable = new System214.Map();
+    this.#meshMaterialTable = new System214.Map();
     this.#isLayoutDirty = true;
     this.#casterBounds = null;
     this.#sceneBounds = null;
@@ -89564,7 +90299,7 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#stalePrefabFileSet.clear();
     this.#startFetching(this.#recordList, isGiven(environment.file) ? [environment.file] : []);
     try {
-      for (const section of System213.Object.values(SceneSection3D)) {
+      for (const section of System214.Object.values(SceneSection3D)) {
         this.#applySection(section);
         if (this.#isSectionLoadNeeded(section)) {
           await this.#loadSection(section, serial);
@@ -89590,13 +90325,13 @@ var Scene3D = class _Scene3D extends Object2 {
     for (const record of this.#recordList) {
       this.#releaseRecordSource(record);
     }
-    for (const name of System213.Array.from(this.#materialTable.keys())) {
+    for (const name of System214.Array.from(this.#materialTable.keys())) {
       this.#deleteMaterialEntry(name);
     }
     for (const toonMaterial of this.#toonMaterialTable.values()) {
       renderer.deleteMaterial(toonMaterial);
     }
-    for (const modelEntry of System213.Array.from(this.#modelTable.values())) {
+    for (const modelEntry of System214.Array.from(this.#modelTable.values())) {
       this.#deleteModelEntry(modelEntry);
     }
     const lightEnvironment = renderer.getLightSet().getLightEnvironment();
@@ -89626,7 +90361,7 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#isContextLost = false;
     this.#createRenderer();
     this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
-      System213.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
+      System214.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
     });
   }
   #applySection(section) {
@@ -89722,7 +90457,7 @@ var Scene3D = class _Scene3D extends Object2 {
         return;
       }
       default: {
-        throw new System213.Error(`Scene3D: \uD30C\uC77C\uC774 \uC5C6\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
+        throw new System214.Error(`Scene3D: \uD30C\uC77C\uC774 \uC5C6\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
       }
     }
   }
@@ -89819,7 +90554,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
     const bytes = await this.#readBytes(settings.file);
-    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System213.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System214.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
     this.#checkSerial(serial);
     this.#colorLookupFile = { key, lookup };
     this.#deletePostProcess();
@@ -89829,7 +90564,7 @@ var Scene3D = class _Scene3D extends Object2 {
     let lightmapBake = null;
     if (isGiven(lightmapFile)) {
       const directory = readSceneDirectory(lightmapFile);
-      const jsonText = new System213.TextDecoder().decode(await this.#readBytes(lightmapFile));
+      const jsonText = new System214.TextDecoder().decode(await this.#readBytes(lightmapFile));
       lightmapBake = await LightmapBake.createFromFiles(this.#webGL2RenderingContext, jsonText, (fileName) => this.#readBytes(joinScenePath(directory, fileName)));
       this.#checkSerial(serial, () => lightmapBake.destroy());
     }
@@ -89848,7 +90583,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   async #loadLightProbes(serial) {
     const probeFile = this.#data.lightProbes;
-    const lightProbes = isGiven(probeFile) ? LightProbeGroup.createFromJsonText(new System213.TextDecoder().decode(await this.#readBytes(probeFile))) : null;
+    const lightProbes = isGiven(probeFile) ? LightProbeGroup.createFromJsonText(new System214.TextDecoder().decode(await this.#readBytes(probeFile))) : null;
     this.#checkSerial(serial, () => lightProbes !== null && lightProbes.destroy());
     const previousProbes = this.#lightProbes;
     this.#lightProbes = lightProbes;
@@ -89881,7 +90616,7 @@ var Scene3D = class _Scene3D extends Object2 {
       }
       const position = isGiven(values.position) ? values.position : [0, 0, 0];
       const options = { position, minimum: position.map((value) => value - DEFAULT_PROBE_EXTENT), maximum: position.map((value) => value + DEFAULT_PROBE_EXTENT) };
-      for (const valueName of System213.Object.keys(values)) {
+      for (const valueName of System214.Object.keys(values)) {
         if (isGiven(values[valueName])) {
           options[valueName] = values[valueName];
         }
@@ -89910,7 +90645,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   #readTextureKey(file, options) {
-    return `${joinScenePath("", file)}|${System213.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
+    return `${joinScenePath("", file)}|${System214.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
   }
   async #acquireTexture(file, options, serial) {
     const key = this.#readTextureKey(file, options);
@@ -89924,7 +90659,7 @@ var Scene3D = class _Scene3D extends Object2 {
         texture = await renderer.createTextureAsync(bytes, { ...options, uploadBytesPerFrame: 0 });
       } catch (error) {
         this.#checkSerial(serial);
-        throw new System213.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+        throw new System214.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
       }
       this.#checkSerial(serial, () => this.#webGL2RenderingContext.deleteTexture(texture));
       textureEntry = { key, texture, count: 0 };
@@ -89946,7 +90681,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (previousEntry !== void 0 && previousEntry.settings === settings) {
       return previousEntry;
     }
-    const textures = new System213.Map();
+    const textures = new System214.Map();
     const textureEntryList = [];
     try {
       for (const { name: valueName, file, options } of readMaterialTextureEntries(settings)) {
@@ -89961,7 +90696,7 @@ var Scene3D = class _Scene3D extends Object2 {
       throw error;
     }
     this.#deleteMaterialEntry(settings.name);
-    const materialEntry = { settings, textures, textureEntryList, shared: null, variantTable: new System213.Map() };
+    const materialEntry = { settings, textures, textureEntryList, shared: null, variantTable: new System214.Map() };
     this.#materialTable.set(settings.name, materialEntry);
     return materialEntry;
   }
@@ -90034,7 +90769,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const { binaryBuffer } = SkinnedModel.readGlbChunks(readArrayBuffer(modelEntry.bytes));
     const bufferView = modelEntry.json.bufferViews[image.bufferView];
-    const decodedImage = await decodeGlbImage({ mimeType: image.mimeType, data: new System213.Uint8Array(binaryBuffer, isGiven(bufferView.byteOffset) ? bufferView.byteOffset : 0, bufferView.byteLength) });
+    const decodedImage = await decodeGlbImage({ mimeType: image.mimeType, data: new System214.Uint8Array(binaryBuffer, isGiven(bufferView.byteOffset) ? bufferView.byteOffset : 0, bufferView.byteLength) });
     this.#checkSerial(serial);
     const texture = this.#renderer.createTexture(decodedImage, { isColorData });
     modelEntry.imageTextureTable.set(key, texture);
@@ -90042,7 +90777,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   async #readFbxContent(arrayBuffer, file, serial) {
     const { sceneData, missingTextureList, warningList } = await readSceneFbx(arrayBuffer, file);
-    const imageBytesList = await System213.Promise.all(missingTextureList.map(async (missingTexture) => {
+    const imageBytesList = await System214.Promise.all(missingTextureList.map(async (missingTexture) => {
       for (const path of missingTexture.pathList) {
         try {
           return await this.#readBytes(path);
@@ -90058,7 +90793,7 @@ var Scene3D = class _Scene3D extends Object2 {
         warningList.push(warning);
       }
     });
-    warningList.forEach((warning) => System213.console.warn(`Scene3D: \uBAA8\uD615 ${file}: ${warning}`));
+    warningList.forEach((warning) => System214.console.warn(`Scene3D: \uBAA8\uD615 ${file}: ${warning}`));
     return { sceneData, warningList, ...createFbxMaterialJson(sceneData) };
   }
   async #acquireModel(key, file, serial) {
@@ -90086,11 +90821,11 @@ var Scene3D = class _Scene3D extends Object2 {
           throw error;
         }
         this.#checkSerial(serial);
-        throw new System213.Error(`Scene3D: \uBAA8\uD615 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+        throw new System214.Error(`Scene3D: \uBAA8\uD615 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
       }
       this.#checkSerial(serial, () => source.destroy());
       source.applyPose([]);
-      modelEntry = { key, file, source, json, bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System213.Map(), imageTextureTable: new System213.Map() };
+      modelEntry = { key, file, source, json, bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System214.Map(), imageTextureTable: new System214.Map() };
       this.#modelTable.set(key, modelEntry);
     }
     modelEntry.count += 1;
@@ -90108,7 +90843,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     this.#modelTable.delete(modelEntry.key);
     for (const materialEntry of this.#materialTable.values()) {
-      for (const key of System213.Array.from(materialEntry.variantTable.keys())) {
+      for (const key of System214.Array.from(materialEntry.variantTable.keys())) {
         if (key.startsWith(`${modelEntry.key}|`)) {
           materialEntry.variantTable.delete(key);
         }
@@ -90143,7 +90878,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     if (isGiven(data.mesh)) {
       const lightmapKey = this.#lightmapBake !== null ? `${this.#data.lightmap}:${readLightmapName(data)}` : "";
-      return `mesh:${this.#isOrderFixed(data) ? record.serial : ""}:${lightmapKey}:${System213.JSON.stringify(data.mesh)}`;
+      return `mesh:${this.#isOrderFixed(data) ? record.serial : ""}:${lightmapKey}:${System214.JSON.stringify(data.mesh)}`;
     }
     return "";
   }
@@ -90195,11 +90930,11 @@ var Scene3D = class _Scene3D extends Object2 {
       }
       if (source !== null) {
         const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
-        System213.Object.assign(record, source, { appliedClipName: null });
+        System214.Object.assign(record, source, { appliedClipName: null });
         this.#releaseSource(previousSource);
         this.#refreshClip(record);
       }
-      System213.Object.assign(record, drawing);
+      System214.Object.assign(record, drawing);
       record.isPoseDirty = true;
       record.isLayoutDirty = true;
     }
@@ -90213,7 +90948,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   #checkPartNames(loadedList) {
-    const nameSet = new System213.Set();
+    const nameSet = new System214.Set();
     for (const { record, expansion } of loadedList) {
       if (expansion === null || record.isRemoved) {
         continue;
@@ -90223,7 +90958,7 @@ var Scene3D = class _Scene3D extends Object2 {
         const name = part.data.name;
         const otherRecord = this.#findRecord(name);
         if (nameSet.has(name) || otherRecord !== null && otherRecord.root !== record) {
-          throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 ${record.data.prefab} \uC548\uC758 \uBB3C\uCCB4\uC758 \uC774\uB984 "${name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+          throw new System214.Error(`Scene3D: \uD504\uB9AC\uD339 ${record.data.prefab} \uC548\uC758 \uBB3C\uCCB4\uC758 \uC774\uB984 "${name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
         }
         nameSet.add(name);
       }
@@ -90273,7 +91008,7 @@ var Scene3D = class _Scene3D extends Object2 {
     const file = joinScenePath("", owner.data.prefab);
     const nextChainList = [...chainList, file];
     if (chainList.includes(file)) {
-      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339\uC774 \uC790\uC2E0\uC744 \uD488\uACE0 \uC788\uB2E4. (${nextChainList.join(" \u2192 ")})`);
+      throw new System214.Error(`Scene3D: \uD504\uB9AC\uD339\uC774 \uC790\uC2E0\uC744 \uD488\uACE0 \uC788\uB2E4. (${nextChainList.join(" \u2192 ")})`);
     }
     const prefab = await this.#acquirePrefab(file, serial);
     if (!fileList.includes(file)) {
@@ -90303,13 +91038,13 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#checkSerial(serial);
     let data = null;
     try {
-      data = parseSceneText(new System213.TextDecoder().decode(bytes));
+      data = parseSceneText(new System214.TextDecoder().decode(bytes));
     } catch (error) {
-      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+      throw new System214.Error(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
     }
     const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
     if (colorSpace !== this.#colorSpace) {
-      System213.console.warn(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC52C\uC758 \uC0C9 \uACF5\uAC04(${this.#colorSpace})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC52C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
+      System214.console.warn(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC52C\uC758 \uC0C9 \uACF5\uAC04(${this.#colorSpace})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC52C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
     }
     const prefab = readScenePrefab(data, file);
     this.#addPrefab(prefab);
@@ -90420,7 +91155,7 @@ var Scene3D = class _Scene3D extends Object2 {
     const nodeList = source.model.getNodeList();
     const drawableList = source.model.getDrawableList();
     const overrideList = (isGiven(data.drawableMaterials) ? data.drawableMaterials : []).map((entry) => ({ drawable: entry.drawable, options: entry }));
-    const hiddenDrawableSet = new System213.Set();
+    const hiddenDrawableSet = new System214.Set();
     let isShadowCaster = false;
     for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
       const drawable = drawableList[drawableIndex];
@@ -90465,7 +91200,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   #releaseRecordSource(record) {
     const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
-    System213.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+    System214.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
     record.isLayoutDirty = true;
     this.#releaseSource(source);
   }
@@ -90492,7 +91227,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const morphWeights = record.data.morphWeights;
     if (isGiven(morphWeights)) {
-      for (const targetName of System213.Object.keys(morphWeights)) {
+      for (const targetName of System214.Object.keys(morphWeights)) {
         model.setMorphWeight(targetName, morphWeights[targetName]);
       }
     }
@@ -90734,8 +91469,8 @@ var Scene3D = class _Scene3D extends Object2 {
     if (renderer === null || this.#isContextLost || webGL2RenderingContext.isContextLost()) {
       return;
     }
-    const width = System213.Math.max(1, outputViewport[2]);
-    const height = System213.Math.max(1, outputViewport[3]);
+    const width = System214.Math.max(1, outputViewport[2]);
+    const height = System214.Math.max(1, outputViewport[3]);
     const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
     const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
     this.refreshLayout();
@@ -90817,13 +91552,13 @@ var Scene3D = class _Scene3D extends Object2 {
     if (clearMask !== 0) {
       const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
       const scissorBox = webGL2RenderingContext.getParameter(webGL2RenderingContext.SCISSOR_BOX);
-      const left = isScissorTestEnabled ? System213.Math.max(scissorBox[0], outputViewport[0]) : outputViewport[0];
-      const bottom = isScissorTestEnabled ? System213.Math.max(scissorBox[1], outputViewport[1]) : outputViewport[1];
-      const right = isScissorTestEnabled ? System213.Math.min(scissorBox[0] + scissorBox[2], outputViewport[0] + outputViewport[2]) : outputViewport[0] + outputViewport[2];
-      const top = isScissorTestEnabled ? System213.Math.min(scissorBox[1] + scissorBox[3], outputViewport[1] + outputViewport[3]) : outputViewport[1] + outputViewport[3];
+      const left = isScissorTestEnabled ? System214.Math.max(scissorBox[0], outputViewport[0]) : outputViewport[0];
+      const bottom = isScissorTestEnabled ? System214.Math.max(scissorBox[1], outputViewport[1]) : outputViewport[1];
+      const right = isScissorTestEnabled ? System214.Math.min(scissorBox[0] + scissorBox[2], outputViewport[0] + outputViewport[2]) : outputViewport[0] + outputViewport[2];
+      const top = isScissorTestEnabled ? System214.Math.min(scissorBox[1] + scissorBox[3], outputViewport[1] + outputViewport[3]) : outputViewport[1] + outputViewport[3];
       const color = encodeDisplayColor(backgroundColor, this.#colorSpace);
       webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
-      webGL2RenderingContext.scissor(left, bottom, System213.Math.max(0, right - left), System213.Math.max(0, top - bottom));
+      webGL2RenderingContext.scissor(left, bottom, System214.Math.max(0, right - left), System214.Math.max(0, top - bottom));
       webGL2RenderingContext.colorMask(true, true, true, true);
       webGL2RenderingContext.depthMask(true);
       webGL2RenderingContext.clearColor(color[0] * backgroundAlpha, color[1] * backgroundAlpha, color[2] * backgroundAlpha, backgroundAlpha);
@@ -90836,8 +91571,8 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#queue.draw(renderer, this.#camera);
   }
 };
-var System214 = globalThis;
-var GraphicsQuality = System214.Object.freeze({ auto: "auto", high: "high", low: "low" });
+var System215 = globalThis;
+var GraphicsQuality = System215.Object.freeze({ auto: "auto", high: "high", low: "low" });
 var GraphicsQualityGovernor = class {
   static {
     __name(this, "GraphicsQualityGovernor");
@@ -90876,7 +91611,7 @@ var GraphicsQualityGovernor = class {
     return this.#liteOverride;
   }
   applySearchText(searchText, liteKey = "light") {
-    const searchParameters = new System214.URLSearchParams(searchText);
+    const searchParameters = new System215.URLSearchParams(searchText);
     if (!searchParameters.has(liteKey)) {
       return;
     }
@@ -90884,7 +91619,7 @@ var GraphicsQualityGovernor = class {
     this.#liteOverride = value !== "0" && value !== "false";
   }
   applyPageQuery(liteKey = "light") {
-    const location = System214.location;
+    const location = System215.location;
     if (!location || typeof location.search !== "string") {
       return;
     }
@@ -90926,8 +91661,8 @@ var GraphicsQualityGovernor = class {
     return isChanged;
   }
   setRenderPixelRatioLimits(normalMaxRenderPixelRatio, liteMaxRenderPixelRatio) {
-    this.#normalMaxRenderPixelRatio = System214.Math.max(0, normalMaxRenderPixelRatio);
-    this.#liteMaxRenderPixelRatio = System214.Math.max(0, liteMaxRenderPixelRatio);
+    this.#normalMaxRenderPixelRatio = System215.Math.max(0, normalMaxRenderPixelRatio);
+    this.#liteMaxRenderPixelRatio = System215.Math.max(0, liteMaxRenderPixelRatio);
   }
   readMaxRenderPixelRatio() {
     return this.isLite() ? this.#liteMaxRenderPixelRatio : this.#normalMaxRenderPixelRatio;
@@ -90942,7 +91677,7 @@ var GraphicsQualityGovernor = class {
     return true;
   }
   setQualityLevels(normalQualityLevel, liteQualityLevel) {
-    const isKnown = System214.Object.values(QualityLevel).includes(normalQualityLevel) && System214.Object.values(QualityLevel).includes(liteQualityLevel);
+    const isKnown = System215.Object.values(QualityLevel).includes(normalQualityLevel) && System215.Object.values(QualityLevel).includes(liteQualityLevel);
     if (!isKnown) {
       console.warn("GraphicsQualityGovernor: unknown quality level is ignored.");
       return;
@@ -90968,7 +91703,7 @@ var GraphicsQualityGovernor = class {
     return true;
   }
 };
-var System215 = globalThis;
+var System216 = globalThis;
 var FixedStepper = class extends Object2 {
   static {
     __name(this, "FixedStepper");
@@ -90987,7 +91722,7 @@ var FixedStepper = class extends Object2 {
     this.setMaximumStepsPerFrame(maximumStepsPerFrame);
   }
   setStepSeconds(stepSeconds) {
-    if (typeof stepSeconds !== "number" || !System215.Number.isFinite(stepSeconds) || stepSeconds <= 0) {
+    if (typeof stepSeconds !== "number" || !System216.Number.isFinite(stepSeconds) || stepSeconds <= 0) {
       return;
     }
     this.#stepSeconds = stepSeconds;
@@ -90996,10 +91731,10 @@ var FixedStepper = class extends Object2 {
     return this.#stepSeconds;
   }
   setMaximumStepsPerFrame(maximumStepsPerFrame) {
-    if (typeof maximumStepsPerFrame !== "number" || !System215.Number.isFinite(maximumStepsPerFrame)) {
+    if (typeof maximumStepsPerFrame !== "number" || !System216.Number.isFinite(maximumStepsPerFrame)) {
       return;
     }
-    this.#maximumStepsPerFrame = System215.Math.max(1, System215.Math.floor(maximumStepsPerFrame));
+    this.#maximumStepsPerFrame = System216.Math.max(1, System216.Math.floor(maximumStepsPerFrame));
   }
   getMaximumStepsPerFrame() {
     return this.#maximumStepsPerFrame;
@@ -91007,7 +91742,7 @@ var FixedStepper = class extends Object2 {
   advance(timeDelta, stepFunction) {
     const stepSeconds = this.getStepSeconds();
     const maximumStepsPerFrame = this.getMaximumStepsPerFrame();
-    const isValidTimeDelta = typeof timeDelta === "number" && System215.Number.isFinite(timeDelta) && timeDelta > 0;
+    const isValidTimeDelta = typeof timeDelta === "number" && System216.Number.isFinite(timeDelta) && timeDelta > 0;
     if (isValidTimeDelta) {
       this.#accumulatedSeconds += timeDelta;
     }
@@ -91031,7 +91766,7 @@ var FixedStepper = class extends Object2 {
   getAlpha() {
     const stepSeconds = this.getStepSeconds();
     const alpha = this.#accumulatedSeconds / stepSeconds;
-    return System215.Math.max(0, System215.Math.min(1, alpha));
+    return System216.Math.max(0, System216.Math.min(1, alpha));
   }
   getLastStepCount() {
     return this.#lastStepCount;
@@ -91041,7 +91776,7 @@ var FixedStepper = class extends Object2 {
     this.#lastStepCount = 0;
   }
 };
-var System216 = globalThis;
+var System217 = globalThis;
 var DEFAULT_CONCURRENCY = 6;
 var AssetLoader = class extends Object2 {
   static {
@@ -91073,10 +91808,10 @@ var AssetLoader = class extends Object2 {
     this.#completeHandler = null;
   }
   setConcurrency(concurrency) {
-    if (typeof concurrency !== "number" || !System216.Number.isFinite(concurrency)) {
+    if (typeof concurrency !== "number" || !System217.Number.isFinite(concurrency)) {
       return;
     }
-    this.#concurrency = System216.Math.max(1, System216.Math.floor(concurrency));
+    this.#concurrency = System217.Math.max(1, System217.Math.floor(concurrency));
   }
   getConcurrency() {
     return this.#concurrency;
@@ -91144,7 +91879,7 @@ var AssetLoader = class extends Object2 {
     while (this.#workerPromiseList.length > 0) {
       const workerPromiseList = this.#workerPromiseList;
       this.#workerPromiseList = [];
-      await System216.Promise.all(workerPromiseList);
+      await System217.Promise.all(workerPromiseList);
     }
     this.#loadPromise = null;
     this.notifyProgress();
@@ -91162,7 +91897,7 @@ var AssetLoader = class extends Object2 {
   startWorkers() {
     const concurrency = this.getConcurrency();
     const unclaimedCount = this.#entryList.length - this.#nextEntryIndex;
-    const workerCount = System216.Math.min(concurrency - this.#activeWorkerCount, unclaimedCount);
+    const workerCount = System217.Math.min(concurrency - this.#activeWorkerCount, unclaimedCount);
     for (let workerIndex = 0; workerIndex < workerCount; ++workerIndex) {
       this.#activeWorkerCount += 1;
       const workerPromise = this.runWorker();
@@ -91178,10 +91913,10 @@ var AssetLoader = class extends Object2 {
       try {
         await entry.loadFunction();
         if (entry.asset !== null && typeof entry.asset.isLoaded === "function" && !entry.asset.isLoaded()) {
-          loadError = new System216.Error(`Not loaded: ${entry.path}`);
+          loadError = new System217.Error(`Not loaded: ${entry.path}`);
         }
       } catch (error) {
-        loadError = error === void 0 || error === null ? new System216.Error(`Load fail: ${entry.path}`) : error;
+        loadError = error === void 0 || error === null ? new System217.Error(`Load fail: ${entry.path}`) : error;
       }
       entry.isFinished = true;
       this.#finishedCount += 1;
@@ -91252,7 +91987,7 @@ var AssetLoader = class extends Object2 {
     return finishedCount >= totalCount;
   }
 };
-var System217 = globalThis;
+var System218 = globalThis;
 var DEFAULT_META_NAME = "build-version";
 var DEFAULT_VERSION_JSON_PATH = "./version.json";
 var BuildInfo = class _BuildInfo extends Object2 {
@@ -91292,7 +92027,7 @@ var BuildInfo = class _BuildInfo extends Object2 {
     const versionJsonPath = this.#versionJsonPath;
     if (versionJsonPath !== "") {
       try {
-        const response = await System217.fetch(versionJsonPath, { cache: "no-cache" });
+        const response = await System218.fetch(versionJsonPath, { cache: "no-cache" });
         if (isResponseSuccess(response, versionJsonPath)) {
           const versionData = await response.json();
           if (versionData !== null && typeof versionData === "object") {
@@ -91309,7 +92044,7 @@ var BuildInfo = class _BuildInfo extends Object2 {
     return this.readText();
   }
   readMetaText() {
-    const document2 = System217.document;
+    const document2 = System218.document;
     if (document2 === null || document2 === void 0) {
       return "";
     }
@@ -91354,20 +92089,20 @@ var BuildInfo = class _BuildInfo extends Object2 {
     return parts.join(" ");
   }
 };
-var System218 = globalThis;
+var System219 = globalThis;
 var ATLAS_WIDTH = 1024;
 var ATLAS_HEIGHT = 512;
 var ATLAS_SLOT_SIZE = 128;
 var SMOKE_FRAME_COUNT = 16;
-var ToonVfxSlot = System218.Object.freeze({ soft: 0, streak: 1, star: 2, shockBand: 3, beamGrain: 4, scorch: 5, ramps: 8, dent: 9, glow: 10 });
+var ToonVfxSlot = System219.Object.freeze({ soft: 0, streak: 1, star: 2, shockBand: 3, beamGrain: 4, scorch: 5, ramps: 8, dent: 9, glow: 10 });
 var TOON_VFX_MAXIMUM_RAMPS = 8;
-var ToonVfxLook = System218.Object.freeze({ soft: 0, streak: 1, smoke: 2, star: 3, ember: 4, glow: 5, grit: 6 });
-var ToonVfxShape = System218.Object.freeze({ point: "point", sphere: "sphere", ring: "ring", disc: "disc", cone: "cone", line: "line" });
-var ToonVfxDecalMode = System218.Object.freeze({ scorch: 0, glow: 1, ring: 2, stain: 3, sheen: 4, shade: 5 });
+var ToonVfxLook = System219.Object.freeze({ soft: 0, streak: 1, smoke: 2, star: 3, ember: 4, glow: 5, grit: 6 });
+var ToonVfxShape = System219.Object.freeze({ point: "point", sphere: "sphere", ring: "ring", disc: "disc", cone: "cone", line: "line" });
+var ToonVfxDecalMode = System219.Object.freeze({ scorch: 0, glow: 1, ring: 2, stain: 3, sheen: 4, shade: 5 });
 var TOON_VFX_DEFAULT_PARTICLE_CAPACITY = 3e3;
 var PARTICLE_FLOAT_COUNT = 28;
 var NO_FLOOR = -1e5;
-var ZERO_ORIGIN = System218.Object.freeze([0, 0, 0]);
+var ZERO_ORIGIN = System219.Object.freeze([0, 0, 0]);
 var PARTICLE_FLOOR_INDEX = 19;
 var FIREBALL_SEGMENTS = [32, 20];
 var BAND_SEGMENTS = [96, 8];
@@ -91378,17 +92113,17 @@ var LIGHTNING_POINT_COUNT = 22;
 var DEFAULT_GLINT_CAPACITY = 96;
 var LOOK_COUNT = 7;
 var DEFAULT_BLOB_SHADOW_ALPHA = 0.45;
-var DEFAULT_RIM_COLOR = System218.Object.freeze([0.05, 0.05, 0.08]);
+var DEFAULT_RIM_COLOR = System219.Object.freeze([0.05, 0.05, 0.08]);
 var SHAKE_UNIT_SCALE = 100;
 var LIGHTNING_FADE_SECONDS = 0.1;
 var DECAL_LIFT = 0.014;
 var GROUND_GLOW_LIFT = 0.02;
 var VFX_TEXTURE_UNIT = 4;
-var PARTICLE_ATTRIBUTE_LOCATIONS = System218.Object.freeze({ vertexCorner: 0, particleStart: 1, particleVelocity: 2, particleMotion: 3, particleColor: 4, particleLook: 5, particleExtra: 6, particleShape: 7 });
-var SPHERE_ATTRIBUTE_LOCATIONS = System218.Object.freeze({ vertexPosition: 0 });
-var GRID_ATTRIBUTE_LOCATIONS = System218.Object.freeze({ vertexGrid: 0 });
-var CORNER_ATTRIBUTE_LOCATIONS = System218.Object.freeze({ vertexCorner: 0 });
-var RIBBON_ATTRIBUTE_LOCATIONS = System218.Object.freeze({ vertexPosition: 0, vertexRibbon: 1 });
+var PARTICLE_ATTRIBUTE_LOCATIONS = System219.Object.freeze({ vertexCorner: 0, particleStart: 1, particleVelocity: 2, particleMotion: 3, particleColor: 4, particleLook: 5, particleExtra: 6, particleShape: 7 });
+var SPHERE_ATTRIBUTE_LOCATIONS = System219.Object.freeze({ vertexPosition: 0 });
+var GRID_ATTRIBUTE_LOCATIONS = System219.Object.freeze({ vertexGrid: 0 });
+var CORNER_ATTRIBUTE_LOCATIONS = System219.Object.freeze({ vertexCorner: 0 });
+var RIBBON_ATTRIBUTE_LOCATIONS = System219.Object.freeze({ vertexPosition: 0, vertexRibbon: 1 });
 var NOISE_SHADER_CHUNK = `
 // \uC810 \uD574\uC2DC. \uC138 float \uC758 \uBE44\uD2B8\uB97C MurmurHash3 \uC758 fmix32 \uB9C8\uBB34\uB9AC(Austin Appleby, \uACF5\uAC1C \uB3C4\uBA54\uC778)\uB85C \uC11E\uC5B4 [0, 1) \uB85C \uB0B8\uB2E4.
 highp uint hashMix32(highp uint value) {
@@ -91974,7 +92709,7 @@ void main() {
 var DEFAULT_RAMPS = [["#ffffff", "#d8d8d8", "#a0a0a0", "#686868", "#343434", "#101010"]];
 function createNoiseGrid(seed) {
   const seededRandom = new SeededRandom(seed);
-  const grid = new System218.Float32Array(256 * 256);
+  const grid = new System219.Float32Array(256 * 256);
   for (let valueIndex = 0; valueIndex < grid.length; ++valueIndex) {
     grid[valueIndex] = seededRandom.nextValue();
   }
@@ -91982,8 +92717,8 @@ function createNoiseGrid(seed) {
 }
 __name(createNoiseGrid, "createNoiseGrid");
 function readGridNoise(grid, x, y, periodX, periodY) {
-  const column = System218.Math.floor(x);
-  const row = System218.Math.floor(y);
+  const column = System219.Math.floor(x);
+  const row = System219.Math.floor(y);
   const offsetX = x - column;
   const offsetY = y - row;
   const weightX = offsetX * offsetX * (3 - 2 * offsetX);
@@ -92016,7 +92751,7 @@ function readGridFbm(grid, x, y, periodX, periodY, octaveCount) {
 }
 __name(readGridFbm, "readGridFbm");
 function clampUnit3(value) {
-  return System218.Math.min(1, System218.Math.max(0, value));
+  return System219.Math.min(1, System219.Math.max(0, value));
 }
 __name(clampUnit3, "clampUnit");
 function smoothStep(edgeStart, edgeEnd, value) {
@@ -92028,7 +92763,7 @@ function readRampColor(color) {
   if (typeof color !== "string") {
     return [color[0], color[1], color[2]];
   }
-  const value = System218.parseInt(color.slice(1), 16);
+  const value = System219.parseInt(color.slice(1), 16);
   return [(value >> 16 & 255) / 255, (value >> 8 & 255) / 255, (value & 255) / 255];
 }
 __name(readRampColor, "readRampColor");
@@ -92044,16 +92779,16 @@ function paintCell(pixels, originX, originY, painter) {
       texel[3] = 0;
       painter(u, v, texel);
       const offset = ((originY + pixelY) * ATLAS_WIDTH + originX + pixelX) * 4;
-      pixels[offset] = System218.Math.round(clampUnit3(texel[0]) * 255);
-      pixels[offset + 1] = System218.Math.round(clampUnit3(texel[1]) * 255);
-      pixels[offset + 2] = System218.Math.round(clampUnit3(texel[2]) * 255);
-      pixels[offset + 3] = System218.Math.round(clampUnit3(texel[3]) * 255);
+      pixels[offset] = System219.Math.round(clampUnit3(texel[0]) * 255);
+      pixels[offset + 1] = System219.Math.round(clampUnit3(texel[1]) * 255);
+      pixels[offset + 2] = System219.Math.round(clampUnit3(texel[2]) * 255);
+      pixels[offset + 3] = System219.Math.round(clampUnit3(texel[3]) * 255);
     }
   }
 }
 __name(paintCell, "paintCell");
 function paintSlot(pixels, slot, painter) {
-  paintCell(pixels, ATLAS_WIDTH / 2 + slot % 4 * ATLAS_SLOT_SIZE, System218.Math.floor(slot / 4) * ATLAS_SLOT_SIZE, painter);
+  paintCell(pixels, ATLAS_WIDTH / 2 + slot % 4 * ATLAS_SLOT_SIZE, System219.Math.floor(slot / 4) * ATLAS_SLOT_SIZE, painter);
 }
 __name(paintSlot, "paintSlot");
 function paintRamps(pixels, ramps) {
@@ -92061,7 +92796,7 @@ function paintRamps(pixels, ramps) {
     return stops.map(readRampColor);
   });
   paintSlot(pixels, ToonVfxSlot.ramps, (u, v, color) => {
-    const rowIndex = System218.Math.min(rampColors.length - 1, System218.Math.floor(v * TOON_VFX_MAXIMUM_RAMPS));
+    const rowIndex = System219.Math.min(rampColors.length - 1, System219.Math.floor(v * TOON_VFX_MAXIMUM_RAMPS));
     const stops = rampColors[rowIndex];
     if (stops.length === 1) {
       color[0] = stops[0][0];
@@ -92071,7 +92806,7 @@ function paintRamps(pixels, ramps) {
       return;
     }
     const position = u * (stops.length - 1);
-    const stopIndex = System218.Math.min(stops.length - 2, System218.Math.floor(position));
+    const stopIndex = System219.Math.min(stops.length - 2, System219.Math.floor(position));
     const blend = position - stopIndex;
     for (let channel = 0; channel < 3; ++channel) {
       color[channel] = stops[stopIndex][channel] + (stops[stopIndex + 1][channel] - stops[stopIndex][channel]) * blend;
@@ -92081,21 +92816,21 @@ function paintRamps(pixels, ramps) {
 }
 __name(paintRamps, "paintRamps");
 function createAtlasPixels() {
-  const pixels = new System218.Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+  const pixels = new System219.Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
   const grid = createNoiseGrid(4164);
   for (let frame = 0; frame < SMOKE_FRAME_COUNT; ++frame) {
     const progress = frame / (SMOKE_FRAME_COUNT - 1);
     const swirl = progress * 1.1;
-    const swirlCosine = System218.Math.cos(swirl);
-    const swirlSine = System218.Math.sin(swirl);
-    paintCell(pixels, frame % 4 * ATLAS_SLOT_SIZE, System218.Math.floor(frame / 4) * ATLAS_SLOT_SIZE, (u, v, color) => {
+    const swirlCosine = System219.Math.cos(swirl);
+    const swirlSine = System219.Math.sin(swirl);
+    paintCell(pixels, frame % 4 * ATLAS_SLOT_SIZE, System219.Math.floor(frame / 4) * ATLAS_SLOT_SIZE, (u, v, color) => {
       const centerX = u * 2 - 1;
       const centerY = v * 2 - 1;
       const turnedX = centerX * swirlCosine - centerY * swirlSine;
       const turnedY = centerX * swirlSine + centerY * swirlCosine;
       const warp = readGridFbm(grid, turnedX * 1.7 + 40, turnedY * 1.7 + 40, 256, 256, 3);
       const density = readGridFbm(grid, turnedX * 2.2 + warp * 1.4 + 90, turnedY * 2.2 - progress * 1.3 + 90, 256, 256, 4);
-      const distance = System218.Math.hypot(centerX, centerY);
+      const distance = System219.Math.hypot(centerX, centerY);
       const radius = 0.55 + 0.33 * progress;
       const shape = 1 - smoothStep(radius * 0.45, radius, distance + (density - 0.5) * 0.55);
       const shade = 0.55 + 0.4 * v + (density - 0.5) * 0.35;
@@ -92106,29 +92841,29 @@ function createAtlasPixels() {
     });
   }
   paintSlot(pixels, ToonVfxSlot.soft, (u, v, color) => {
-    const distance = System218.Math.hypot(u * 2 - 1, v * 2 - 1);
-    color[3] = System218.Math.pow(System218.Math.max(0, 1 - distance), 2.2) + System218.Math.exp(-distance * distance * 30) * 0.4;
+    const distance = System219.Math.hypot(u * 2 - 1, v * 2 - 1);
+    color[3] = System219.Math.pow(System219.Math.max(0, 1 - distance), 2.2) + System219.Math.exp(-distance * distance * 30) * 0.4;
   });
   paintSlot(pixels, ToonVfxSlot.streak, (u, v, color) => {
     const across = u * 2 - 1;
     const width = 0.16 * (0.3 + 0.7 * v);
-    const body = System218.Math.exp(-(across / width) * (across / width)) * System218.Math.pow(v, 1.6) * (1 - smoothStep(0.92, 1, v));
-    const head = System218.Math.exp(-(across * across * 40 + (v - 0.84) * (v - 0.84) * 60));
+    const body = System219.Math.exp(-(across / width) * (across / width)) * System219.Math.pow(v, 1.6) * (1 - smoothStep(0.92, 1, v));
+    const head = System219.Math.exp(-(across * across * 40 + (v - 0.84) * (v - 0.84) * 60));
     color[3] = body + head * 0.8;
   });
   paintSlot(pixels, ToonVfxSlot.star, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System218.Math.hypot(centerX, centerY);
-    const angle = System218.Math.atan2(centerY, centerX);
-    const longRays = System218.Math.pow(System218.Math.abs(System218.Math.cos(angle * 2)), 60) * System218.Math.pow(System218.Math.max(0, 1 - distance), 1.4);
-    const shortRays = System218.Math.pow(System218.Math.abs(System218.Math.sin(angle * 2)), 90) * System218.Math.pow(System218.Math.max(0, 1 - distance * 1.5), 1.4) * 0.6;
-    const glow = System218.Math.exp(-distance * distance * 16) * 0.7 + System218.Math.exp(-distance * distance * 140) * 0.6;
+    const distance = System219.Math.hypot(centerX, centerY);
+    const angle = System219.Math.atan2(centerY, centerX);
+    const longRays = System219.Math.pow(System219.Math.abs(System219.Math.cos(angle * 2)), 60) * System219.Math.pow(System219.Math.max(0, 1 - distance), 1.4);
+    const shortRays = System219.Math.pow(System219.Math.abs(System219.Math.sin(angle * 2)), 90) * System219.Math.pow(System219.Math.max(0, 1 - distance * 1.5), 1.4) * 0.6;
+    const glow = System219.Math.exp(-distance * distance * 16) * 0.7 + System219.Math.exp(-distance * distance * 140) * 0.6;
     color[3] = longRays + shortRays + glow;
   });
   paintSlot(pixels, ToonVfxSlot.shockBand, (u, v, color) => {
     const torn = readGridFbm(grid, u * 12, v * 3 + 7, 12, 256, 4);
-    const lead = System218.Math.exp(-((v - 0.8) / 0.07) * ((v - 0.8) / 0.07));
+    const lead = System219.Math.exp(-((v - 0.8) / 0.07) * ((v - 0.8) / 0.07));
     const trail = v < 0.8 ? v / 0.8 * (v / 0.8) * 0.5 : 0;
     const outerCut = 1 - smoothStep(0.84 + (torn - 0.5) * 0.12, 0.96, v);
     color[3] = (lead + trail) * (0.45 + 0.75 * torn) * outerCut * smoothStep(0, 0.15, v);
@@ -92145,14 +92880,14 @@ function createAtlasPixels() {
   paintSlot(pixels, ToonVfxSlot.scorch, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System218.Math.hypot(centerX, centerY);
+    const distance = System219.Math.hypot(centerX, centerY);
     const edgeNoise = readGridFbm(grid, centerX * 3 + 20, centerY * 3 + 20, 256, 256, 4);
     const threshold = 0.78 + (edgeNoise - 0.5) * 0.45;
     const grain = readGridFbm(grid, centerX * 9 + 50, centerY * 9 + 50, 256, 256, 3);
     const darkness = (1 - smoothStep(threshold - 0.32, threshold, distance)) * (0.7 + 0.3 * grain);
-    const ridge = 1 - System218.Math.abs(2 * readGridFbm(grid, centerX * 4.5 + 11, centerY * 4.5 + 3, 256, 256, 4) - 1);
+    const ridge = 1 - System219.Math.abs(2 * readGridFbm(grid, centerX * 4.5 + 11, centerY * 4.5 + 3, 256, 256, 4) - 1);
     const crack = smoothStep(0.82, 0.95, ridge) * (1 - smoothStep(0.2, threshold, distance));
-    color[0] = crack + System218.Math.exp(-distance * distance * 7) * 0.8;
+    color[0] = crack + System219.Math.exp(-distance * distance * 7) * 0.8;
     color[1] = 0;
     color[2] = 0;
     color[3] = darkness * 0.9;
@@ -92160,17 +92895,17 @@ function createAtlasPixels() {
   paintSlot(pixels, ToonVfxSlot.dent, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System218.Math.hypot(centerX, centerY) + (readGridFbm(grid, centerX * 4 + 70, centerY * 4 + 70, 256, 256, 3) - 0.5) * 0.12;
-    const rim = System218.Math.exp(-((distance - 0.72) / 0.07) * ((distance - 0.72) / 0.07));
+    const distance = System219.Math.hypot(centerX, centerY) + (readGridFbm(grid, centerX * 4 + 70, centerY * 4 + 70, 256, 256, 3) - 0.5) * 0.12;
+    const rim = System219.Math.exp(-((distance - 0.72) / 0.07) * ((distance - 0.72) / 0.07));
     const inner = (1 - smoothStep(0.3, 0.76, distance)) * 0.55;
-    color[0] = rim * 0.8 + System218.Math.exp(-distance * distance * 10) * 0.5;
+    color[0] = rim * 0.8 + System219.Math.exp(-distance * distance * 10) * 0.5;
     color[1] = 0;
     color[2] = 0;
     color[3] = inner + rim * 0.3;
   });
   paintSlot(pixels, ToonVfxSlot.glow, (u, v, color) => {
-    const distance = System218.Math.hypot(u * 2 - 1, v * 2 - 1);
-    color[3] = System218.Math.exp(-distance * distance * 4.5) * (1 - smoothStep(0.85, 1, distance));
+    const distance = System219.Math.hypot(u * 2 - 1, v * 2 - 1);
+    color[3] = System219.Math.exp(-distance * distance * 4.5) * (1 - smoothStep(0.85, 1, distance));
   });
   return pixels;
 }
@@ -92181,10 +92916,10 @@ function createSphereArrays() {
   const positions = [];
   const indices = [];
   for (let downIndex = 0; downIndex <= downCount; ++downIndex) {
-    const polar = downIndex / downCount * System218.Math.PI;
+    const polar = downIndex / downCount * System219.Math.PI;
     for (let aroundIndex = 0; aroundIndex <= aroundCount; ++aroundIndex) {
-      const azimuth = aroundIndex / aroundCount * System218.Math.PI * 2;
-      positions.push(System218.Math.sin(polar) * System218.Math.cos(azimuth), System218.Math.cos(polar), System218.Math.sin(polar) * System218.Math.sin(azimuth));
+      const azimuth = aroundIndex / aroundCount * System219.Math.PI * 2;
+      positions.push(System219.Math.sin(polar) * System219.Math.cos(azimuth), System219.Math.cos(polar), System219.Math.sin(polar) * System219.Math.sin(azimuth));
     }
   }
   for (let downIndex = 0; downIndex < downCount; ++downIndex) {
@@ -92194,7 +92929,7 @@ function createSphereArrays() {
       indices.push(first, second, first + 1, second, second + 1, first + 1);
     }
   }
-  return { positions: new System218.Float32Array(positions), indices: new System218.Uint16Array(indices) };
+  return { positions: new System219.Float32Array(positions), indices: new System219.Uint16Array(indices) };
 }
 __name(createSphereArrays, "createSphereArrays");
 function createGridArrays(segments) {
@@ -92214,7 +92949,7 @@ function createGridArrays(segments) {
       indices.push(first, second, first + 1, second, second + 1, first + 1);
     }
   }
-  return { positions: new System218.Float32Array(positions), indices: new System218.Uint16Array(indices) };
+  return { positions: new System219.Float32Array(positions), indices: new System219.Uint16Array(indices) };
 }
 __name(createGridArrays, "createGridArrays");
 function readRangeValue(range, seededRandom) {
@@ -92225,18 +92960,18 @@ function readRangeValue(range, seededRandom) {
 }
 __name(readRangeValue, "readRangeValue");
 function readAxisSides(axis) {
-  const axisLength = System218.Math.hypot(axis[0], axis[1], axis[2]);
+  const axisLength = System219.Math.hypot(axis[0], axis[1], axis[2]);
   if (axisLength < 1e-6) {
     return [[1, 0, 0], [0, 0, 1]];
   }
   const axisX = axis[0] / axisLength;
   const axisY = axis[1] / axisLength;
   const axisZ = axis[2] / axisLength;
-  const helper = System218.Math.abs(axisY) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const helper = System219.Math.abs(axisY) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   let sideX = axisY * helper[2] - axisZ * helper[1];
   let sideY = axisZ * helper[0] - axisX * helper[2];
   let sideZ = axisX * helper[1] - axisY * helper[0];
-  const sideLength = System218.Math.hypot(sideX, sideY, sideZ);
+  const sideLength = System219.Math.hypot(sideX, sideY, sideZ);
   sideX /= sideLength;
   sideY /= sideLength;
   sideZ /= sideLength;
@@ -92322,9 +93057,9 @@ var ToonVfx = class {
     this.#countRatio = 1;
     this.#isCountRatioQualityFollowing = true;
     this.#appliedQualityChangeSerial = -1;
-    const cornerData = new System218.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
-    this.#particleCapacity = System218.Math.max(1, System218.Math.floor(particleCapacity));
-    this.#particleData = new System218.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
+    const cornerData = new System219.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+    this.#particleCapacity = System219.Math.max(1, System219.Math.floor(particleCapacity));
+    this.#particleData = new System219.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
     this.#particleWriteIndex = 0;
     this.#particleUsedCount = 0;
     this.#isParticleDirty = false;
@@ -92332,12 +93067,12 @@ var ToonVfx = class {
     this.#particleBuffer = this.createBuffer();
     this.#particleVertexArray = this.createParticleVertexArray(cornerData, this.#particleBuffer);
     this.#glintCapacity = DEFAULT_GLINT_CAPACITY;
-    this.#glintData = new System218.Float32Array(DEFAULT_GLINT_CAPACITY * PARTICLE_FLOAT_COUNT);
-    this.#lookGains = new System218.Float32Array(LOOK_COUNT).fill(1);
-    this.#usedEventKeys = new System218.Set();
+    this.#glintData = new System219.Float32Array(DEFAULT_GLINT_CAPACITY * PARTICLE_FLOAT_COUNT);
+    this.#lookGains = new System219.Float32Array(LOOK_COUNT).fill(1);
+    this.#usedEventKeys = new System219.Set();
     this.#glintBuffer = this.createBuffer();
     this.#glintVertexArray = this.createParticleVertexArray(cornerData, this.#glintBuffer);
-    this.#ribbonData = new System218.Float32Array(RIBBON_FLOAT_COUNT * 256);
+    this.#ribbonData = new System219.Float32Array(RIBBON_FLOAT_COUNT * 256);
     this.#ribbonVertexArray = webGL2RenderingContext.createVertexArray();
     webGL2RenderingContext.bindVertexArray(this.#ribbonVertexArray);
     this.#ribbonBuffer = this.createBuffer();
@@ -92456,8 +93191,8 @@ var ToonVfx = class {
     this.readAtlasTexture();
   }
   setParticleCapacity(particleCapacity) {
-    this.#particleCapacity = System218.Math.max(1, System218.Math.floor(particleCapacity));
-    this.#particleData = new System218.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
+    this.#particleCapacity = System219.Math.max(1, System219.Math.floor(particleCapacity));
+    this.#particleData = new System219.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
     this.#particleWriteIndex = 0;
     this.#particleUsedCount = 0;
     this.#particleLiveUntil = this.#time;
@@ -92471,7 +93206,7 @@ var ToonVfx = class {
     this.#applyCountRatio(countRatio);
   }
   #applyCountRatio(countRatio) {
-    this.#countRatio = System218.Math.max(0, System218.Math.min(1, countRatio));
+    this.#countRatio = System219.Math.max(0, System219.Math.min(1, countRatio));
   }
   setQualityFollowing(item, isFollowing) {
     if (item !== QualityItem.particleCountRatio) {
@@ -92507,8 +93242,8 @@ var ToonVfx = class {
     return this.#countRatio;
   }
   setGlintCapacity(glintCapacity) {
-    this.#glintCapacity = System218.Math.max(1, System218.Math.floor(glintCapacity));
-    this.#glintData = new System218.Float32Array(this.#glintCapacity * PARTICLE_FLOAT_COUNT);
+    this.#glintCapacity = System219.Math.max(1, System219.Math.floor(glintCapacity));
+    this.#glintData = new System219.Float32Array(this.#glintCapacity * PARTICLE_FLOAT_COUNT);
     this.#queuedGlintCount = 0;
   }
   getGlintCapacity() {
@@ -92518,7 +93253,7 @@ var ToonVfx = class {
     if (look < 0 || look >= LOOK_COUNT) {
       return;
     }
-    this.#lookGains[look] = System218.Math.max(0, gain);
+    this.#lookGains[look] = System219.Math.max(0, gain);
   }
   getLookGain(look) {
     if (look < 0 || look >= LOOK_COUNT) {
@@ -92560,7 +93295,7 @@ var ToonVfx = class {
     if (shiftX === 0 && shiftY === 0 && shiftZ === 0) {
       return;
     }
-    this.#particleOrigin = System218.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
+    this.#particleOrigin = System219.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
     this.rebaseParticleValues(this.#particleData, this.#particleUsedCount, shiftX, shiftY, shiftZ);
     this.rebaseParticleValues(this.#glintData, this.#queuedGlintCount, shiftX, shiftY, shiftZ);
     if (this.#particleUsedCount > 0) {
@@ -92628,7 +93363,7 @@ var ToonVfx = class {
     if (this.#countRatio >= 1) {
       return count;
     }
-    return System218.Math.max(1, System218.Math.round(count * this.#countRatio));
+    return System219.Math.max(1, System219.Math.round(count * this.#countRatio));
   }
   emitParticles(options) {
     if (!this.registerEventKey(options.key)) {
@@ -92655,8 +93390,8 @@ var ToonVfx = class {
       floor2 -= particleOrigin[1];
     }
     const direction = options.direction !== void 0 ? options.direction : [0, 1, 0];
-    const spread = options.spread !== void 0 ? options.spread : System218.Math.PI;
-    const directionLength = System218.Math.max(1e-4, System218.Math.hypot(direction[0], direction[1], direction[2]));
+    const spread = options.spread !== void 0 ? options.spread : System219.Math.PI;
+    const directionLength = System219.Math.max(1e-4, System219.Math.hypot(direction[0], direction[1], direction[2]));
     const axisX = direction[0] / directionLength;
     const axisY = direction[1] / directionLength;
     const axisZ = direction[2] / directionLength;
@@ -92670,35 +93405,35 @@ var ToonVfx = class {
       let headingZ = 0;
       switch (shape) {
         case ToonVfxShape.ring: {
-          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System218.Math.PI * 2;
-          offsetX = System218.Math.cos(angle) * radius;
-          offsetZ = System218.Math.sin(angle) * radius;
-          headingX = System218.Math.cos(angle);
+          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System219.Math.PI * 2;
+          offsetX = System219.Math.cos(angle) * radius;
+          offsetZ = System219.Math.sin(angle) * radius;
+          headingX = System219.Math.cos(angle);
           headingY = 0;
-          headingZ = System218.Math.sin(angle);
+          headingZ = System219.Math.sin(angle);
           break;
         }
         case ToonVfxShape.disc: {
-          const angle = seededRandom.nextValue() * System218.Math.PI * 2;
-          const reach = System218.Math.sqrt(seededRandom.nextValue()) * radius;
-          offsetX = System218.Math.cos(angle) * reach;
-          offsetZ = System218.Math.sin(angle) * reach;
-          headingX = System218.Math.cos(angle);
+          const angle = seededRandom.nextValue() * System219.Math.PI * 2;
+          const reach = System219.Math.sqrt(seededRandom.nextValue()) * radius;
+          offsetX = System219.Math.cos(angle) * reach;
+          offsetZ = System219.Math.sin(angle) * reach;
+          headingX = System219.Math.cos(angle);
           headingY = 0;
-          headingZ = System218.Math.sin(angle);
+          headingZ = System219.Math.sin(angle);
           break;
         }
         case ToonVfxShape.cone: {
           const tilt = seededRandom.nextValue() * spread;
-          const turn = seededRandom.nextValue() * System218.Math.PI * 2;
-          const tiltSine = System218.Math.sin(tilt);
-          const tiltCosine = System218.Math.cos(tilt);
-          const turnCosine = System218.Math.cos(turn);
-          const turnSine = System218.Math.sin(turn);
+          const turn = seededRandom.nextValue() * System219.Math.PI * 2;
+          const tiltSine = System219.Math.sin(tilt);
+          const tiltCosine = System219.Math.cos(tilt);
+          const turnCosine = System219.Math.cos(turn);
+          const turnSine = System219.Math.sin(turn);
           headingX = axisX * tiltCosine + (sides[0][0] * turnCosine + sides[1][0] * turnSine) * tiltSine;
           headingY = axisY * tiltCosine + (sides[0][1] * turnCosine + sides[1][1] * turnSine) * tiltSine;
           headingZ = axisZ * tiltCosine + (sides[0][2] * turnCosine + sides[1][2] * turnSine) * tiltSine;
-          const reach = System218.Math.sqrt(seededRandom.nextValue()) * radius;
+          const reach = System219.Math.sqrt(seededRandom.nextValue()) * radius;
           offsetX = (sides[0][0] * turnCosine + sides[1][0] * turnSine) * reach;
           offsetY = (sides[0][1] * turnCosine + sides[1][1] * turnSine) * reach;
           offsetZ = (sides[0][2] * turnCosine + sides[1][2] * turnSine) * reach;
@@ -92706,24 +93441,24 @@ var ToonVfx = class {
         }
         case ToonVfxShape.line: {
           const along = seededRandom.nextValue() * (options.length !== void 0 ? options.length : 1);
-          const turn = seededRandom.nextValue() * System218.Math.PI * 2;
-          const reach = System218.Math.sqrt(seededRandom.nextValue()) * radius;
+          const turn = seededRandom.nextValue() * System219.Math.PI * 2;
+          const reach = System219.Math.sqrt(seededRandom.nextValue()) * radius;
           headingX = axisX;
           headingY = axisY;
           headingZ = axisZ;
-          offsetX = axisX * along + (sides[0][0] * System218.Math.cos(turn) + sides[1][0] * System218.Math.sin(turn)) * reach;
-          offsetY = axisY * along + (sides[0][1] * System218.Math.cos(turn) + sides[1][1] * System218.Math.sin(turn)) * reach;
-          offsetZ = axisZ * along + (sides[0][2] * System218.Math.cos(turn) + sides[1][2] * System218.Math.sin(turn)) * reach;
+          offsetX = axisX * along + (sides[0][0] * System219.Math.cos(turn) + sides[1][0] * System219.Math.sin(turn)) * reach;
+          offsetY = axisY * along + (sides[0][1] * System219.Math.cos(turn) + sides[1][1] * System219.Math.sin(turn)) * reach;
+          offsetZ = axisZ * along + (sides[0][2] * System219.Math.cos(turn) + sides[1][2] * System219.Math.sin(turn)) * reach;
           break;
         }
         default: {
           const heightRatio = seededRandom.nextValue() * 2 - 1;
-          const angle = seededRandom.nextValue() * System218.Math.PI * 2;
-          const ringRatio = System218.Math.sqrt(1 - heightRatio * heightRatio);
-          headingX = System218.Math.cos(angle) * ringRatio;
+          const angle = seededRandom.nextValue() * System219.Math.PI * 2;
+          const ringRatio = System219.Math.sqrt(1 - heightRatio * heightRatio);
+          headingX = System219.Math.cos(angle) * ringRatio;
           headingY = heightRatio;
-          headingZ = System218.Math.sin(angle) * ringRatio;
-          const reach = System218.Math.cbrt(seededRandom.nextValue()) * radius;
+          headingZ = System219.Math.sin(angle) * ringRatio;
+          const reach = System219.Math.cbrt(seededRandom.nextValue()) * radius;
           offsetX = headingX * reach;
           offsetY = headingY * reach;
           offsetZ = headingZ * reach;
@@ -92732,13 +93467,13 @@ var ToonVfx = class {
       }
       if (options.isUpward === true && headingY < 0) {
         headingY = -headingY;
-        offsetY = System218.Math.abs(offsetY);
+        offsetY = System219.Math.abs(offsetY);
       }
       const speed = readRangeValue(options.speed !== void 0 ? options.speed : 1, seededRandom);
       const rise = readRangeValue(options.rise !== void 0 ? options.rise : 0, seededRandom);
       const size = readRangeValue(options.size !== void 0 ? options.size : 0.2, seededRandom);
       const sizeEnd = size * readRangeValue(options.sizeEnd !== void 0 ? options.sizeEnd : 1, seededRandom);
-      const life = System218.Math.max(1e-3, readRangeValue(options.life !== void 0 ? options.life : 1, seededRandom));
+      const life = System219.Math.max(1e-3, readRangeValue(options.life !== void 0 ? options.life : 1, seededRandom));
       const delay = readRangeValue(options.delay !== void 0 ? options.delay : 0, seededRandom);
       const spin = readRangeValue(options.spin !== void 0 ? options.spin : 0, seededRandom);
       let velocityX = headingX * speed;
@@ -92763,8 +93498,8 @@ var ToonVfx = class {
       offset += 4;
     }
     this.#particleWriteIndex = (this.#particleWriteIndex + 1) % this.#particleCapacity;
-    this.#particleUsedCount = System218.Math.min(this.#particleCapacity, this.#particleUsedCount + 1);
-    this.#particleLiveUntil = System218.Math.max(this.#particleLiveUntil, start[3] + velocity[3]);
+    this.#particleUsedCount = System219.Math.min(this.#particleCapacity, this.#particleUsedCount + 1);
+    this.#particleLiveUntil = System219.Math.max(this.#particleLiveUntil, start[3] + velocity[3]);
     this.#isParticleDirty = true;
   }
   addFireball(options) {
@@ -92773,7 +93508,7 @@ var ToonVfx = class {
       return;
     }
     const position = options.position !== void 0 ? options.position : [0, 0, 0];
-    this.#fireballs.push({ x: position[0], y: position[1], z: position[2], radius: options.radius, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.16, 0.14, 0.13], rise: options.rise !== void 0 ? options.rise : 0.6, growSeconds: System218.Math.max(1e-3, options.growSeconds !== void 0 ? options.growSeconds : 0.3), boil: options.boil !== void 0 ? options.boil : 0.32, rim: options.rim !== void 0 ? options.rim : 0, seed: this.#seededRandom.nextValue() * 40, age });
+    this.#fireballs.push({ x: position[0], y: position[1], z: position[2], radius: options.radius, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.16, 0.14, 0.13], rise: options.rise !== void 0 ? options.rise : 0.6, growSeconds: System219.Math.max(1e-3, options.growSeconds !== void 0 ? options.growSeconds : 0.3), boil: options.boil !== void 0 ? options.boil : 0.32, rim: options.rim !== void 0 ? options.rim : 0, seed: this.#seededRandom.nextValue() * 40, age });
   }
   addShockwave(options) {
     const delay = options.delay !== void 0 ? options.delay : 0;
@@ -92790,7 +93525,7 @@ var ToonVfx = class {
       return;
     }
     const seededRandom = this.#seededRandom;
-    const decal = this.createDecal(options, seededRandom.nextValue() * System218.Math.PI * 2, seededRandom.nextValue() * 40);
+    const decal = this.createDecal(options, seededRandom.nextValue() * System219.Math.PI * 2, seededRandom.nextValue() * 40);
     decal.age = age;
     this.#decals.push(decal);
   }
@@ -92813,14 +93548,14 @@ var ToonVfx = class {
     this.#plumes.push({ x: options.x, z: options.z, floorHeight: this.readFloorHeight(options.x, options.z), height: options.height, capRadius: options.capRadius !== void 0 ? options.capRadius : options.height * 0.4, stemRadius: options.stemRadius !== void 0 ? options.stemRadius : options.height * 0.1, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.34, 0.31, 0.29], seed: this.#seededRandom.nextValue() * 40, age });
   }
   queueBeam(options) {
-    const beam = options.alpha !== void 0 ? options : System218.Object.assign({}, options, { alpha: 1 });
+    const beam = options.alpha !== void 0 ? options : System219.Object.assign({}, options, { alpha: 1 });
     if (!(beam.radius > 0) || !(beam.alpha > 0)) {
       return;
     }
     this.#queuedBeams.push(beam);
   }
   queueRibbon(options) {
-    const ribbon = options.alpha !== void 0 ? options : System218.Object.assign({}, options, { alpha: 1 });
+    const ribbon = options.alpha !== void 0 ? options : System219.Object.assign({}, options, { alpha: 1 });
     if (ribbon.points.length < 2 || !(ribbon.width > 0) || !(ribbon.alpha > 0)) {
       return;
     }
@@ -92834,19 +93569,19 @@ var ToonVfx = class {
     const turns = options.turns !== void 0 ? options.turns : 1;
     const axis = [options.end[0] - start[0], options.end[1] - start[1], options.end[2] - start[2]];
     const sides = readAxisSides(axis);
-    const kinkStep = System218.Math.floor(time / LIGHTNING_KINK_SECONDS);
+    const kinkStep = System219.Math.floor(time / LIGHTNING_KINK_SECONDS);
     const seededRandom = new SeededRandom(1);
     for (let boltIndex = 0; boltIndex < count; ++boltIndex) {
-      seededRandom.setSeed(System218.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
-      const phase = boltIndex / count * System218.Math.PI * 2 + seededRandom.nextValue() * 0.8;
+      seededRandom.setSeed(System219.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
+      const phase = boltIndex / count * System219.Math.PI * 2 + seededRandom.nextValue() * 0.8;
       const boltTurns = turns * (0.8 + seededRandom.nextValue() * 0.4) * (seededRandom.nextValue() < 0.5 ? -1 : 1);
       const points = [];
       for (let pointIndex = 0; pointIndex < LIGHTNING_POINT_COUNT; ++pointIndex) {
         const along = pointIndex / (LIGHTNING_POINT_COUNT - 1);
-        const angle = phase + along * boltTurns * System218.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
+        const angle = phase + along * boltTurns * System219.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
         const reach = options.radius * (0.75 + seededRandom.nextValue() * 0.5);
-        const cosine = System218.Math.cos(angle) * reach;
-        const sine = System218.Math.sin(angle) * reach;
+        const cosine = System219.Math.cos(angle) * reach;
+        const sine = System219.Math.sin(angle) * reach;
         points.push([start[0] + axis[0] * along + sides[0][0] * cosine + sides[1][0] * sine, start[1] + axis[1] * along + sides[0][1] * cosine + sides[1][1] * sine, start[2] + axis[2] * along + sides[0][2] * cosine + sides[1][2] * sine]);
       }
       this.queueRibbon({ points, width: options.width * (0.7 + seededRandom.nextValue() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
@@ -92861,7 +93596,7 @@ var ToonVfx = class {
     const color = options.color !== void 0 ? options.color : [1, 1, 1];
     const angle = options.angle !== void 0 ? options.angle : 0;
     const particleOrigin = this.#particleOrigin;
-    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System218.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
+    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System219.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
     const glintData = this.#glintData;
     let offset = this.#queuedGlintCount * PARTICLE_FLOAT_COUNT;
     for (const value of values) {
@@ -92877,7 +93612,7 @@ var ToonVfx = class {
     if (!this.registerEventKey(options.key)) {
       return;
     }
-    const lightning = System218.Object.assign({ radius: 0.05, count: 1, width: 0.05, turns: 1, color: [1, 1, 1], ramp: -1, alpha: 1, brightness: 1, glow: null, rim: 0 }, options);
+    const lightning = System219.Object.assign({ radius: 0.05, count: 1, width: 0.05, turns: 1, color: [1, 1, 1], ramp: -1, alpha: 1, brightness: 1, glow: null, rim: 0 }, options);
     lightning.life = options.life !== void 0 ? options.life : 0.5;
     lightning.age = options.age !== void 0 ? options.age : 0;
     lightning.seed = options.seed !== void 0 ? options.seed : this.#seededRandom.nextValue() * 1e3;
@@ -92906,7 +93641,7 @@ var ToonVfx = class {
       if (lightning.age < 0) {
         continue;
       }
-      const fade = System218.Math.min(1, (lightning.life - lightning.age) / LIGHTNING_FADE_SECONDS);
+      const fade = System219.Math.min(1, (lightning.life - lightning.age) / LIGHTNING_FADE_SECONDS);
       this.queueLightning({ start: lightning.start, end: lightning.end, radius: lightning.radius, count: lightning.count, width: lightning.width, turns: lightning.turns, color: lightning.color, ramp: lightning.ramp, alpha: lightning.alpha * fade, brightness: lightning.brightness, time: this.#time, seed: lightning.seed, glow: lightning.glow, rim: lightning.rim });
     }
     const isQueued = this.#queuedDecals.length > 0 || this.#queuedBeams.length > 0 || this.#queuedRibbons.length > 0 || this.#queuedGlintCount > 0;
@@ -92958,7 +93693,7 @@ var ToonVfx = class {
     const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(viewMatrix);
     const viewDirection = [viewElements[2], viewElements[6], viewElements[10]];
-    const isPerspective = System218.Math.abs(projectionElements[11]) > 0.5;
+    const isPerspective = System219.Math.abs(projectionElements[11]) > 0.5;
     let cameraPoint = [viewDirection[0], viewDirection[1], viewDirection[2], 0];
     if (isPerspective) {
       const translationX = viewElements[12];
@@ -92989,9 +93724,9 @@ var ToonVfx = class {
       if (decal.age < 0) {
         continue;
       }
-      const heat = decal.heatSeconds > 0 ? System218.Math.max(0, 1 - decal.age / decal.heatSeconds) : 0;
-      let fade = System218.Math.min(1, decal.life - decal.age) * decal.alpha;
-      if (decal.flicker > 0 && System218.Math.floor(decal.age / decal.flicker) % 2 === 1) {
+      const heat = decal.heatSeconds > 0 ? System219.Math.max(0, 1 - decal.age / decal.heatSeconds) : 0;
+      let fade = System219.Math.min(1, decal.life - decal.age) * decal.alpha;
+      if (decal.flicker > 0 && System219.Math.floor(decal.age / decal.flicker) % 2 === 1) {
         fade *= 0.3;
       }
       this.drawDecal(decal, fade, heat * heat);
@@ -93003,7 +93738,7 @@ var ToonVfx = class {
   drawDecal(decal, alpha, heat) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const decalProgram = this.#decalProgram;
-    const grow = decal.growSeconds > 0 ? 1 - System218.Math.pow(1 - System218.Math.min(1, System218.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
+    const grow = decal.growSeconds > 0 ? 1 - System219.Math.pow(1 - System219.Math.min(1, System219.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
     const radius = decal.startRadius + (decal.radius - decal.startRadius) * grow;
     const renderOrigin = this.#renderOrigin;
     webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x - renderOrigin[0], decal.z - renderOrigin[2], radius, decal.angle);
@@ -93034,13 +93769,13 @@ var ToonVfx = class {
       if (activeAge < 0) {
         continue;
       }
-      const progress = System218.Math.min(1, activeAge / System218.Math.max(1e-3, band.life - band.delay));
-      const spread = 1 - System218.Math.pow(1 - progress, 3);
+      const progress = System219.Math.min(1, activeAge / System219.Math.max(1e-3, band.life - band.delay));
+      const spread = 1 - System219.Math.pow(1 - progress, 3);
       const radius = band.startRadius + (band.endRadius - band.startRadius) * spread;
-      const width = System218.Math.min(radius, band.width * (1 - 0.45 * progress));
-      const alpha = System218.Math.pow(1 - progress, 1.3);
+      const width = System219.Math.min(radius, band.width * (1 - 0.45 * progress));
+      const alpha = System219.Math.pow(1 - progress, 1.3);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandProgress"), progress);
-      webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRepeat"), System218.Math.max(6, System218.Math.round(band.endRadius * 4)));
+      webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRepeat"), System219.Math.max(6, System219.Math.round(band.endRadius * 4)));
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRamp"), band.ramp);
       webGL2RenderingContext.uniform3f(bandProgram.getUniformLocation("bandColor"), band.color[0], band.color[1], band.color[2]);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandSeed"), band.seed);
@@ -93050,7 +93785,7 @@ var ToonVfx = class {
       const bandX = band.x - renderOrigin[0];
       const bandZ = band.z - renderOrigin[2];
       const floorHeight = band.floorHeight - renderOrigin[1];
-      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System218.Math.min(radius, width * 2.6));
+      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System219.Math.min(radius, width * 2.6));
       webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, floorHeight + GROUND_GLOW_LIFT);
       webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 0);
@@ -93074,9 +93809,9 @@ var ToonVfx = class {
       if (plume.age < 0) {
         continue;
       }
-      const progress = System218.Math.min(1, plume.age / plume.life);
+      const progress = System219.Math.min(1, plume.age / plume.life);
       const alpha = smoothStep(0, 0.08, progress) * (1 - smoothStep(0.6, 1, progress));
-      const heat = System218.Math.max(0, 1 - progress * 1.4);
+      const heat = System219.Math.max(0, 1 - progress * 1.4);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x - renderOrigin[0], plume.z - renderOrigin[2], plume.height, plume.capRadius);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeMotion"), progress, plume.age, plume.seed, plume.stemRadius);
       webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight - renderOrigin[1]);
@@ -93102,10 +93837,10 @@ var ToonVfx = class {
       if (fireball.age < 0) {
         continue;
       }
-      const progress = System218.Math.min(1, fireball.age / fireball.life);
-      const grow = 1 - System218.Math.pow(1 - System218.Math.min(1, fireball.age / fireball.growSeconds), 3);
+      const progress = System219.Math.min(1, fireball.age / fireball.life);
+      const grow = 1 - System219.Math.pow(1 - System219.Math.min(1, fireball.age / fireball.growSeconds), 3);
       const radius = fireball.radius * (0.25 + 0.75 * grow) * (1 + 0.25 * progress);
-      const heat = System218.Math.max(0, 1 - System218.Math.pow(progress, 1.4) * 1.25);
+      const heat = System219.Math.max(0, 1 - System219.Math.pow(progress, 1.4) * 1.25);
       const alpha = 1 - smoothStep(0.55, 1, progress);
       webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x - renderOrigin[0], fireball.y - renderOrigin[1] + fireball.rise * progress, fireball.z - renderOrigin[2], radius);
       webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballTime"), fireball.age);
@@ -93133,7 +93868,7 @@ var ToonVfx = class {
     for (const beam of this.#queuedBeams) {
       const start = beam.start;
       const axis = [beam.end[0] - start[0], beam.end[1] - start[1], beam.end[2] - start[2]];
-      const beamLength = System218.Math.hypot(axis[0], axis[1], axis[2]);
+      const beamLength = System219.Math.hypot(axis[0], axis[1], axis[2]);
       const sides = readAxisSides(axis);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0] - renderOrigin[0], start[1] - renderOrigin[1], start[2] - renderOrigin[2]);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamAxis"), axis[0], axis[1], axis[2]);
@@ -93157,7 +93892,7 @@ var ToonVfx = class {
       vertexCount += ribbon.points.length * 2;
     }
     if (this.#ribbonData.length < vertexCount * RIBBON_FLOAT_COUNT) {
-      this.#ribbonData = new System218.Float32Array(vertexCount * RIBBON_FLOAT_COUNT * 2);
+      this.#ribbonData = new System219.Float32Array(vertexCount * RIBBON_FLOAT_COUNT * 2);
     }
     const ribbonData = this.#ribbonData;
     const ribbonLengths = [];
@@ -93170,10 +93905,10 @@ var ToonVfx = class {
       let ribbonLength = 0;
       for (let pointIndex = 0; pointIndex <= lastIndex; ++pointIndex) {
         const point = points[pointIndex];
-        const previous = points[System218.Math.max(0, pointIndex - 1)];
-        const next = points[System218.Math.min(lastIndex, pointIndex + 1)];
+        const previous = points[System219.Math.max(0, pointIndex - 1)];
+        const next = points[System219.Math.min(lastIndex, pointIndex + 1)];
         if (pointIndex > 0) {
-          ribbonLength += System218.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
+          ribbonLength += System219.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
         }
         const tangent = [next[0] - previous[0], next[1] - previous[1], next[2] - previous[2]];
         const pointX = point[0] - renderOrigin[0];
@@ -93190,7 +93925,7 @@ var ToonVfx = class {
         let sideX = tangent[1] * towardZ - tangent[2] * towardY;
         let sideY = tangent[2] * towardX - tangent[0] * towardZ;
         let sideZ = tangent[0] * towardY - tangent[1] * towardX;
-        const sideLength = System218.Math.max(1e-6, System218.Math.hypot(sideX, sideY, sideZ));
+        const sideLength = System219.Math.max(1e-6, System219.Math.hypot(sideX, sideY, sideZ));
         const along = pointIndex / lastIndex;
         const edge = 2 * along - 1;
         const halfWidth = ribbon.width * 0.5 * (1 - taper * edge * edge);
@@ -93310,7 +94045,7 @@ var ToonVfx = class {
     }
   }
 };
-var System219 = globalThis;
+var System220 = globalThis;
 var searchAtlasList = [];
 function removeExtension(fileName) {
   const dotIndex = fileName.lastIndexOf(".");
@@ -93331,7 +94066,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
   constructor() {
     super();
     this.#pageImages = [];
-    this.#frames = new System219.Map();
+    this.#frames = new System220.Map();
     this.#isLoaded = false;
   }
   async load(jsonPath) {
@@ -93349,14 +94084,14 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     const frameValues = [];
     if (atlasData !== null && typeof atlasData === "object" && atlasData.images !== void 0) {
       const meta = atlasData.meta !== void 0 ? atlasData.meta : {};
-      if (System219.Array.isArray(meta.pages)) {
+      if (System220.Array.isArray(meta.pages)) {
         for (const page of meta.pages) {
           pagePaths.push(page.imageFileName);
         }
       } else if (typeof meta.imageFileName === "string") {
         pagePaths.push(meta.imageFileName);
       }
-      for (const fileName of System219.Object.keys(atlasData.images)) {
+      for (const fileName of System220.Object.keys(atlasData.images)) {
         const imageData = atlasData.images[fileName];
         const pageIndex = typeof imageData.page === "number" ? imageData.page : 0;
         frameValues.push([fileName, pageIndex, imageData.x, imageData.y, imageData.width, imageData.height]);
@@ -93365,7 +94100,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
       for (const pagePath of atlasData.pagePaths) {
         pagePaths.push(pagePath);
       }
-      for (const frameName of System219.Object.keys(atlasData.frames)) {
+      for (const frameName of System220.Object.keys(atlasData.frames)) {
         const values = atlasData.frames[frameName];
         frameValues.push([frameName, values[0], values[1], values[2], values[3], values[4]]);
       }
@@ -93384,7 +94119,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
       });
       loadPromises.push(loadPromise);
     }
-    await System219.Promise.all(loadPromises);
+    await System220.Promise.all(loadPromises);
     this.#pageImages = pageImages;
     this.#frames.clear();
     for (const values of frameValues) {
@@ -93425,7 +94160,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     return pageImages.length;
   }
   getFrameNames() {
-    return System219.Array.from(this.#frames.keys());
+    return System220.Array.from(this.#frames.keys());
   }
   isLoaded() {
     return this.#isLoaded;
@@ -93474,7 +94209,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     return frame !== null;
   }
 };
-var System220 = globalThis;
+var System221 = globalThis;
 var Indicator = class extends Object2 {
   static {
     __name(this, "Indicator");
@@ -93526,9 +94261,9 @@ var Indicator = class extends Object2 {
     const outerRadius = this.#radius;
     const teethSegments = [];
     for (let i = 0; i < teethCount; i++) {
-      const angle = i / teethCount * System220.Math.PI * 2;
-      const cosA = System220.Math.cos(angle);
-      const sinA = System220.Math.sin(angle);
+      const angle = i / teethCount * System221.Math.PI * 2;
+      const cosA = System221.Math.cos(angle);
+      const sinA = System221.Math.sin(angle);
       const startPosition = Vector2.create(cosA * (innerRadius * 0.8), sinA * (innerRadius * 0.8));
       const endPosition = Vector2.create(cosA * outerRadius, sinA * outerRadius);
       teethSegments.push([startPosition, endPosition]);
@@ -93564,7 +94299,7 @@ var Indicator = class extends Object2 {
     return this.#isVisible;
   }
 };
-var System221 = globalThis;
+var System222 = globalThis;
 var ATLAS_MAX_WIDTH = 1024;
 var ATLAS_PADDING = 2;
 var GlyphInfo = class extends Object2 {
@@ -93644,7 +94379,7 @@ var DynamicFont = class extends Object2 {
     this.rebuildAtlas();
   }
   rebuildAtlas() {
-    const document2 = System221.document;
+    const document2 = System222.document;
     const fontFamily = this.#fontAsset ? this.#fontAsset.fontFace.family : DEFAULT_FONT_FAMILY_STRING;
     const fontSize = this.getFontSize();
     const fontString = `${fontSize}px ${fontFamily}`;
@@ -93740,7 +94475,7 @@ var DynamicFont = class extends Object2 {
     this.#atlasCanvas = null;
   }
 };
-var System222 = globalThis;
+var System223 = globalThis;
 var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   static {
     __name(this, "MtoonMaterialSet");
@@ -93761,22 +94496,22 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     this.#scrolledList = [];
     this.#movedList = [];
     this.#screenOutlinedList = [];
-    this.#lightTable = new System222.Map();
-    this.#textureTable = new System222.Map();
+    this.#lightTable = new System223.Map();
+    this.#textureTable = new System223.Map();
     this.#environmentKey = -1;
     this.#responseVersion = -1;
   }
   static async load(renderer, arrayBuffer, materialRanges) {
     const materialSet = new _MtoonMaterialSet(renderer);
     const images = readGlbImages(arrayBuffer);
-    const imageIndices = new System222.Set();
+    const imageIndices = new System223.Set();
     for (const materialRange of materialRanges) {
       for (const imageIndex of materialSet.readImageIndices(materialRange)) {
         imageIndices.add(imageIndex);
       }
     }
-    const decodedImages = new System222.Map();
-    await System222.Promise.all([...imageIndices].map(async (imageIndex) => {
+    const decodedImages = new System223.Map();
+    await System223.Promise.all([...imageIndices].map(async (imageIndex) => {
       const image = images[imageIndex];
       if (image !== void 0 && image.data.length > 0) {
         decodedImages.set(imageIndex, await decodeGlbImage(image));
@@ -93813,7 +94548,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     });
   }
   addMaterialRange(materialRange, decodedImages) {
-    const drawOptions = System222.Object.assign({ indexStart: materialRange.indexStart, indexCount: materialRange.indexCount }, materialRange.drawOptions);
+    const drawOptions = System223.Object.assign({ indexStart: materialRange.indexStart, indexCount: materialRange.indexCount }, materialRange.drawOptions);
     this.#drawOptionsList.push(drawOptions);
     const mtoon = materialRange.mtoon !== void 0 ? materialRange.mtoon : null;
     if (mtoon === null) {
@@ -93837,7 +94572,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     }
     if (isMtoonOutlined(mtoon) && mtoon.outlineWidthMode === MtoonOutlineWidthMode.screenCoordinates) {
       drawOptions.outlineWidthScale = 1;
-      const maximumDistance = mtoon.outlineScaledMaxDistance !== null ? mtoon.outlineScaledMaxDistance : System222.Infinity;
+      const maximumDistance = mtoon.outlineScaledMaxDistance !== null ? mtoon.outlineScaledMaxDistance : System223.Infinity;
       this.#screenOutlinedList.push({ drawOptions, maximumDistance });
     }
   }
@@ -93862,7 +94597,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     if (drawOptions.emissiveColor !== void 0) {
       textureTable.emissiveTexture = this.readImageTexture(mtoon.emissiveTexture, decodedImages, true);
     }
-    for (const [name, texture] of System222.Object.entries(textureTable)) {
+    for (const [name, texture] of System223.Object.entries(textureTable)) {
       if (texture !== null) {
         drawOptions[name] = texture;
       }
@@ -93908,7 +94643,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
       return shadeTexture;
     }
     return this.readCachedTexture(`color ${shade.textureFactor.join(" ")}`, () => {
-      const whitePixels = { width: 1, height: 1, data: new System222.Uint8Array([255, 255, 255, 255]) };
+      const whitePixels = { width: 1, height: 1, data: new System223.Uint8Array([255, 255, 255, 255]) };
       const colorPixels = multiplyMtoonPixels(whitePixels, shade.textureFactor, this.#renderer.getColorSpace());
       return this.#renderer.createTexture(colorPixels, { isMipmapped: false });
     });
@@ -93959,7 +94694,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   readImagePixels(image) {
     const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
     const texture = this.#renderer.createTexture(image, { isMipmapped: false, isColorData: false });
-    const data = new System222.Uint8Array(image.width * image.height * 4);
+    const data = new System223.Uint8Array(image.width * image.height * 4);
     const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.READ_FRAMEBUFFER_BINDING);
     const framebuffer = webGL2RenderingContext.createFramebuffer();
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
@@ -93992,13 +94727,13 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     const { drawOptions, speed, scroll } = motion;
     const isRotatedFirst = motion.isMasked || !motion.isScrolledFirst;
     const rotation = drawOptions.uvMotion.rotation + motion.rotationSpeed * deltaTime;
-    drawOptions.uvMotion.rotation = motion.isMasked ? rotation : rotation % (System222.Math.PI * 2);
+    drawOptions.uvMotion.rotation = motion.isMasked ? rotation : rotation % (System223.Math.PI * 2);
     for (let axis = 0; axis < 2; ++axis) {
       const value = scroll[axis] + speed[axis] * deltaTime;
       scroll[axis] = motion.isMasked || !isRotatedFirst ? value : value % 1;
     }
-    const cosine = isRotatedFirst ? 1 : System222.Math.cos(drawOptions.uvMotion.rotation);
-    const sine = isRotatedFirst ? 0 : System222.Math.sin(drawOptions.uvMotion.rotation);
+    const cosine = isRotatedFirst ? 1 : System223.Math.cos(drawOptions.uvMotion.rotation);
+    const sine = isRotatedFirst ? 0 : System223.Math.sin(drawOptions.uvMotion.rotation);
     drawOptions.uvTransform[0] = cosine * scroll[0] + sine * scroll[1];
     drawOptions.uvTransform[1] = cosine * scroll[1] - sine * scroll[0];
   }
@@ -94030,7 +94765,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   }
   updateScreenOutline(distance, fieldOfView) {
     for (const { drawOptions, maximumDistance } of this.#screenOutlinedList) {
-      drawOptions.outlineWidthScale = 2 * System222.Math.min(distance, maximumDistance) * System222.Math.tan(fieldOfView / 2);
+      drawOptions.outlineWidthScale = 2 * System223.Math.min(distance, maximumDistance) * System223.Math.tan(fieldOfView / 2);
     }
   }
   destroy() {
@@ -94045,7 +94780,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     this.#screenOutlinedList = [];
   }
 };
-var System223 = globalThis;
+var System224 = globalThis;
 var PaneTheme = { color: { background: "#1e1e1e", panel: "#252526", toolbar: "#2d2d30", border: "#444", text: "#ccc", textDim: "#aaaaaa", accent: "#0e639c", accentHover: "#1177bb", warning: "#d97706", warningHover: "#f59e0b", error: "#f44336", success: "#4CAF50", inputBg: "#3c3c3c", resizer: "#333", resizerHover: "#007acc" }, size: { resizer: 5 }, font: { family: "sans-serif", mono: '"Consolas", monospace', size: "13px", sizeSmall: "12px" } };
 var PaneStyle = class {
   static {
@@ -94056,7 +94791,7 @@ var PaneStyle = class {
     Object.assign(el.style, styles);
   }
   static create(tagName, preset = "", options = {}) {
-    const el = System223.document.createElement(tagName);
+    const el = System224.document.createElement(tagName);
     if (options.id) el.id = options.id;
     if (options.text) el.innerText = options.text;
     if (options.type) el.type = options.type;
@@ -94136,7 +94871,7 @@ var Pane = class _Pane {
     this.#createContainer();
   }
   #createContainer() {
-    this.#container = System223.document.createElement("div");
+    this.#container = System224.document.createElement("div");
     this.#container.style.position = "absolute";
     this.#container.style.overflow = "hidden";
     this.#container.style.boxSizing = "border-box";
@@ -94155,7 +94890,7 @@ var Pane = class _Pane {
     this.#container.appendChild(pane.getContainer());
   }
   #createResizer(prev, next) {
-    const resizer = System223.document.createElement("div");
+    const resizer = System224.document.createElement("div");
     resizer.style.position = "absolute";
     resizer.style.backgroundColor = PaneTheme.color.resizer;
     resizer.style.zIndex = "1000";
@@ -94186,10 +94921,10 @@ var Pane = class _Pane {
         const grabRect = resizer.getBoundingClientRect();
         this.#resizeGrabOffset = this.#direction === "horizontal" ? e.clientX - grabRect.left : e.clientY - grabRect.top;
         resizer.style.backgroundColor = PaneTheme.color.resizerHover;
-        System223.document.body.style.cursor = resizer.style.cursor;
-        System223.document.body.style.userSelect = "none";
-        System223.document.addEventListener("mousemove", this.#onMouseMoveBind);
-        System223.document.addEventListener("mouseup", this.#onMouseUpBind);
+        System224.document.body.style.cursor = resizer.style.cursor;
+        System224.document.body.style.userSelect = "none";
+        System224.document.addEventListener("mousemove", this.#onMouseMoveBind);
+        System224.document.addEventListener("mouseup", this.#onMouseUpBind);
       });
     }
     resizer.dataset.thickness = thickness;
@@ -94215,10 +94950,10 @@ var Pane = class _Pane {
   }
   #onMouseUp() {
     this.#isResizing = false;
-    System223.document.body.style.cursor = "default";
-    System223.document.body.style.userSelect = "auto";
-    System223.document.removeEventListener("mousemove", this.#onMouseMoveBind);
-    System223.document.removeEventListener("mouseup", this.#onMouseUpBind);
+    System224.document.body.style.cursor = "default";
+    System224.document.body.style.userSelect = "auto";
+    System224.document.removeEventListener("mousemove", this.#onMouseMoveBind);
+    System224.document.removeEventListener("mouseup", this.#onMouseUpBind);
     for (const r of this.#resizers) r.style.backgroundColor = PaneTheme.color.resizer;
   }
   updateLayout(x, y, w, h) {
@@ -94296,14 +95031,14 @@ var Pane = class _Pane {
   refresh() {
     const p = this.#container.parentElement;
     if (!p) return;
-    this.updateLayout(0, 0, p.clientWidth || System223.window.innerWidth, p.clientHeight || System223.window.innerHeight);
+    this.updateLayout(0, 0, p.clientWidth || System224.window.innerWidth, p.clientHeight || System224.window.innerHeight);
   }
   attachTo(p) {
     p.appendChild(this.#container);
     const run = __name(() => this.refresh(), "run");
-    System223.window.addEventListener("resize", run);
+    System224.window.addEventListener("resize", run);
     run();
-    System223.requestAnimationFrame(run);
+    System224.requestAnimationFrame(run);
   }
   setVisible(isVisible) {
     this.#isVisible = isVisible;
@@ -94346,7 +95081,7 @@ var Pane = class _Pane {
     return this.#resizableEdges;
   }
 };
-var System224 = globalThis;
+var System225 = globalThis;
 var RECEIVED_MESSAGE_LIMIT = 1024;
 var WebSocketClient = class extends Object2 {
   static {
@@ -94367,7 +95102,7 @@ var WebSocketClient = class extends Object2 {
     if (this.#isConnected) {
       return;
     }
-    this.#webSocket = new System224.WebSocket(url);
+    this.#webSocket = new System225.WebSocket(url);
     const webSocket = this.getWebSocket();
     webSocket.binaryType = "arraybuffer";
     webSocket.onopen = () => {
@@ -94384,11 +95119,11 @@ var WebSocketClient = class extends Object2 {
       try {
         const data = messageEvent.data;
         let text = data;
-        if (data instanceof System224.ArrayBuffer) {
-          const textDecoder = new System224.TextDecoder("utf-8", { fatal: true });
+        if (data instanceof System225.ArrayBuffer) {
+          const textDecoder = new System225.TextDecoder("utf-8", { fatal: true });
           text = textDecoder.decode(data);
         }
-        const obj = System224.JSON.parse(text);
+        const obj = System225.JSON.parse(text);
         this.receiveMessage(obj);
       } catch (error) {
         console.error(error);
@@ -94427,7 +95162,7 @@ var WebSocketClient = class extends Object2 {
       return;
     }
     try {
-      const json = System224.JSON.stringify(obj);
+      const json = System225.JSON.stringify(obj);
       const webSocket = this.getWebSocket();
       webSocket.send(json);
     } catch (error) {
@@ -94447,7 +95182,7 @@ var WebSocketClient = class extends Object2 {
     return this.#receiveEvent;
   }
 };
-var System225 = globalThis;
+var System226 = globalThis;
 export {
   ATTRIBUTE_LOCATIONS_3D,
   AUTOMATIC_STREAMING_BYTE_THRESHOLD,
@@ -94555,6 +95290,7 @@ export {
   JsonAsset,
   KeyCode,
   LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS,
+  LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS,
   languagepack_exports as LanguagePack,
   LayoutConstraint,
   LayoutConstraintAxis,
@@ -94720,7 +95456,7 @@ export {
   StencilOperation,
   StencilState,
   SubsurfaceScatteringEffect,
-  System225 as System,
+  System226 as System,
   TERRAIN_MAXIMUM_LAYERS,
   TERRAIN_MAXIMUM_RESOLUTION,
   TIMELINE_EASING_NAMES,

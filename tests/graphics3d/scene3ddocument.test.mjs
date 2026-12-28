@@ -103,6 +103,10 @@ checkEqual(readSceneFileUrl("https://example.com/scenes/room.scene3d.json?versio
 checkEqual(readSceneFileUrl("https://example.com/scenes/room.scene3d.json", "무늬 #1.png"), "https://example.com/scenes/" + encodeURIComponent("무늬 #1.png"), "공백과 한글과 #");
 checkEqual(readSceneFileUrl("https://example.com/scenes/room.scene3d.json", "https://other.com/a.glb?key=1"), "https://other.com/a.glb?key=1", "바깥 주소");
 
+// 점광이 물체마다의 한도보다 많은 씬도 읽고 모두 지킨다.
+const manyLightData = parseSceneText(JSON.stringify({ kind: "scene3d", version: 1, light: { pointLights: Array.from({ length: 300 }, (unused, index) => ({ position: [index, 2, 0], range: 4 })) } }));
+checkEqual(manyLightData.light.pointLights.length, 300, "점광 300 개의 씬");
+
 //==============================================================================
 // 4. 잘못된 글.
 //==============================================================================
