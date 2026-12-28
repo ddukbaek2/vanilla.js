@@ -45423,6 +45423,10 @@ var InstanceLayout3D = class {
   getMatrixChunk() {
     return this.#matrixChunk;
   }
+  getPointLightLocation() {
+    const isUsed = this.#attributes.some((attribute) => attribute.location === TOON_INSTANCE_LINE_ID_LOCATION);
+    return this.#matrixChunk !== "" && !isUsed ? TOON_INSTANCE_LINE_ID_LOCATION : -1;
+  }
 };
 function insertInstanceMatrix(source, instanceLayout, headAnchor, matrixText, positionText) {
   const matrixChunk = instanceLayout !== null ? instanceLayout.getMatrixChunk() : "";
@@ -46396,7 +46400,7 @@ var Renderer3D = class extends Object2 {
     const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
     const buffer = this.createArrayBuffer(data, glUsage);
     const copy = instanceLayout.hasMatrix() ? new System118.Float32Array(data) : null;
-    return { layout: instanceLayout, buffer, usage: glUsage, floatCount: data.length, vertexArrays: /* @__PURE__ */ new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null };
+    return { layout: instanceLayout, buffer, usage: glUsage, floatCount: data.length, vertexArrays: /* @__PURE__ */ new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null, pointLightCells: null, pointLightLists: null };
   }
   updateInstanceBuffer(instanceBuffer, data) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -46434,6 +46438,15 @@ var Renderer3D = class extends Object2 {
       }
     }
     instanceBuffer.vertexArrays.clear();
+    if (instanceBuffer.pointLightLists !== null) {
+      for (const list of instanceBuffer.pointLightLists) {
+        if (list !== null) {
+          webGL2RenderingContext.deleteBuffer(list.buffer);
+        }
+      }
+    }
+    instanceBuffer.pointLightLists = null;
+    instanceBuffer.pointLightCells = null;
     webGL2RenderingContext.deleteBuffer(instanceBuffer.buffer);
     instanceBuffer.buffer = null;
     instanceBuffer.floatCount = 0;
@@ -46886,7 +46899,7 @@ var Renderer3D = class extends Object2 {
       this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
     }
     webGL2RenderingContext.bindVertexArray(null);
-    const vertexArrays = { body, outline };
+    const vertexArrays = { body, outline, pointLightBuffer: null };
     instanceBuffer.vertexArrays.set(mesh, vertexArrays);
     return vertexArrays;
   }
@@ -52051,14 +52064,16 @@ function insertPointLightList(sources, request) {
   if (mainIndex < 0 || hasPointLightName(fragmentShader)) {
     return null;
   }
-  const isInstanceRead = (request.instanceLayout === void 0 || request.instanceLayout === null) && !System128.Object.values(sources.attributeLocationTable).includes(POINT_LIGHT_LIST_ATTRIBUTE_LOCATION);
+  const instanceLayout = request.instanceLayout !== void 0 ? request.instanceLayout : null;
+  const listLocation = instanceLayout === null ? POINT_LIGHT_LIST_ATTRIBUTE_LOCATION : instanceLayout.getPointLightLocation();
+  const isInstanceRead = listLocation >= 0 && !System128.Object.values(sources.attributeLocationTable).includes(listLocation);
   const declaration = `uniform highp vec4 ${POINT_LIGHT_LIST_UNIFORM_NAME};
 flat out highp vec4 pointLightList;
 ${isInstanceRead ? `in highp vec4 ${POINT_LIGHT_LIST_ATTRIBUTE_NAME};
 ` : ""}`;
   const readList = isInstanceRead ? `${POINT_LIGHT_LIST_UNIFORM_NAME}.x < -0.5 ? ${POINT_LIGHT_LIST_ATTRIBUTE_NAME} : ${POINT_LIGHT_LIST_UNIFORM_NAME}` : POINT_LIGHT_LIST_UNIFORM_NAME;
   return { vertexShader: `${vertexShader.slice(0, mainIndex)}${declaration}${mainText}	pointLightList = ${readList};
-${vertexShader.slice(mainIndex + mainText.length)}`, fragmentShader, attributeLocationTable: isInstanceRead ? { ...sources.attributeLocationTable, [POINT_LIGHT_LIST_ATTRIBUTE_NAME]: POINT_LIGHT_LIST_ATTRIBUTE_LOCATION } : sources.attributeLocationTable };
+${vertexShader.slice(mainIndex + mainText.length)}`, fragmentShader, attributeLocationTable: isInstanceRead ? { ...sources.attributeLocationTable, [POINT_LIGHT_LIST_ATTRIBUTE_NAME]: listLocation } : sources.attributeLocationTable };
 }
 __name(insertPointLightList, "insertPointLightList");
 var PointLightList = class {
@@ -60477,6 +60492,7 @@ var IDENTITY_ELEMENTS2 = new Matrix4().getElements();
 var INSTANCE_BUFFER_SPHERE2 = [0, 0, 0, 0];
 var POINT_LIGHT_SPHERE = [0, 0, 0, 0];
 var POINT_LIGHT_LIST_VALUES = [0, 0, 0, 0];
+var POINT_LIGHT_CELL_VALUE_COUNT = 5;
 var PLACED_POINT_LIGHTS = new System141.Int32Array(TOON_MAXIMUM_POINT_LIGHTS);
 var PROBE_SPHERE = [0, 0, 0, 0];
 var PROBE_SELECTION = { first: null, second: null };
@@ -64351,6 +64367,12 @@ var ToonRenderer = class extends Renderer3D {
         this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
         return;
       }
+      const maximumCount = draw.instanceBuffer !== null && draw.instanceBuffer.pointLightCells !== null ? this.applyCellPointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped) : -1;
+      if (maximumCount >= 0) {
+        frameStatistics.culledPointLightCount += record.lightCount - maximumCount;
+        this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
+        return;
+      }
     }
     const sphere = POINT_LIGHT_SPHERE;
     const isSphereTrusted = this.writePointLightSphere(sphere, draw) && isBoundsTrusted;
@@ -64484,6 +64506,93 @@ var ToonRenderer = class extends Renderer3D {
       webGL2RenderingContext.bindVertexArray(null);
     }
     return maximumCount;
+  }
+  applyCellPointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const instanceBuffer = draw.instanceBuffer;
+    const cells = instanceBuffer.pointLightCells;
+    if (instanceBuffer.pointLightLists === null) {
+      instanceBuffer.pointLightLists = [null, null, null, null];
+    }
+    const listIndex = (isBoundsTrusted ? 1 : 0) + (isBakedSkipped ? 2 : 0);
+    let list = instanceBuffer.pointLightLists[listIndex];
+    if (list === null) {
+      list = { buffer: webGL2RenderingContext.createBuffer(), pointLights: null, limit: -1, generation: -1, offset: [0, 0, 0], values: new System141.Float32Array(0), cellCount: -1, instanceCount: 0, maximumCount: 0 };
+      instanceBuffer.pointLightLists[listIndex] = list;
+    }
+    const offset = cells.offset;
+    if (list.pointLights !== record.pointLights || list.limit !== limit || list.generation !== cells.generation || list.offset[0] !== offset[0] || list.offset[1] !== offset[1] || list.offset[2] !== offset[2]) {
+      list.pointLights = record.pointLights;
+      list.limit = limit;
+      list.generation = cells.generation;
+      for (let axis = 0; axis < 3; ++axis) {
+        list.offset[axis] = offset[axis];
+      }
+      this.uploadCellPointLights(record, cells, list, limit, isBoundsTrusted, isBakedSkipped);
+    }
+    if (list.instanceCount < draw.instanceCount) {
+      return -1;
+    }
+    const vertexArrays = instanceBuffer.vertexArrays.get(draw.mesh);
+    if (vertexArrays.pointLightBuffer !== list.buffer) {
+      vertexArrays.pointLightBuffer = list.buffer;
+      const location = instanceBuffer.layout.getPointLightLocation();
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, list.buffer);
+      webGL2RenderingContext.bindVertexArray(draw.vertexArray);
+      webGL2RenderingContext.enableVertexAttribArray(location);
+      webGL2RenderingContext.vertexAttribPointer(location, 4, webGL2RenderingContext.FLOAT, false, 16, 0);
+      webGL2RenderingContext.vertexAttribDivisor(location, 1);
+      webGL2RenderingContext.bindVertexArray(null);
+    }
+    return list.maximumCount;
+  }
+  uploadCellPointLights(record, cells, list, limit, isBoundsTrusted, isBakedSkipped) {
+    const cellValues = cells.values;
+    const cellCount = cells.count;
+    const shiftX = cells.offset[0] - record.renderOrigin[0];
+    const shiftY = cells.offset[1] - record.renderOrigin[1];
+    const shiftZ = cells.offset[2] - record.renderOrigin[2];
+    let isChanged = list.cellCount !== cellCount;
+    if (list.values.length < cellCount * POINT_LIGHT_CELL_VALUE_COUNT) {
+      list.values = new System141.Float32Array(cellCount * POINT_LIGHT_CELL_VALUE_COUNT * 2);
+    }
+    const values = list.values;
+    const selectedValues = POINT_LIGHT_LIST_VALUES;
+    list.cellCount = cellCount;
+    list.instanceCount = 0;
+    list.maximumCount = 0;
+    for (let offset = 0; offset < cellCount * POINT_LIGHT_CELL_VALUE_COUNT; offset += POINT_LIGHT_CELL_VALUE_COUNT) {
+      const selectedCount = PointLightList.selectPointLights(record, cellValues[offset] + shiftX, cellValues[offset + 1] + shiftY, cellValues[offset + 2] + shiftZ, cellValues[offset + 3], limit, isBoundsTrusted, isBakedSkipped);
+      PointLightList.writeSelectedList(selectedValues, 0, selectedCount);
+      for (let component = 0; component < 4; ++component) {
+        isChanged = isChanged || values[offset + component] !== selectedValues[component];
+        values[offset + component] = selectedValues[component];
+      }
+      isChanged = isChanged || values[offset + 4] !== cellValues[offset + 4];
+      values[offset + 4] = cellValues[offset + 4];
+      list.instanceCount += cellValues[offset + 4];
+      list.maximumCount = System141.Math.max(list.maximumCount, selectedCount);
+    }
+    if (!isChanged || list.instanceCount === 0) {
+      return;
+    }
+    if (this.#pointLightListData.length < list.instanceCount * 4) {
+      this.#pointLightListData = new System141.Float32Array(list.instanceCount * 4);
+    }
+    const listData = this.#pointLightListData;
+    let writeOffset = 0;
+    for (let offset = 0; offset < cellCount * POINT_LIGHT_CELL_VALUE_COUNT; offset += POINT_LIGHT_CELL_VALUE_COUNT) {
+      for (let index = 0; index < values[offset + 4]; ++index) {
+        listData[writeOffset] = values[offset];
+        listData[writeOffset + 1] = values[offset + 1];
+        listData[writeOffset + 2] = values[offset + 2];
+        listData[writeOffset + 3] = values[offset + 3];
+        writeOffset += 4;
+      }
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, list.buffer);
+    webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, listData, webGL2RenderingContext.DYNAMIC_DRAW, 0, writeOffset);
   }
   uploadMeshLightUniforms(entry, lightSet, bakedLightMask = 0) {
     const lightEnvironment = lightSet.getLightEnvironment();
@@ -85766,6 +85875,7 @@ var PLAIN_VECTOR_COUNT = 2;
 var WIND_VECTOR_COUNT = 4;
 var MINIMUM_CAPACITY = 64;
 var CAPACITY_MARGIN = 1.25;
+var POINT_LIGHT_CELL_VALUE_COUNT2 = 5;
 var SHADOW_EYE_STEP_COUNT = 64;
 var WIND_RATES = [1, 1.7, 2.3, 4.1];
 var TWO_PI = System207.Math.PI * 2;
@@ -86026,6 +86136,7 @@ var Foliage3D = class _Foliage3D extends Object2 {
       }
       const windReach = type.reach * windInfluence;
       this.writeSlot(level.view, isWindy, windReach);
+      this.writeSlotLightCells(level.view, type.reach + windReach);
       this.writeSlotValues(level.view, [eye[0], eye[1], eye[2], distanceScale, startDistance, startWidth, endDistance, endDistance * settings.fadeRatio, ...windValues]);
       this.writeSlot(level.shadow, isWindy, windReach);
       this.writeSlotValues(level.shadow, [shadowEye[0], shadowEye[1], shadowEye[2], distanceScale, startDistance, startWidth, shadowEndDistance, shadowEndDistance * settings.fadeRatio, ...windValues]);
@@ -86069,6 +86180,42 @@ var Foliage3D = class _Foliage3D extends Object2 {
     }
     if (slot.buffer.bounds !== null) {
       slot.buffer.bounds.radius = slot.buffer.bounds.placementRadius + slot.buffer.bounds.scale * windReach;
+    }
+  }
+  writeSlotLightCells(slot, reach) {
+    if (slot.buffer === null) {
+      return;
+    }
+    if (slot.buffer.pointLightCells === null) {
+      slot.buffer.pointLightCells = { count: 0, values: new System207.Float64Array(0), offset: this.#worldOffset, generation: 0 };
+    }
+    const lightCells = slot.buffer.pointLightCells;
+    const cells = slot.cells;
+    let isChanged = lightCells.count !== cells.length;
+    if (lightCells.values.length < cells.length * POINT_LIGHT_CELL_VALUE_COUNT2) {
+      lightCells.values = new System207.Float64Array(cells.length * POINT_LIGHT_CELL_VALUE_COUNT2 * 2);
+    }
+    const values = lightCells.values;
+    for (let index = 0; index < cells.length; ++index) {
+      const cell = cells[index];
+      const offset = index * POINT_LIGHT_CELL_VALUE_COUNT2;
+      const sizeX = cell.maximum[0] - cell.minimum[0];
+      const sizeY = cell.maximum[1] - cell.minimum[1];
+      const sizeZ = cell.maximum[2] - cell.minimum[2];
+      const centerX = (cell.minimum[0] + cell.maximum[0]) * 0.5;
+      const centerY = (cell.minimum[1] + cell.maximum[1]) * 0.5;
+      const centerZ = (cell.minimum[2] + cell.maximum[2]) * 0.5;
+      const radius = System207.Math.sqrt(sizeX * sizeX + sizeY * sizeY + sizeZ * sizeZ) * 0.5 + cell.maximumScale * reach;
+      isChanged = isChanged || values[offset] !== centerX || values[offset + 1] !== centerY || values[offset + 2] !== centerZ || values[offset + 3] !== radius || values[offset + 4] !== cell.ids.length;
+      values[offset] = centerX;
+      values[offset + 1] = centerY;
+      values[offset + 2] = centerZ;
+      values[offset + 3] = radius;
+      values[offset + 4] = cell.ids.length;
+    }
+    if (isChanged) {
+      lightCells.count = cells.length;
+      lightCells.generation += 1;
     }
   }
   uploadSlot(slot, firstCell, firstInstance) {
