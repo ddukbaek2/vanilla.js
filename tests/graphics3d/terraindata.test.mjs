@@ -220,4 +220,24 @@ function isWeightTotalKept(terrainData) {
 	checkEqual(TerrainData.createFromBytes(broken), null, "다른 파일");
 }
 
+// f32 로 담지 못하는 높이는 받지 않는다. (받으면 무한이 되어 저장한 파일을 다시 읽지 못한다)
+{
+	const terrainData = TerrainData.create({ resolution: 33, width: 32, depth: 32, layerCount: 1 });
+	const region = { column: 0, row: 0, columnCount: 2, rowCount: 1 };
+	for (const height of [1e39, -1e39, Infinity, NaN]) {
+		checkEqual(terrainData.setHeight(3, 3, height), null, `점의 높이 ${height}`);
+		checkEqual(terrainData.writeHeights(region, [1, height]), null, `네모의 높이 ${height}`);
+		checkEqual(terrainData.levelHeights({ x: 8, z: 8, radius: 4 }, height), null, `맞출 높이 ${height}`);
+		checkEqual(TerrainData.createFromHeightSamples([0, 1, 2, 3], 2, 2, 1, 0, height, { resolution: 5 }), null, `그림의 높이 ${height}`);
+	}
+	checkEqual(terrainData.getHeight(0, 0), 0, "쓰지 않은 네모");
+	checkEqual(TerrainData.createFromHeightSamples([0, 1, 2, NaN], 2, 2, 1, 0, 1, { resolution: 5 }), null, "숫자가 아닌 화소");
+	checkEqual(TerrainData.createFromHeightSamples([0, 1, 2, 3], 2, 2, 1, 0, 3e38, { resolution: 5 }), null, "셈이 넘치는 화소");
+	terrainData.raiseHeights({ x: 16, z: 16, radius: 6, strength: 1e39 });
+	terrainData.addHeightNoise({ x: 16, z: 16, radius: 6, strength: 1e300 }, 3, 1);
+	check(terrainData.setHeight(3, 3, 3e38) !== null, "담을 수 있는 큰 높이");
+	terrainData.raiseHeights({ x: 3, z: 3, radius: 2, strength: 3e38 });
+	check(TerrainData.createFromBytes(terrainData.writeBytes()) !== null, "저장한 것을 다시 읽음");
+}
+
 finish("terraindata");

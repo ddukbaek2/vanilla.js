@@ -1743,15 +1743,23 @@ export class SkinnedModel extends Object {
 		const contextLossCount = readContextLossCount(webGL2RenderingContext);
 		this.destroy();
 		const materialList = [];
-		for (const materialDescription of materialDescriptionList) {
-			const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
-			// 모형 파일의 바탕색과 빛남 그림은 sRGB 다. 값 그대로 올린 것(isColorData 를 켜지 않은 것)은 공통 길의 셰이더가 푼다. (전용 길은 값 그대로 읽는다)
-			material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
-			materialList.push(material);
+		let defaultMaterial = null;
+		try {
+			for (const materialDescription of materialDescriptionList) {
+				const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
+				// 모형 파일의 바탕색과 빛남 그림은 sRGB 다. 값 그대로 올린 것(isColorData 를 켜지 않은 것)은 공통 길의 셰이더가 푼다. (전용 길은 값 그대로 읽는다)
+				material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
+				materialList.push(material);
+			}
+			const defaultDescription = LitMaterial.createDefaultDescription();
+			defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
+			defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
 		}
-		const defaultDescription = LitMaterial.createDefaultDescription();
-		defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
-		const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
+		catch (error) {
+			// 그림 하나를 풀지 못하면 앞서 지은 재질의 텍스처도 남기지 않는다.
+			materialList.forEach((material) => material.destroy());
+			throw error;
+		}
 		const assetMaterialList = materialList.concat([defaultMaterial]);
 
 		// 공통 길의 셰이더가 읽지만 스킨 모형의 꼭짓점에 없는 어트리뷰트의 값. (드로어블이 모두 같이 쓰는 작은 버퍼 하나)

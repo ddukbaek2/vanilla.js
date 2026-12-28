@@ -132970,8 +132970,8 @@
 							"returns": {
 								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
 								"description": {
-									"ko": "바뀐 네모. (밖이거나 유한한 수가 아니면 null)",
-									"en": "Changed rectangle. (null if outside or not a finite number)"
+									"ko": "바뀐 네모. (밖이거나 f32 로 담을 수 있는 유한한 수가 아니면 null)",
+									"en": "The changed rectangle. (null if it is outside or the height is not a finite number that fits in f32)"
 								}
 							},
 							"description": {
@@ -133056,8 +133056,8 @@
 							"returns": {
 								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
 								"description": {
-									"ko": "바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)",
-									"en": "Changed rectangle. (writes nothing and returns null if it leaves the grid or there are too few values)"
+									"ko": "바뀐 네모. (격자를 벗어나거나 수가 모자라거나 f32 로 담을 수 있는 유한한 수가 아닌 높이가 있으면 쓰지 않고 null)",
+									"en": "The changed rectangle. (null without writing anything if it goes outside the grid, there are too few numbers, or a height is not a finite number that fits in f32)"
 								}
 							},
 							"description": {
@@ -141573,8 +141573,8 @@
 								}
 							],
 							"description": {
-								"ko": "자리와 돌림을 바로 옮기기. (순간 이동, 몸을 깨운다)",
-								"en": "Moves the position and angle directly. (teleport, wakes the body)"
+								"ko": "자리와 돌림을 바로 옮기기. (순간 이동, 몸과 닿아 있던 몸을 깨운다)",
+								"en": "Moves the position and rotation at once. (a teleport, it wakes the body and the bodies that were touching it)"
 							},
 							"since": "0.4.4",
 							"source": "src/physics3d/body3d.js",
@@ -150240,8 +150240,8 @@
 								}
 							},
 							"description": {
-								"ko": "지난 걸음의 닿기 끝 사건 목록. (모양을 없애 끝난 것 포함)",
-								"en": "List of contact end events from the last step. (including those ended by destroying a shape)"
+								"ko": "지난 걸음의 닿기 끝 사건 목록. (걸음 사이에 모양을 없애 끝난 것은 그다음 걸음의 목록에 든다)",
+								"en": "The list of contact end events of the last step. (when a shape is removed between steps, its end event is in the list of the following step)"
 							},
 							"since": "0.4.4",
 							"source": "src/physics3d/physicsworld3d.js",
@@ -150290,8 +150290,8 @@
 								}
 							},
 							"description": {
-								"ko": "지난 걸음의 센서 나감 사건 목록. (센서나 모양을 없애 나간 것 포함)",
-								"en": "List of sensor exit events from the last step. (including those that left because a sensor or shape was destroyed)"
+								"ko": "지난 걸음의 센서 나감 사건 목록. (걸음 사이에 센서나 모양을 없애 나간 것은 그다음 걸음의 목록에 든다)",
+								"en": "The list of sensor end events of the last step. (when a sensor or shape is removed between steps, its end event is in the list of the following step)"
 							},
 							"since": "0.4.4",
 							"source": "src/physics3d/physicsworld3d.js",
@@ -178022,8 +178022,8 @@
 							"signature": "destroy()",
 							"params": [],
 							"description": {
-								"ko": "지은 텍스처 지우기. (그리기 꼴은 더 쓰지 않는다)",
-								"en": "Delete the built textures. (The draw styles are not used anymore)"
+								"ko": "지은 텍스처와 이 묶음의 재질로 지은 프로그램 지우기. (그리기 꼴은 더 쓰지 않는다)",
+								"en": "Deletes the created textures and the programs built for the materials of this set. (do not use the draw options any more)"
 							},
 							"since": "0.4.5",
 							"source": "src/graphics3d/toon/mtoonmaterialset.js",

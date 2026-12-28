@@ -6,6 +6,7 @@
 import { TerrainData, Quaternion, Vector3 } from "../../import.js";
 import * as E from "../../import.js";
 import { PhysicsMath2D } from "../../src/base/physicsmath2d.js";
+import { DistanceWork3D, computeDistance } from "../../src/physics3d/distance3d.js";
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 
 const STEP = 1 / 60;
@@ -667,6 +668,119 @@ test("events", () => {
 	check(counts.end >= endBefore && world.getBody(first.bodyId) === null && second.body.isAwake(), "없앤 뒤");
 	run(120);
 	checkNear(second.body.getPosition().y, 0.5, 0.01, "받침이 없어져 떨어짐");
+});
+
+// 두 상자의 거리는 답의 법선으로 잰 틈과 같다. (그 틈은 참 거리의 아래 한계다)
+test("distance", () => {
+	let state = 5;
+	function random(low, high) {
+		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+		return low + (high - low) * state / 4294967296;
+	}
+	function createCorners() {
+		const parts = [random(-1, 1), random(-1, 1), random(-1, 1), random(-1, 1)];
+		const length = Math.sqrt(parts[0] * parts[0] + parts[1] * parts[1] + parts[2] * parts[2] + parts[3] * parts[3]);
+		const rotation = Quaternion.create(parts[0] / length, parts[1] / length, parts[2] / length, parts[3] / length);
+		const half = [random(0.1, 2), random(0.1, 2), random(0.1, 2)];
+		const corners = new Float64Array(24);
+		for (let index = 0; index < 8; ++index) {
+			const corner = vector(index & 1 ? half[0] : -half[0], index & 2 ? half[1] : -half[1], index & 4 ? half[2] : -half[2]);
+			corners.set(toArray(E.PhysicsMath3D.rotateVector(rotation, corner)), index * 3);
+		}
+		return corners;
+	}
+	const work = new DistanceWork3D();
+	let apartCount = 0;
+	let worst = 0;
+	for (let round = 0; round < 100000; ++round) {
+		const first = createCorners();
+		const second = createCorners();
+		const direction = [random(-1, 1), random(-1, 1), random(-1, 1)];
+		const scale = random(0, 5) / Math.sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+		const offset = direction.map((value) => value * scale);
+		computeDistance(first, 8, second, 8, offset[0], offset[1], offset[2], work);
+		if (work.distance === 0) {
+			continue;
+		}
+		apartCount += 1;
+		let highest = -Infinity;
+		let lowest = Infinity;
+		for (let index = 0; index < 24; index += 3) {
+			highest = Math.max(highest, first[index] * work.normalX + first[index + 1] * work.normalY + first[index + 2] * work.normalZ);
+			lowest = Math.min(lowest, (second[index] + offset[0]) * work.normalX + (second[index + 1] + offset[1]) * work.normalY + (second[index + 2] + offset[2]) * work.normalZ);
+		}
+		worst = Math.max(worst, Math.abs(work.distance - (lowest - highest)));
+	}
+	check(apartCount > 40000, "떨어진 짝 " + apartCount);
+	check(worst < 0.000001, "틈과 거리의 차이 " + worst);
+});
+
+// 겉면에서 안으로 쏜 광선은 어느 모양이든 몫 0 으로 맞고, 밖으로 쏜 것은 맞지 않는다.
+test("raysurface", () => {
+	const pyramid = E.ConvexHull3D.makeHull([vector(-1, 1, -1), vector(1, 1, -1), vector(1, 1, 1), vector(-1, 1, 1), vector(0, -1, 0)]);
+	const geometryList = [E.Box3D.makeBox(1, 1, 1), pyramid, E.Sphere3D.create(vector(0, 0, 0), 1), E.Capsule3D.create(vector(-1, 0, 0), vector(1, 0, 0), 1)];
+	const world = createWorld();
+	const filter = new E.QueryFilter3D();
+	geometryList.forEach((geometry, index) => {
+		const shapeId = createBody(world, E.BodyType3D.static, vector(index * 10, 0, 0), geometry).shapeId;
+		const hit = world.castRayClosest(vector(index * 10, 1, 0), vector(0, -5, 0), filter);
+		check(hit !== null && hit.shapeId === shapeId && hit.fraction === 0, "안으로 " + index);
+		checkNear(toArray(hit.normal), [0, 1, 0], 1e-12, "법선 " + index);
+		check(world.castRayClosest(vector(index * 10, 1, 0), vector(0, 5, 0), filter) === null, "밖으로 " + index);
+	});
+});
+
+// 걸음 사이에 없앤 모양의 닿기 끝과 센서 나감도 다음 걸음의 사건에 한 번 든다.
+test("endevents", () => {
+	for (const isShapeOnly of [false, true]) {
+		const world = createWorld({ gravity: vector(0, 0, 0) });
+		const sensor = createBody(world, E.BodyType3D.static, vector(0, 0, 0), E.Box3D.makeBox(3, 3, 3), { shape: { isSensor: true } }).shapeId;
+		const wall = createBody(world, E.BodyType3D.static, vector(-1, 0, 0), E.Box3D.makeBox(0.5, 0.5, 0.5)).shapeId;
+		const visitor = createBody(world, E.BodyType3D.dynamic, vector(-0.001, 0, 0), E.Box3D.makeBox(0.5, 0.5, 0.5));
+		world.step(STEP, 4);
+		check(world.getContactBeginEvents().length === 1 && world.getSensorBeginEvents().length === 1, "시작");
+		if (isShapeOnly) {
+			world.destroyShape(visitor.shapeId);
+		}
+		else {
+			world.destroyBody(visitor.bodyId);
+		}
+		world.step(STEP, 4);
+		const contactEndList = world.getContactEndEvents();
+		const sensorEndList = world.getSensorEndEvents();
+		check(contactEndList.length === 1 && sensorEndList.length === 1, "끝 " + contactEndList.length + " " + sensorEndList.length);
+		check([contactEndList[0].shapeIdA, contactEndList[0].shapeIdB].includes(wall) && [contactEndList[0].shapeIdA, contactEndList[0].shapeIdB].includes(visitor.shapeId), "닿았던 짝");
+		check(sensorEndList[0].sensorShapeId === sensor && sensorEndList[0].visitorShapeId === visitor.shapeId, "나간 짝");
+		world.step(STEP, 4);
+		check(world.getContactEndEvents().length === 0 && world.getSensorEndEvents().length === 0, "한 번만");
+	}
+});
+
+// 잠든 몸의 받침을 옮기거나 거르면 깨어 떨어진다.
+test("wakesupport", () => {
+	for (const type of [E.BodyType3D.static, E.BodyType3D.kinematic]) {
+		for (const isFiltered of [false, true]) {
+			const world = createWorld();
+			const support = createBody(world, type, vector(0, -0.5, 0), E.Box3D.makeBox(5, 0.5, 5));
+			const sleeper = createBody(world, E.BodyType3D.dynamic, vector(0, 0.5, 0), E.Box3D.makeBox(0.5, 0.5, 0.5)).body;
+			for (let step = 0; step < 200; ++step) {
+				world.step(STEP, 4);
+			}
+			check(!sleeper.isAwake(), "잠듦");
+			if (isFiltered) {
+				const filter = new E.CollisionFilter3D();
+				filter.maskBits = 0;
+				world.getShape(support.shapeId).setFilter(filter);
+			}
+			else {
+				support.body.setTransform(vector(0, -50, 0), Quaternion.identity());
+			}
+			for (let step = 0; step < 60; ++step) {
+				world.step(STEP, 4);
+			}
+			check(sleeper.getPosition().y < -4, "떨어짐 " + type + " " + isFiltered + " " + sleeper.getPosition().y);
+		}
+	}
 });
 
 // 축 잠금, 중력 배율, 감쇠, 힘과 돌림힘, 운동학 몸, 거르기.

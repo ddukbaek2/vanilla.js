@@ -35,6 +35,36 @@ function readExactInteger(bigValue) {
 	return bigValue;
 }
 
+//==============================================================================
+// 노멀이 없는 지오메트리에 면의 노멀 채우기. (삼각형마다 하나, 넓이가 없는 삼각형은 0)
+//==============================================================================
+/**
+ * @param { Float32Array } positions 코너마다의 자리.
+ * @param { Float32Array } normals 채울 노멀.
+ */
+function writeFlatNormals(positions, normals) {
+	for (let offset = 0; offset < positions.length; offset += 9) {
+		const firstX = positions[offset + 3] - positions[offset];
+		const firstY = positions[offset + 4] - positions[offset + 1];
+		const firstZ = positions[offset + 5] - positions[offset + 2];
+		const secondX = positions[offset + 6] - positions[offset];
+		const secondY = positions[offset + 7] - positions[offset + 1];
+		const secondZ = positions[offset + 8] - positions[offset + 2];
+		const crossX = firstY * secondZ - firstZ * secondY;
+		const crossY = firstZ * secondX - firstX * secondZ;
+		const crossZ = firstX * secondY - firstY * secondX;
+		const length = System.Math.sqrt(crossX * crossX + crossY * crossY + crossZ * crossZ);
+		if (!(length > 0)) {
+			continue;
+		}
+		for (let corner = 0; corner < 9; corner += 3) {
+			normals[offset + corner] = crossX / length;
+			normals[offset + corner + 1] = crossY / length;
+			normals[offset + corner + 2] = crossZ / length;
+		}
+	}
+}
+
 
 //==============================================================================
 // FBX 로더. (바이너리 FBX → GL 무관 중간 표현 데이터)
@@ -512,17 +542,18 @@ export class FbxLoader extends Object {
 			outputPositions[cornerIndex * 3 + 1] = positions[originalVertexIndex * 3 + 1];
 			outputPositions[cornerIndex * 3 + 2] = positions[originalVertexIndex * 3 + 2];
 
-			const normal = normalReader(originalVertexIndex, polygonVertexPosition);
+			const polygonOrder = trianglePolygonIndices[System.Math.floor(cornerIndex / 3)];
+			const normal = normalReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
 			outputNormals[cornerIndex * 3] = normal[0];
 			outputNormals[cornerIndex * 3 + 1] = normal[1];
 			outputNormals[cornerIndex * 3 + 2] = normal[2];
 
-			const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition);
+			const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
 			outputTextureCoordinates[cornerIndex * 2] = textureCoordinate[0];
 			outputTextureCoordinates[cornerIndex * 2 + 1] = textureCoordinate[1];
 
 			if (secondUvReader !== null) {
-				const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition);
+				const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
 				outputSecondTextureCoordinates[cornerIndex * 2] = secondTextureCoordinate[0];
 				outputSecondTextureCoordinates[cornerIndex * 2 + 1] = secondTextureCoordinate[1];
 			}
@@ -530,6 +561,11 @@ export class FbxLoader extends Object {
 
 		for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
 			materialIndexPerTriangle[triangleIndex] = materialLayer(trianglePolygonIndices[triangleIndex]);
+		}
+		const normalNode = geometryNode.children.find((child) => child.name === "LayerElementNormal");
+		const normalDataNode = normalNode ? normalNode.children.find((child) => child.name === "Normals") : undefined;
+		if (!normalDataNode || normalDataNode.properties.length === 0) {
+			writeFlatNormals(outputPositions, outputNormals);
 		}
 
 		const geometry = {
@@ -554,7 +590,7 @@ export class FbxLoader extends Object {
 	 * @param { string } dataArrayName
 	 * @param { number } componentCount
 	 * @param { number } [layerOrder] 같은 이름의 레이어가 여럿일 때 파일 차례로 몇 번째 것인지. (기본 0, UV 1 은 2 번 UV)
-	 * @returns { function(number, number): number[] }
+	 * @returns { function(number, number, number): number[] } 원본 정점 번호, 폴리곤 정점 순번, 폴리곤 순번을 받아 값을 돌려준다.
 	 */
 	buildLayerReader(geometryNode, layerElementName, dataArrayName, componentCount, layerOrder = 0) {
 		const layerNode = geometryNode.children.filter((child) => child.name === layerElementName)[layerOrder];
@@ -579,13 +615,16 @@ export class FbxLoader extends Object {
 			};
 		}
 
-		return (originalVertexIndex, polygonVertexPosition) => {
+		return (originalVertexIndex, polygonVertexPosition, polygonIndex) => {
 			let mappedIndex = 0;
 			if (mappingType === "ByVertice" || mappingType === "ByVertex") {
 				mappedIndex = originalVertexIndex;
 			}
 			else if (mappingType === "ByPolygonVertex") {
 				mappedIndex = polygonVertexPosition;
+			}
+			else if (mappingType === "ByPolygon") {
+				mappedIndex = polygonIndex;
 			}
 			else if (mappingType === "AllSame") {
 				mappedIndex = 0;

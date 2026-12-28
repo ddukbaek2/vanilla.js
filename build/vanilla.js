@@ -5603,6 +5603,49 @@ function runWithFileColors(webGL2RenderingContext, source, upload, isFlipped = f
   }
 }
 __name(runWithFileColors, "runWithFileColors");
+function readStraightPixels(webGL2RenderingContext, source) {
+  const width = source.width;
+  const height = source.height;
+  const canvas = new System19.OffscreenCanvas(width, height);
+  const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+  canvasRenderingContext.drawImage(source, 0, 0);
+  const image = { width, height, data: new System19.Uint8Array(canvasRenderingContext.getImageData(0, 0, width, height).data.buffer) };
+  let isOpaque = true;
+  for (let offset = 3; isOpaque && offset < image.data.length; offset += 4) {
+    isOpaque = image.data[offset] === 255;
+  }
+  if (isOpaque || webGL2RenderingContext.isContextLost() || System19.Math.max(width, height) > webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE)) {
+    return image;
+  }
+  const settingList = [[webGL2RenderingContext.UNPACK_COLORSPACE_CONVERSION_WEBGL, webGL2RenderingContext.BROWSER_DEFAULT_WEBGL], [webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false], [webGL2RenderingContext.UNPACK_ALIGNMENT, 4], [webGL2RenderingContext.UNPACK_ROW_LENGTH, 0], [webGL2RenderingContext.UNPACK_SKIP_ROWS, 0], [webGL2RenderingContext.UNPACK_SKIP_PIXELS, 0], [webGL2RenderingContext.PACK_ALIGNMENT, 4], [webGL2RenderingContext.PACK_ROW_LENGTH, 0], [webGL2RenderingContext.PACK_SKIP_ROWS, 0], [webGL2RenderingContext.PACK_SKIP_PIXELS, 0]];
+  const previousList = settingList.map(([name]) => webGL2RenderingContext.getParameter(name));
+  const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
+  const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.READ_FRAMEBUFFER_BINDING);
+  const previousUnpackBuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.PIXEL_UNPACK_BUFFER_BINDING);
+  const previousPackBuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.PIXEL_PACK_BUFFER_BINDING);
+  const texture = webGL2RenderingContext.createTexture();
+  const framebuffer = webGL2RenderingContext.createFramebuffer();
+  try {
+    settingList.forEach(([name, value]) => webGL2RenderingContext.pixelStorei(name, value));
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_UNPACK_BUFFER, null);
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_PACK_BUFFER, null);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+    runWithFileColors(webGL2RenderingContext, source, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source));
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
+    webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.READ_FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, texture, 0);
+    webGL2RenderingContext.readPixels(0, 0, width, height, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, image.data);
+  } finally {
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, previousFramebuffer);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_UNPACK_BUFFER, previousUnpackBuffer);
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_PACK_BUFFER, previousPackBuffer);
+    settingList.forEach(([name], index) => webGL2RenderingContext.pixelStorei(name, previousList[index]));
+    webGL2RenderingContext.deleteFramebuffer(framebuffer);
+    webGL2RenderingContext.deleteTexture(texture);
+  }
+  return image;
+}
+__name(readStraightPixels, "readStraightPixels");
 var System20 = globalThis;
 var HEADER_BYTE_COUNT = 262144;
 var IMAGE_BITMAP_OPTIONS = { premultiplyAlpha: "premultiply", colorSpaceConversion: "default", imageOrientation: "from-image" };
@@ -38531,6 +38574,29 @@ function readExactInteger(bigValue) {
   return bigValue;
 }
 __name(readExactInteger, "readExactInteger");
+function writeFlatNormals(positions, normals) {
+  for (let offset = 0; offset < positions.length; offset += 9) {
+    const firstX = positions[offset + 3] - positions[offset];
+    const firstY = positions[offset + 4] - positions[offset + 1];
+    const firstZ = positions[offset + 5] - positions[offset + 2];
+    const secondX = positions[offset + 6] - positions[offset];
+    const secondY = positions[offset + 7] - positions[offset + 1];
+    const secondZ = positions[offset + 8] - positions[offset + 2];
+    const crossX = firstY * secondZ - firstZ * secondY;
+    const crossY = firstZ * secondX - firstX * secondZ;
+    const crossZ = firstX * secondY - firstY * secondX;
+    const length = System103.Math.sqrt(crossX * crossX + crossY * crossY + crossZ * crossZ);
+    if (!(length > 0)) {
+      continue;
+    }
+    for (let corner = 0; corner < 9; corner += 3) {
+      normals[offset + corner] = crossX / length;
+      normals[offset + corner + 1] = crossY / length;
+      normals[offset + corner + 2] = crossZ / length;
+    }
+  }
+}
+__name(writeFlatNormals, "writeFlatNormals");
 var FbxLoader = class _FbxLoader extends Object2 {
   static {
     __name(this, "FbxLoader");
@@ -38860,21 +38926,27 @@ var FbxLoader = class _FbxLoader extends Object2 {
       outputPositions[cornerIndex * 3] = positions[originalVertexIndex * 3];
       outputPositions[cornerIndex * 3 + 1] = positions[originalVertexIndex * 3 + 1];
       outputPositions[cornerIndex * 3 + 2] = positions[originalVertexIndex * 3 + 2];
-      const normal = normalReader(originalVertexIndex, polygonVertexPosition);
+      const polygonOrder = trianglePolygonIndices[System103.Math.floor(cornerIndex / 3)];
+      const normal = normalReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
       outputNormals[cornerIndex * 3] = normal[0];
       outputNormals[cornerIndex * 3 + 1] = normal[1];
       outputNormals[cornerIndex * 3 + 2] = normal[2];
-      const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition);
+      const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
       outputTextureCoordinates[cornerIndex * 2] = textureCoordinate[0];
       outputTextureCoordinates[cornerIndex * 2 + 1] = textureCoordinate[1];
       if (secondUvReader !== null) {
-        const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition);
+        const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
         outputSecondTextureCoordinates[cornerIndex * 2] = secondTextureCoordinate[0];
         outputSecondTextureCoordinates[cornerIndex * 2 + 1] = secondTextureCoordinate[1];
       }
     }
     for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
       materialIndexPerTriangle[triangleIndex] = materialLayer(trianglePolygonIndices[triangleIndex]);
+    }
+    const normalNode = geometryNode.children.find((child) => child.name === "LayerElementNormal");
+    const normalDataNode = normalNode ? normalNode.children.find((child) => child.name === "Normals") : void 0;
+    if (!normalDataNode || normalDataNode.properties.length === 0) {
+      writeFlatNormals(outputPositions, outputNormals);
     }
     const geometry = { positions: outputPositions, normals: outputNormals, textureCoordinates: outputTextureCoordinates, secondTextureCoordinates: outputSecondTextureCoordinates, originalVertexIndices: outputOriginalVertexIndices, materialIndexPerTriangle, cornerCount: cornerVertexIndices.length, originalVertexCount: positions.length / 3 };
     return geometry;
@@ -38901,12 +38973,14 @@ var FbxLoader = class _FbxLoader extends Object2 {
         return zeroVector;
       };
     }
-    return (originalVertexIndex, polygonVertexPosition) => {
+    return (originalVertexIndex, polygonVertexPosition, polygonIndex) => {
       let mappedIndex = 0;
       if (mappingType === "ByVertice" || mappingType === "ByVertex") {
         mappedIndex = originalVertexIndex;
       } else if (mappingType === "ByPolygonVertex") {
         mappedIndex = polygonVertexPosition;
+      } else if (mappingType === "ByPolygon") {
+        mappedIndex = polygonIndex;
       } else if (mappingType === "AllSame") {
         mappedIndex = 0;
       }
@@ -49964,14 +50038,20 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
     const contextLossCount = readContextLossCount(webGL2RenderingContext);
     this.destroy();
     const materialList = [];
-    for (const materialDescription of materialDescriptionList) {
-      const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
-      material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
-      materialList.push(material);
+    let defaultMaterial = null;
+    try {
+      for (const materialDescription of materialDescriptionList) {
+        const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
+        material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
+        materialList.push(material);
+      }
+      const defaultDescription = LitMaterial.createDefaultDescription();
+      defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
+      defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
+    } catch (error) {
+      materialList.forEach((material) => material.destroy());
+      throw error;
     }
-    const defaultDescription = LitMaterial.createDefaultDescription();
-    defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
-    const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
     const assetMaterialList = materialList.concat([defaultMaterial]);
     const constantAttributeBuffer = createConstantAttributeBuffer(webGL2RenderingContext);
     let bufferByteCount = CONSTANT_ATTRIBUTE_BYTE_COUNT;
@@ -51998,7 +52078,8 @@ var POINT_LIGHT_PAGE_SIZE = LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS / 2;
 var POINT_LIGHT_FLOAT_COUNT = 16;
 var POINT_LIGHT_INDEX_SCALE = 4096;
 var POINT_LIGHT_INDEX_NONE = 4095;
-var POINT_LIGHT_RECORD_MAXIMUM = 16;
+var POINT_LIGHT_RECORD_LIMIT = 16;
+var POINT_LIGHT_DROPPED_MAXIMUM = 1024;
 var POINT_LIGHT_REACH_SCALE = 1.001;
 var POINT_LIGHT_REACH_MARGIN = 1e-3;
 var POINT_LIGHT_UNREACHED_WINDOW = 1e-4;
@@ -52120,12 +52201,18 @@ var PointLightList = class {
   }
   #webGL2RenderingContext;
   #recordTable;
+  #recordLimit;
+  #droppedIds;
+  #readSerial;
   #boundRecord;
   #serial;
   #blockValues;
   constructor(webGL2RenderingContext) {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#recordTable = new System128.Map();
+    this.#recordLimit = POINT_LIGHT_RECORD_LIMIT;
+    this.#droppedIds = new System128.Set();
+    this.#readSerial = 0;
     this.#boundRecord = null;
     this.#serial = 0;
     this.#blockValues = null;
@@ -52135,6 +52222,7 @@ var PointLightList = class {
       this.#deleteBuffers(record);
     }
     this.#recordTable.clear();
+    this.#droppedIds.clear();
     this.#boundRecord = null;
   }
   forgetBinding() {
@@ -52143,14 +52231,12 @@ var PointLightList = class {
   readRecord(lightEnvironment, renderOrigin, shadowLights) {
     let record = this.#recordTable.get(lightEnvironment.getId());
     if (record === void 0) {
-      if (this.#recordTable.size >= POINT_LIGHT_RECORD_MAXIMUM) {
-        const [oldestId, oldestRecord] = this.#recordTable.entries().next().value;
-        this.#deleteBuffers(oldestRecord);
-        this.#recordTable.delete(oldestId);
-      }
-      record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System128.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0 };
+      this.#reserveRecord(lightEnvironment.getId());
+      record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System128.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0, readSerial: 0 };
       this.#recordTable.set(lightEnvironment.getId(), record);
     }
+    this.#readSerial += 1;
+    record.readSerial = this.#readSerial;
     const pointLights = lightEnvironment.getPointLights();
     const shadowSlotCount = shadowLights !== null ? shadowLights.length : 0;
     let isSame = record.pointLights === pointLights && record.shadowSlots.length === shadowSlotCount;
@@ -52197,6 +52283,28 @@ var PointLightList = class {
     this.#serial += 1;
     record.serial = this.#serial;
     return record;
+  }
+  #reserveRecord(lightEnvironmentId) {
+    if (this.#droppedIds.delete(lightEnvironmentId)) {
+      this.#recordLimit = System128.Math.max(this.#recordLimit, this.#recordTable.size * 2);
+    }
+    if (this.#recordTable.size < this.#recordLimit) {
+      return;
+    }
+    let oldestId = -1;
+    let oldestRecord = null;
+    for (const [id, record] of this.#recordTable) {
+      if (oldestRecord === null || record.readSerial < oldestRecord.readSerial) {
+        oldestId = id;
+        oldestRecord = record;
+      }
+    }
+    this.#deleteBuffers(oldestRecord);
+    this.#recordTable.delete(oldestId);
+    this.#droppedIds.add(oldestId);
+    if (this.#droppedIds.size > POINT_LIGHT_DROPPED_MAXIMUM) {
+      this.#droppedIds.delete(this.#droppedIds.values().next().value);
+    }
   }
   bind(record) {
     if (this.#boundRecord === record && record.uploadedSerial === record.serial) {
@@ -84303,6 +84411,10 @@ function readFractalNoise(x, z, seed) {
   return sum / amplitudeSum;
 }
 __name(readFractalNoise, "readFractalNoise");
+function isStorableHeight(height) {
+  return System205.Number.isFinite(System205.Math.fround(height));
+}
+__name(isStorableHeight, "isStorableHeight");
 function readBrush(brush) {
   const strength = brush.strength !== void 0 ? brush.strength : 1;
   const falloff = brush.falloff !== void 0 ? brush.falloff : 0.5;
@@ -84379,7 +84491,7 @@ var TerrainData = class _TerrainData extends Object {
     return new _TerrainData({ resolution, width, depth, layerCount, weightResolution });
   }
   static createFromHeightSamples(samples, sampleWidth, sampleHeight, sampleMaximum, minimumHeight, maximumHeight, options = {}) {
-    if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !System205.Number.isFinite(minimumHeight) || !System205.Number.isFinite(maximumHeight)) {
+    if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !isStorableHeight(minimumHeight) || !isStorableHeight(maximumHeight)) {
       return null;
     }
     const terrainData = _TerrainData.create(options);
@@ -84400,7 +84512,11 @@ var TerrainData = class _TerrainData extends Object {
         const offset = sampleRow * sampleWidth + sampleColumn;
         const top = samples[offset] * (1 - blendX) + samples[offset + 1] * blendX;
         const bottom = samples[offset + sampleWidth] * (1 - blendX) + samples[offset + sampleWidth + 1] * blendX;
-        heights[row * resolution + column] = minimumHeight + (top * (1 - blendZ) + bottom * blendZ) * scale;
+        const height = minimumHeight + (top * (1 - blendZ) + bottom * blendZ) * scale;
+        if (!isStorableHeight(height)) {
+          return null;
+        }
+        heights[row * resolution + column] = height;
       }
     }
     return terrainData;
@@ -84492,7 +84608,7 @@ var TerrainData = class _TerrainData extends Object {
   }
   setHeight(column, row, height) {
     const resolution = this.#resolution;
-    if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !System205.Number.isFinite(height)) {
+    if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !isStorableHeight(height)) {
       return null;
     }
     this.#heights[row * resolution + column] = height;
@@ -84509,6 +84625,11 @@ var TerrainData = class _TerrainData extends Object {
   writeHeights(region, heights) {
     if (!this.isRegionInside(region, this.#resolution) || heights.length < region.columnCount * region.rowCount) {
       return null;
+    }
+    for (let index = 0; index < region.columnCount * region.rowCount; ++index) {
+      if (!isStorableHeight(heights[index])) {
+        return null;
+      }
     }
     for (let row = 0; row < region.rowCount; ++row) {
       const offset = (region.row + row) * this.#resolution + region.column;
@@ -84824,7 +84945,7 @@ var TerrainData = class _TerrainData extends Object {
   }
   levelHeights(brush, targetHeight) {
     const values = readBrush(brush);
-    if (values === null || !System205.Number.isFinite(targetHeight)) {
+    if (values === null || !isStorableHeight(targetHeight)) {
       return null;
     }
     const strength = clampUnit2(values.strength);
@@ -84908,7 +85029,10 @@ var TerrainData = class _TerrainData extends Object {
         const mask = readBrushMask(values, column * cellWidth - values.x, row * cellDepth - values.z);
         if (mask > 0) {
           const index = row * resolution + column;
-          this.#heights[index] = readNextHeight(this.#heights[index], mask, column, row);
+          const nextHeight = readNextHeight(this.#heights[index], mask, column, row);
+          if (isStorableHeight(nextHeight)) {
+            this.#heights[index] = nextHeight;
+          }
         }
       }
     }
@@ -84942,6 +85066,7 @@ var FOLIAGE_MAXIMUM_LEVELS = 8;
 var FOLIAGE_VALUE_COUNT = 12;
 var COORDINATE_LIMIT = 1e6;
 var SCALE_LIMIT = 1e3;
+var MINIMUM_HEIGHT_SCALE = System206.Math.fround(5e-5);
 var CELL_SIZE_LIMIT = 4096;
 var CELL_INDEX_OFFSET = 1048576;
 var CELL_INDEX_STRIDE = 2097152;
@@ -85100,7 +85225,7 @@ function createValues(position, rotation, widthScale, heightScale, tint) {
   if (System206.Math.abs(position[0]) > COORDINATE_LIMIT || System206.Math.abs(position[1]) > COORDINATE_LIMIT || System206.Math.abs(position[2]) > COORDINATE_LIMIT) {
     return null;
   }
-  if (!(widthScale >= 1e-3 && widthScale <= SCALE_LIMIT && heightScale >= 5e-5 && heightScale <= SCALE_LIMIT * 2)) {
+  if (!(widthScale >= 1e-3 && widthScale <= SCALE_LIMIT && heightScale >= MINIMUM_HEIGHT_SCALE && heightScale <= SCALE_LIMIT * 2)) {
     return null;
   }
   const length = System206.Math.sqrt(rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2] + rotation[3] * rotation[3]);
@@ -85239,6 +85364,7 @@ var FoliageData = class _FoliageData extends Object {
   #cellTable = new System206.Map();
   #nextId = 1;
   #generation = 1;
+  #cellSerial = 0;
   constructor(cellSize) {
     super();
     this.#identity = nextIdentity;
@@ -85910,7 +86036,8 @@ var FoliageData = class _FoliageData extends Object {
     cell.type.count += ids.length - previousIds.length;
     cell.ids = ids;
     cell.values = values.subarray(0, ids.length * FOLIAGE_VALUE_COUNT);
-    cell.generation = this.#generation;
+    this.#cellSerial += 1;
+    cell.generation = this.#cellSerial;
     if (ids.length === 0) {
       cell.type.cells.delete(cell.key);
       cell.type.cellList = null;
@@ -89308,7 +89435,7 @@ function resampleTerrainImage(image, size) {
   return result;
 }
 __name(resampleTerrainImage, "resampleTerrainImage");
-function readImage(image) {
+function readImage(webGL2RenderingContext, image) {
   if (image === null || image === void 0 || !(image.width > 0) || !(image.height > 0)) {
     return null;
   }
@@ -89316,10 +89443,7 @@ function readImage(image) {
     const data = new System211.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
     return data.length === image.width * image.height * 4 ? { width: image.width, height: image.height, data } : null;
   }
-  const canvas = new System211.OffscreenCanvas(image.width, image.height);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.drawImage(image, 0, 0);
-  return { width: image.width, height: image.height, data: new System211.Uint8Array(context.getImageData(0, 0, image.width, image.height).data.buffer) };
+  return readStraightPixels(webGL2RenderingContext, image);
 }
 __name(readImage, "readImage");
 var TerrainLayerSet = class extends Object2 {
@@ -89417,8 +89541,9 @@ var TerrainLayerSet = class extends Object2 {
     if (this.#layerList[index] === void 0) {
       return;
     }
-    const colorImage = readImage(baseColorImage);
-    const redImage = readImage(heightImage);
+    const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+    const colorImage = readImage(webGL2RenderingContext, baseColorImage);
+    const redImage = readImage(webGL2RenderingContext, heightImage);
     const size = this.#textureSize;
     const texels = new System211.Uint8Array(size * size * 4).fill(255);
     const colors = colorImage !== null ? resampleTerrainImage(colorImage, size) : null;
@@ -89439,8 +89564,9 @@ var TerrainLayerSet = class extends Object2 {
     if (this.#layerList[index] === void 0) {
       return;
     }
-    const slopeImage = readImage(normalImage);
-    const surfaceImage = readImage(occlusionRoughnessImage);
+    const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+    const slopeImage = readImage(webGL2RenderingContext, normalImage);
+    const surfaceImage = readImage(webGL2RenderingContext, occlusionRoughnessImage);
     const size = this.#textureSize;
     const texels = new System211.Uint8Array(size * size * 4).fill(255);
     const normals = slopeImage !== null ? resampleTerrainImage(slopeImage, size) : null;
@@ -92563,6 +92689,7 @@ var System220 = globalThis;
 var MAXIMUM_DISTANCE_ITERATIONS = 48;
 var MAXIMUM_CAST_ITERATIONS = 48;
 var CAST_TOLERANCE = 1e-7;
+var FLAT_TETRAHEDRON_TOLERANCE = 1e-28;
 var MOVER_APPROACH = 1e-6;
 var TETRAHEDRON_FACES = [0, 1, 2, 3, 0, 2, 3, 1, 0, 3, 1, 2, 1, 3, 2, 0];
 var DistanceWork3D = class extends Object2 {
@@ -92654,7 +92781,7 @@ function computeTriangleBarycentric(aX, aY, aZ, bX, bY, bZ, cX, cY, cZ, target) 
   target[0] = 1 - target[1] - target[2];
 }
 __name(computeTriangleBarycentric, "computeTriangleBarycentric");
-function reduceSimplex(work) {
+function reduceSimplex(work, largestSquared) {
   const points = work.points;
   if (work.count === 1) {
     work.weights[0] = 1;
@@ -92708,7 +92835,8 @@ function reduceSimplex(work) {
     const normalZ = (bX - aX) * (cY - aY) - (bY - aY) * (cX - aX);
     const originSide = -(normalX * aX + normalY * aY + normalZ * aZ);
     const oppositeSide = normalX * (points[opposite * 3] - aX) + normalY * (points[opposite * 3 + 1] - aY) + normalZ * (points[opposite * 3 + 2] - aZ);
-    if (originSide * oppositeSide > 0) {
+    const isFlat = oppositeSide * oppositeSide <= FLAT_TETRAHEDRON_TOLERANCE * largestSquared * (normalX * normalX + normalY * normalY + normalZ * normalZ);
+    if (!isFlat && originSide * oppositeSide > 0) {
       continue;
     }
     computeTriangleBarycentric(aX, aY, aZ, bX, bY, bZ, cX, cY, cZ, work.barycentric);
@@ -92805,7 +92933,7 @@ function computeDistance(verticesA, vertexCountA, verticesB, vertexCountB, offse
     work.points[base + 2] = newZ;
     work.count = slot + 1;
     largestSquared = System220.Math.max(largestSquared, newX * newX + newY * newY + newZ * newZ);
-    reduceSimplex(work);
+    reduceSimplex(work, largestSquared);
     if (work.count === 4) {
       isOverlapped = true;
       break;
@@ -92818,9 +92946,13 @@ function computeDistance(verticesA, vertexCountA, verticesB, vertexCountB, offse
       closestY += work.weights[index] * work.points[index * 3 + 1];
       closestZ += work.weights[index] * work.points[index * 3 + 2];
     }
+    const previousSquared = closestSquared;
     closestSquared = closestX * closestX + closestY * closestY + closestZ * closestZ;
     if (closestSquared <= 1e-22 * largestSquared) {
       isOverlapped = true;
+      break;
+    }
+    if (iteration > 0 && closestSquared >= previousSquared) {
       break;
     }
     supportA = findSupport(verticesA, vertexCountA, -closestX, -closestY, -closestZ);
@@ -97226,7 +97358,7 @@ function rayCastShape(data, originX, originY, originZ, translationX, translation
       if (numerator < 0) {
         return false;
       }
-    } else if (denominator < 0 && numerator < lower * denominator) {
+    } else if (denominator < 0 && (numerator < lower * denominator || numerator === 0 && hitFace < 0)) {
       lower = numerator / denominator;
       hitFace = face;
     } else if (denominator > 0 && numerator < upper * denominator) {
@@ -97239,6 +97371,7 @@ function rayCastShape(data, originX, originY, originZ, translationX, translation
   if (hitFace < 0) {
     return false;
   }
+  lower = System228.Math.max(0, lower);
   writeHit(work, lower, originX + lower * translationX, originY + lower * translationY, originZ + lower * translationZ, shape.normals[hitFace * 3], shape.normals[hitFace * 3 + 1], shape.normals[hitFace * 3 + 2]);
   return true;
 }
@@ -97962,9 +98095,11 @@ var WorldState3D = class extends Object2 {
     this.matrix = new System229.Float64Array(9);
     this.contactBeginEventList = [];
     this.contactEndEventList = [];
+    this.pendingContactEndEventList = [];
     this.contactHitEventList = [];
     this.sensorBeginEventList = [];
     this.sensorEndEventList = [];
+    this.pendingSensorEndEventList = [];
     this.fixedStepper = new FixedStepper(1 / 60, 5);
     this.subStepCount = 4;
     this.interpolationAlpha = 1;
@@ -98671,10 +98806,8 @@ var PhysicsWorld3D = class extends Object2 {
   step(timeStep, subStepCount) {
     const state = this.getState();
     state.contactBeginEventList = [];
-    state.contactEndEventList = [];
     state.contactHitEventList = [];
     state.sensorBeginEventList = [];
-    state.sensorEndEventList = [];
     for (const data of state.bodyDataList) {
       if (data !== null) {
         savePreviousTransform(data);
@@ -98683,6 +98816,10 @@ var PhysicsWorld3D = class extends Object2 {
     this.applyPendingChanges();
     this.updatePairs();
     this.collide();
+    state.contactEndEventList = state.pendingContactEndEventList;
+    state.sensorEndEventList = state.pendingSensorEndEventList;
+    state.pendingContactEndEventList = [];
+    state.pendingSensorEndEventList = [];
     if (!(timeStep > 0) || !isUsableNumber(timeStep) || !isUsableNumber(1 / timeStep)) {
       return;
     }
@@ -98731,6 +98868,8 @@ var PhysicsWorld3D = class extends Object2 {
         if (contact.isAlive && (contact.shapeIndexA === shapeIndex || contact.shapeIndexB === shapeIndex)) {
           const shouldCollide = this.shouldShapesCollide(contact.shapeIndexA, contact.shapeIndexB);
           if (!shouldCollide) {
+            this.wakeBodyIndex(contact.bodyIndexA);
+            this.wakeBodyIndex(contact.bodyIndexB);
             this.destroyContact(contactIndex);
           }
         }
@@ -98741,7 +98880,8 @@ var PhysicsWorld3D = class extends Object2 {
   }
   synchronizeTransformChanges() {
     const state = this.getState();
-    for (const data of state.bodyDataList) {
+    for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
+      const data = state.bodyDataList[bodyIndex];
       if (data === null || !data.isTransformDirty) {
         continue;
       }
@@ -98751,6 +98891,12 @@ var PhysicsWorld3D = class extends Object2 {
         const shapeIndex = shapeId.getIndex();
         moveShape(state.shapeDataList[shapeIndex], data.positionX, data.positionY, data.positionZ, data.matrix);
         this.synchronizeProxy(shapeIndex, true);
+      }
+      for (const contact of state.contactList) {
+        if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === bodyIndex || contact.bodyIndexB === bodyIndex)) {
+          this.wakeBodyIndex(contact.bodyIndexA);
+          this.wakeBodyIndex(contact.bodyIndexB);
+        }
       }
     }
   }
@@ -98896,12 +99042,12 @@ var PhysicsWorld3D = class extends Object2 {
       const sensorShape = shapeA.isSensor ? shapeA : shapeB;
       const visitorShape = shapeA.isSensor ? shapeB : shapeA;
       if (visitorShape.enableSensorEvents) {
-        state.sensorEndEventList.push(new SensorEvent3D(sensorShape.id, visitorShape.id));
+        state.pendingSensorEndEventList.push(new SensorEvent3D(sensorShape.id, visitorShape.id));
       }
       return;
     }
     if (shapeA.enableContactEvents || shapeB.enableContactEvents) {
-      state.contactEndEventList.push(new ContactEvent3D(shapeA.id, shapeB.id));
+      state.pendingContactEndEventList.push(new ContactEvent3D(shapeA.id, shapeB.id));
     }
   }
   collide() {
@@ -101163,6 +101309,7 @@ function computeSegmentAmount(x, z, startX, startZ, endX, endZ) {
 }
 __name(computeSegmentAmount, "computeSegmentAmount");
 var System235 = globalThis;
+var STRAIGHT_FUNNEL_SINE = 1e-6;
 var POLYGON_RANGE = 65536;
 var TILE_LIMIT = 1048576;
 var NavigationQueryFilter3D = class extends Object2 {
@@ -101617,6 +101764,12 @@ function turn(originX, originZ, firstX, firstZ, secondX, secondZ) {
   return (firstX - originX) * (secondZ - originZ) - (firstZ - originZ) * (secondX - originX);
 }
 __name(turn, "turn");
+function isStraightFunnel(sideX, sideZ, newX, newZ, otherX, otherZ) {
+  const away = newX * otherX + newZ * otherZ;
+  const cross = newX * otherZ - newZ * otherX;
+  return away < 0 && newX * sideX + newZ * sideZ > 0 && System235.Math.abs(cross) <= STRAIGHT_FUNNEL_SINE * -away;
+}
+__name(isStraightFunnel, "isStraightFunnel");
 function pullString(corridor, start, end) {
   const pointList = [];
   const portals = corridor.portalList;
@@ -101663,7 +101816,7 @@ function pullString(corridor, start, end) {
       const newLeftZ = isLast ? goalZ : portals[index * 6 + 5];
       let cornerSide = 0;
       if (turn(apexX, apexZ, rightX, rightZ, newRightX, newRightZ) >= 0) {
-        if (apexX === rightX && apexZ === rightZ || turn(apexX, apexZ, leftX, leftZ, newRightX, newRightZ) < 0) {
+        if (apexX === rightX && apexZ === rightZ || turn(apexX, apexZ, leftX, leftZ, newRightX, newRightZ) < 0 || isStraightFunnel(rightX - apexX, rightZ - apexZ, newRightX - apexX, newRightZ - apexZ, leftX - apexX, leftZ - apexZ)) {
           rightX = newRightX;
           rightY = newRightY;
           rightZ = newRightZ;
@@ -101673,7 +101826,7 @@ function pullString(corridor, start, end) {
         }
       }
       if (cornerSide === 0 && turn(apexX, apexZ, leftX, leftZ, newLeftX, newLeftZ) <= 0) {
-        if (apexX === leftX && apexZ === leftZ || turn(apexX, apexZ, rightX, rightZ, newLeftX, newLeftZ) > 0) {
+        if (apexX === leftX && apexZ === leftZ || turn(apexX, apexZ, rightX, rightZ, newLeftX, newLeftZ) > 0 || isStraightFunnel(leftX - apexX, leftZ - apexZ, newLeftX - apexX, newLeftZ - apexZ, rightX - apexX, rightZ - apexZ)) {
           leftX = newLeftX;
           leftY = newLeftY;
           leftZ = newLeftZ;
@@ -101766,6 +101919,8 @@ function castRay(mesh, start, endX, endZ, filter) {
   const travel = System235.Math.sqrt((endX - startX) * (endX - startX) + (endZ - startZ) * (endZ - startZ));
   const amountTolerance = travel > 0 ? tolerance / travel : 0;
   const branchList = [];
+  const aroundList = [];
+  let blocked = null;
   let branchFraction = 0;
   let reference = start.polygon;
   let fraction = 0;
@@ -101801,14 +101956,16 @@ function castRay(mesh, start, endX, endZ, filter) {
     fraction = System235.Math.max(fraction, exitAmount);
     if (fraction > branchFraction + amountTolerance) {
       branchList.length = 0;
+      blocked = null;
       branchFraction = fraction;
     }
     const pointX = startX + (endX - startX) * fraction;
     const pointZ = startZ + (endZ - startZ) * fraction;
+    const isAround = blocked !== null && aroundList.includes(reference);
     let next = 0;
     let blockedEdge = -1;
     for (let order = 0; order < edgeList.length; ++order) {
-      if (amountList[order] > exitAmount + amountTolerance) {
+      if (isAround || amountList[order] > exitAmount + amountTolerance) {
         continue;
       }
       const edge = edgeList[order];
@@ -101817,7 +101974,7 @@ function castRay(mesh, start, endX, endZ, filter) {
       }
       collectCrossings(mesh, tile, polygon, edge, pointX, pointZ, tolerance, filter, result.polygonList, branchList);
     }
-    if (branchList.length === 0) {
+    if (branchList.length === 0 && !isAround) {
       for (let edge = data.polygonStarts[polygon]; edge < data.polygonStarts[polygon + 1]; ++edge) {
         const from = data.polygonVertices[edge] * 3;
         const to = data.polygonVertices[tile.getNextIndex(polygon, edge)] * 3;
@@ -101831,6 +101988,28 @@ function castRay(mesh, start, endX, endZ, filter) {
         }
       }
     }
+    if (branchList.length === 0 && blocked === null) {
+      const from = data.polygonVertices[blockedEdge] * 3;
+      const to = data.polygonVertices[tile.getNextIndex(polygon, blockedEdge)] * 3;
+      const edgeX = vertices[to] - vertices[from];
+      const edgeZ = vertices[to + 2] - vertices[from + 2];
+      const edgeLength = System235.Math.sqrt(edgeX * edgeX + edgeZ * edgeZ);
+      blocked = { polygon: reference, normalX: -edgeZ / edgeLength, normalZ: edgeX / edgeLength };
+    }
+    if (blocked !== null) {
+      for (let edge = data.polygonStarts[polygon]; edge < data.polygonStarts[polygon + 1]; ++edge) {
+        const from = data.polygonVertices[edge] * 3;
+        const to = data.polygonVertices[tile.getNextIndex(polygon, edge)] * 3;
+        const edgeX = vertices[to] - vertices[from];
+        const edgeZ = vertices[to + 2] - vertices[from + 2];
+        const side = edgeX * (pointZ - vertices[from + 2]) - edgeZ * (pointX - vertices[from]);
+        if (System235.Math.abs(side) <= tolerance * System235.Math.sqrt(edgeX * edgeX + edgeZ * edgeZ)) {
+          const count = branchList.length;
+          collectCrossings(mesh, tile, polygon, edge, pointX, pointZ, tolerance, filter, result.polygonList, branchList);
+          aroundList.push(...branchList.slice(count));
+        }
+      }
+    }
     while (next === 0 && branchList.length > 0) {
       const target = branchList.pop();
       if (!result.polygonList.includes(target)) {
@@ -101838,15 +102017,11 @@ function castRay(mesh, start, endX, endZ, filter) {
       }
     }
     if (next === 0) {
-      const from = data.polygonVertices[blockedEdge] * 3;
-      const to = data.polygonVertices[tile.getNextIndex(polygon, blockedEdge)] * 3;
-      const edgeX = vertices[to] - vertices[from];
-      const edgeZ = vertices[to + 2] - vertices[from + 2];
-      const edgeLength = System235.Math.sqrt(edgeX * edgeX + edgeZ * edgeZ);
       result.isHit = true;
       result.fraction = fraction;
-      result.normalX = -edgeZ / edgeLength;
-      result.normalZ = edgeX / edgeLength;
+      result.polygon = blocked.polygon;
+      result.normalX = blocked.normalX;
+      result.normalZ = blocked.normalZ;
       return result;
     }
     reference = next;
@@ -106081,6 +106256,13 @@ function steerAgent(mesh, agent, timeStep) {
     if (distance > reach || corner.linkId !== 0 || index + 1 >= cornerList.length) {
       break;
     }
+    if (distance > 1e-3) {
+      const next = cornerList[index + 1].position;
+      const sight = castRay(mesh, new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon), next.x, next.z, agent.filter);
+      if (sight.isHit) {
+        break;
+      }
+    }
     index += 1;
   }
   agent.nextCorner = cornerList[index].position;
@@ -109530,6 +109712,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   #screenOutlinedList;
   #lightTable;
   #textureTable;
+  #toonMaterial;
   #environmentKey;
   #responseVersion;
   constructor(renderer) {
@@ -109541,6 +109724,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     this.#screenOutlinedList = [];
     this.#lightTable = new System256.Map();
     this.#textureTable = new System256.Map();
+    this.#toonMaterial = null;
     this.#environmentKey = -1;
     this.#responseVersion = -1;
   }
@@ -109568,11 +109752,11 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   }
   static async loadForSkinnedModel(renderer, arrayBuffer) {
     const materialSet = await _MtoonMaterialSet.load(renderer, arrayBuffer, readGlbDrawableRanges(arrayBuffer, renderer.getColorSpace()));
-    const toonMaterial = new ToonMaterial({ name: "mtoon" });
+    materialSet.#toonMaterial = new ToonMaterial({ name: "mtoon" });
     for (const drawOptions of materialSet.#drawOptionsList) {
       delete drawOptions.indexStart;
       delete drawOptions.indexCount;
-      drawOptions.material = toonMaterial;
+      drawOptions.material = materialSet.#toonMaterial;
     }
     return materialSet;
   }
@@ -109816,6 +110000,10 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
       this.#renderer.deleteTexture(texture);
     }
     this.#textureTable.clear();
+    if (this.#toonMaterial !== null) {
+      this.#renderer.deleteMaterial(this.#toonMaterial);
+      this.#toonMaterial = null;
+    }
     this.#lightTable.clear();
     this.#drawOptionsList = [];
     this.#scrolledList = [];
@@ -109885,16 +110073,13 @@ function decodeImageBytes(bytes) {
   return decodeStraightImage(new System257.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 __name(decodeImageBytes, "decodeImageBytes");
-async function readFacePixels(bytes) {
+async function readFacePixels(webGL2RenderingContext, bytes) {
   if (isHdrFile(bytes)) {
     const hdrImage = HdrImage.decode(bytes);
     return { size: hdrImage.getWidth(), data: hdrImage.getData() };
   }
   const image = await decodeImageBytes(bytes);
-  const canvas = new System257.OffscreenCanvas(image.width, image.height);
-  const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
-  canvasRenderingContext.drawImage(image, 0, 0);
-  const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
+  const pixels = readStraightPixels(webGL2RenderingContext, image).data;
   const data = new System257.Float32Array(pixels.length);
   for (let index = 0; index < pixels.length; ++index) {
     const value = pixels[index] * BYTE_SCALE;
@@ -110045,11 +110230,13 @@ var Scene3D = class _Scene3D extends Object2 {
   #isProbeDirty;
   #textureTable;
   #materialTable;
+  #retiredTextureEntryList;
   #toonMaterialTable;
   #modelTable;
   #fieldDataTable;
   #meshTable;
   #meshMaterialTable;
+  #loadingSourceSet;
   #recordList;
   #recordTable;
   #recordSerial;
@@ -110144,7 +110331,7 @@ var Scene3D = class _Scene3D extends Object2 {
     scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
     scene.#recordTable = new System257.Map(scene.#recordList.map((record) => [record.data.name, record]));
     try {
-      await scene.#enqueue((serial) => scene.#buildResources(serial));
+      await scene.#enqueue((serial) => scene.#buildResources(serial, false));
     } catch (error) {
       scene.destroy();
       throw error;
@@ -110208,6 +110395,11 @@ var Scene3D = class _Scene3D extends Object2 {
       return;
     }
     this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+    for (const dataEntry of System257.Array.from(this.#fieldDataTable.values())) {
+      if (dataEntry.count <= 0 && joinScenePath("", dataEntry.file) === key) {
+        this.#fieldDataTable.delete(dataEntry.key);
+      }
+    }
     if (nextBytes === void 0) {
       this.#givenFileTable.delete(key);
       return;
@@ -110334,6 +110526,7 @@ var Scene3D = class _Scene3D extends Object2 {
       } catch (error) {
         if (error !== STALE_TASK && this.#readList("materials").includes(nextMaterial)) {
           this.#data.materials = previousMaterial !== void 0 ? this.#readList("materials").map((material) => material === nextMaterial ? previousMaterial : material) : this.#readList("materials").filter((material) => material !== nextMaterial);
+          await this.#syncMaterial(nextMaterial.name, serial);
         }
         throw error;
       } finally {
@@ -111222,6 +111415,9 @@ ${isLoop}`;
           modelEntry.bytes = null;
         }
         this.#pendingTaskCount -= 1;
+        if (this.#pendingTaskCount === 0) {
+          this.#releaseRetiredTextures();
+        }
       }
     });
     this.#taskPromise = promise.catch(() => {
@@ -111328,9 +111524,11 @@ ${isLoop}`;
     this.#isProbeDirty = false;
     this.#textureTable = new System257.Map();
     this.#materialTable = new System257.Map();
+    this.#retiredTextureEntryList = [];
     this.#toonMaterialTable = new System257.Map();
     this.#modelTable = new System257.Map();
     this.#meshTable = new System257.Map();
+    this.#loadingSourceSet = new System257.Set();
     this.#meshMaterialTable = new System257.Map();
     this.#isLayoutDirty = true;
     this.#casterBounds = null;
@@ -111342,7 +111540,17 @@ ${isLoop}`;
       view.setRenderer(this.#renderer);
     }
   }
-  async #buildResources(serial) {
+  async #buildResources(serial, isRestored) {
+    const build = __name(async (label, task) => {
+      try {
+        await task();
+      } catch (error) {
+        if (!isRestored || error === STALE_TASK) {
+          throw error;
+        }
+        System257.console.error(`Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 ${label} \uC744(\uB97C) \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
+      }
+    }, "build");
     const environment = this.#readSection(SceneSection3D.environment);
     this.#stalePrefabFileSet.forEach((file) => this.#forgetPrefab(file));
     this.#stalePrefabFileSet.clear();
@@ -111351,11 +111559,11 @@ ${isLoop}`;
       for (const section of System257.Object.values(SceneSection3D)) {
         this.#applySection(section);
         if (this.#isSectionLoadNeeded(section)) {
-          await this.#loadSection(section, serial);
+          await build(`\uAD6C\uC5ED ${section}`, () => this.#loadSection(section, serial));
         }
       }
       for (const record of this.#recordList.slice()) {
-        await this.#syncObjects([record], serial);
+        await build(`\uBB3C\uCCB4 "${record.data.name}"`, () => this.#syncObjects([record], serial));
       }
     } finally {
       this.#fetchedFileTable.clear();
@@ -111373,6 +111581,9 @@ ${isLoop}`;
     this.#queue.setScreenOutline(null);
     for (const record of this.#recordList) {
       this.#releaseRecordSource(record);
+    }
+    for (const source of System257.Array.from(this.#loadingSourceSet)) {
+      this.#releaseSource(source);
     }
     for (const name of System257.Array.from(this.#materialTable.keys())) {
       this.#deleteMaterialEntry(name);
@@ -111409,7 +111620,7 @@ ${isLoop}`;
     }
     this.#isContextLost = false;
     this.#createRenderer();
-    this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
+    this.#enqueue((serial) => this.#buildResources(serial, true)).catch((error) => {
       System257.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
     });
   }
@@ -111603,7 +111814,7 @@ ${isLoop}`;
     }
     const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
     const bytes = await this.#readBytes(settings.file);
-    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System257.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System257.TextDecoder().decode(bytes)) : readStripColorLookup(readStraightPixels(this.#webGL2RenderingContext, await decodeImageBytes(bytes)), { isBottomUp: settings.isBottomUp === true });
     this.#checkSerial(serial);
     this.#colorLookupFile = { key, lookup };
     this.#deletePostProcess();
@@ -111660,7 +111871,7 @@ ${isLoop}`;
       if (isGiven(faceFiles)) {
         faceList = [];
         for (const file of faceFiles) {
-          faceList.push(await readFacePixels(await this.#readBytes(file)));
+          faceList.push(await readFacePixels(this.#webGL2RenderingContext, await this.#readBytes(file)));
         }
       }
       probeList.push({ settings, faceList });
@@ -111749,7 +111960,13 @@ ${isLoop}`;
       return;
     }
     this.#materialTable.delete(name);
-    materialEntry.textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+    this.#retiredTextureEntryList.push(...materialEntry.textureEntryList);
+    if (this.#pendingTaskCount === 0) {
+      this.#releaseRetiredTextures();
+    }
+  }
+  #releaseRetiredTextures() {
+    this.#retiredTextureEntryList.splice(0).forEach((textureEntry) => this.#releaseTexture(textureEntry));
   }
   async #readMaterialOptions(name, modelEntry, drawable, serial) {
     const materialEntry = await this.#readMaterialEntry(name, serial);
@@ -111879,6 +112096,7 @@ ${isLoop}`;
           throw new System257.Error(`Scene3D: \uBAA8\uD615 ${file} \uC758 \uD230 \uC7AC\uC9C8\uC744 \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
         }
         this.#checkSerial(serial, () => {
+          mtoonSet.destroy();
           source.destroy();
         });
       }
@@ -112081,6 +112299,7 @@ ${isLoop}`;
           loadedList.push(await this.#loadObject(record, serial));
         }
       }
+      this.#checkSerial(serial);
       this.#checkPartNames(loadedList);
     } catch (error) {
       if (error !== STALE_TASK) {
@@ -112118,6 +112337,7 @@ ${isLoop}`;
       if (source !== null) {
         const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
         System257.Object.assign(record, source, { appliedClipName: null });
+        this.#loadingSourceSet.delete(source);
         this.#releaseSource(previousSource);
         this.#refreshClip(record);
       }
@@ -112269,6 +112489,7 @@ ${isLoop}`;
     });
   }
   async #loadObject(record, serial) {
+    this.#checkSerial(serial);
     const data = record.data;
     const sourceKey = this.#readSourceKey(record);
     let nextSource = null;
@@ -112276,6 +112497,7 @@ ${isLoop}`;
       nextSource = { sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false };
       if (sourceKey.startsWith("model:")) {
         nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), data.isMtoonFollowed === true, serial);
+        this.#checkSerial(serial);
         nextSource.model = nextSource.modelEntry.source.createInstance();
         nextSource.restBounds = nextSource.modelEntry.restBounds;
       } else if (sourceKey.startsWith("terrain:")) {
@@ -112287,6 +112509,7 @@ ${isLoop}`;
         nextSource.mesh = nextSource.meshEntry.mesh;
         nextSource.restBounds = nextSource.meshEntry.restBounds;
       }
+      this.#loadingSourceSet.add(nextSource);
     }
     try {
       const prefabKey = record.root === null && isGiven(data.prefab) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
@@ -112402,6 +112625,7 @@ ${isLoop}`;
     return options;
   }
   #releaseSource(source) {
+    this.#loadingSourceSet.delete(source);
     if (source.model !== null) {
       source.model.destroy();
     }

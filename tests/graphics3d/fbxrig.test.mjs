@@ -92,6 +92,22 @@ for (const isScene of [false, true]) {
 	checkJson(await readWarnings(createMorphFbx()), [{ code: "inBetweenShape", nameList: ["Blink"], pathList: [], text: '블렌드 셰이프 "Blink" 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)' }], "사이 셰이프의 알림");
 }
 
+// 노멀과 UV 의 폴리곤마다 하나(ByPolygon)를 폴리곤의 순번으로 읽고, 노멀이 없는 파일은 면의 노멀을 채운다.
+{
+	const createRecord = (name, values, children = []) => ({ name, properties: values.map((value) => ({ value })), children });
+	const createLayer = (name, dataName, values) => createRecord(name, [0], [createRecord("MappingInformationType", ["ByPolygon"]), createRecord("ReferenceInformationType", ["Direct"]), createRecord(dataName, [new Float64Array(values)])]);
+	const readGeometry = (layerList) => new FbxLoader().interpretSingleGeometry(createRecord("Geometry", [1, "", "Mesh"], [
+		createRecord("Vertices", [new Float64Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, -1])]),
+		createRecord("PolygonVertexIndex", [new Int32Array([0, 1, 2, -4, 1, 4, -3])]),
+		...layerList,
+	]));
+	const flatNormals = [...Array(6).fill([0, 0, 1]), ...Array(3).fill([1, 0, 0])].flat();
+	const mapped = readGeometry([createLayer("LayerElementNormal", "Normals", [0, 0, 1, 1, 0, 0]), createLayer("LayerElementUV", "UV", [0.25, 0.5, 0.75, 1])]);
+	checkJson(Array.from(mapped.normals), flatNormals, "폴리곤마다의 노멀");
+	checkJson(Array.from(mapped.textureCoordinates), [...Array(6).fill([0.25, 0.5]), ...Array(3).fill([0.75, 1])].flat(), "폴리곤마다의 UV");
+	checkJson(Array.from(readGeometry([]).normals), flatNormals, "노멀이 없는 파일");
+}
+
 // 커브가 없는 축은 멈춘 값에 머문다. (커브노드가 적은 d|X 의 값이 먼저, 없으면 노드의 값, 0 으로 떨어지지 않는다)
 {
 	const createRecord = (name, values, children = []) => ({ name, properties: values.map((value) => ({ value })), children });

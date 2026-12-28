@@ -7,7 +7,7 @@ import { Vector3 } from "../base/vector3.js";
 import { chooseUsableNumber, isUsableNumber, isUsableVector } from "../physics3d/physicsmath3d.js";
 import { NavigationMesh3D } from "./navigationmesh3d.js";
 import { computeSegmentAmount } from "./navigationtile3d.js";
-import { NavigationPathPoint3D, NavigationPoint3D, NavigationQueryFilter3D, collectWalls, findCorridor, moveAlongSurface, pullString } from "./navigationquery3d.js";
+import { NavigationPathPoint3D, NavigationPoint3D, NavigationQueryFilter3D, castRay, collectWalls, findCorridor, moveAlongSurface, pullString } from "./navigationquery3d.js";
 import { NavigationPlaneSet3D } from "./navigationavoidance3d.js";
 
 
@@ -910,6 +910,14 @@ function steerAgent(mesh, agent, timeStep) {
 		}
 		if (distance > reach || corner.linkId !== 0 || index + 1 >= cornerList.length) {
 			break;
+		}
+		if (distance > 0.001) {
+			// 모서리를 아직 돌지 못해 다음 모서리가 벽에 가렸으면 끝까지 간다. (건너뛰면 벽에 붙어 멈춘다)
+			const next = cornerList[index + 1].position;
+			const sight = castRay(mesh, new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon), next.x, next.z, agent.filter);
+			if (sight.isHit) {
+				break;
+			}
 		}
 		index += 1;
 	}

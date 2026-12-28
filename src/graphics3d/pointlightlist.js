@@ -17,7 +17,8 @@ const POINT_LIGHT_PAGE_SIZE = LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS / 2; 
 const POINT_LIGHT_FLOAT_COUNT = 16; // 빛 하나의 float 수. (vec4 넷)
 const POINT_LIGHT_INDEX_SCALE = 4096; // 번호 둘을 float 하나에 담을 때 뒤 번호에 곱할 수. (12 비트씩, 2^24 - 1 까지 float 이 정확히 담는다)
 const POINT_LIGHT_INDEX_NONE = 4095; // 빈 자리의 번호.
-const POINT_LIGHT_RECORD_MAXIMUM = 16; // 기억할 장면 빛 수. (넘으면 가장 먼저 넣은 것부터 버린다)
+const POINT_LIGHT_RECORD_LIMIT = 16; // 처음에 기억할 장면 빛 수. (넘으면 가장 오래 읽지 않은 것부터 버리고, 버린 것을 다시 읽으면 두 배로 늘린다)
+const POINT_LIGHT_DROPPED_MAXIMUM = 1024; // 버린 것으로 기억할 장면 빛 번호 수. (넘으면 가장 먼저 버린 것부터 잊는다)
 const POINT_LIGHT_REACH_SCALE = 1.001; // 닿는지 볼 때 반지름의 합에 곱할 여유. (Renderer3D 의 물체별 빛 목록과 같은 값)
 const POINT_LIGHT_REACH_MARGIN = 0.001; // 더할 여유. (월드 단위)
 const POINT_LIGHT_UNREACHED_WINDOW = 0.0001; // 경계를 믿지 못하는 그리기에서 닿지 않아 보이는 빛에 남길 창. (닿는 빛이 모자랄 때만 뽑힌다)
@@ -182,7 +183,10 @@ export class PointLightList {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
-	/** @private @type { Map<number, object> } */ #recordTable; // 장면 빛 번호 → { pointLights, renderOrigin, shadowSlots, lightCount, values, serial, buffers, uploadedSerial }.
+	/** @private @type { Map<number, object> } */ #recordTable; // 장면 빛 번호 → { pointLights, renderOrigin, shadowSlots, lightCount, values, serial, buffers, uploadedSerial, readSerial }.
+	/** @private @type { number } */ #recordLimit; // 기억할 장면 빛 수. (한 프레임에 쓰는 빛 묶음이 더 많으면 는다)
+	/** @private @type { Set<number> } */ #droppedIds; // 자리가 모자라 버린 장면 빛 번호. (다시 읽으면 자리가 모자란 것이다)
+	/** @private @type { number } */ #readSerial; // 칸을 읽을 때마다 오르는 번호.
 	/** @private @type { object | null } */ #boundRecord; // 지금 바인딩 자리에 블록을 묶은 장면 빛의 칸.
 	/** @private @type { number } */ #serial; // 칸을 다시 쓸 때마다 오르는 번호.
 	/** @private @type { Float32Array | null } */ #blockValues; // 블록 하나를 올릴 칸. (처음 올릴 때 짓는다)
@@ -197,6 +201,9 @@ export class PointLightList {
 	constructor(webGL2RenderingContext) {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#recordTable = new System.Map();
+		this.#recordLimit = POINT_LIGHT_RECORD_LIMIT;
+		this.#droppedIds = new System.Set();
+		this.#readSerial = 0;
 		this.#boundRecord = null;
 		this.#serial = 0;
 		this.#blockValues = null;
@@ -210,6 +217,7 @@ export class PointLightList {
 			this.#deleteBuffers(record);
 		}
 		this.#recordTable.clear();
+		this.#droppedIds.clear();
 		this.#boundRecord = null;
 	}
 
@@ -232,14 +240,12 @@ export class PointLightList {
 	readRecord(lightEnvironment, renderOrigin, shadowLights) {
 		let record = this.#recordTable.get(lightEnvironment.getId());
 		if (record === undefined) {
-			if (this.#recordTable.size >= POINT_LIGHT_RECORD_MAXIMUM) {
-				const [oldestId, oldestRecord] = this.#recordTable.entries().next().value;
-				this.#deleteBuffers(oldestRecord);
-				this.#recordTable.delete(oldestId);
-			}
-			record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0 };
+			this.#reserveRecord(lightEnvironment.getId());
+			record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0, readSerial: 0 };
 			this.#recordTable.set(lightEnvironment.getId(), record);
 		}
+		this.#readSerial += 1;
+		record.readSerial = this.#readSerial;
 		const pointLights = lightEnvironment.getPointLights();
 		const shadowSlotCount = shadowLights !== null ? shadowLights.length : 0;
 		let isSame = record.pointLights === pointLights && record.shadowSlots.length === shadowSlotCount;
@@ -286,6 +292,37 @@ export class PointLightList {
 		this.#serial += 1;
 		record.serial = this.#serial;
 		return record;
+	}
+
+	//==============================================================================
+	// 새 칸의 자리 비우기. (꽉 찼으면 가장 오래 읽지 않은 칸을 버린다)
+	// - 버린 장면 빛이 다시 오면 번갈아 쓰는 빛 묶음이 자리보다 많은 것이라 자리를 늘린다. (재질마다 빛 묶음이 있는 모형, 늘리지 않으면 프레임마다 버리고 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @param { number } lightEnvironmentId - 새로 넣을 장면 빛 번호.
+	 * @private
+	 */
+	#reserveRecord(lightEnvironmentId) {
+		if (this.#droppedIds.delete(lightEnvironmentId)) {
+			this.#recordLimit = System.Math.max(this.#recordLimit, this.#recordTable.size * 2);
+		}
+		if (this.#recordTable.size < this.#recordLimit) {
+			return;
+		}
+		let oldestId = -1;
+		let oldestRecord = null;
+		for (const [id, record] of this.#recordTable) {
+			if (oldestRecord === null || record.readSerial < oldestRecord.readSerial) {
+				oldestId = id;
+				oldestRecord = record;
+			}
+		}
+		this.#deleteBuffers(oldestRecord);
+		this.#recordTable.delete(oldestId);
+		this.#droppedIds.add(oldestId);
+		if (this.#droppedIds.size > POINT_LIGHT_DROPPED_MAXIMUM) {
+			this.#droppedIds.delete(this.#droppedIds.values().next().value);
+		}
 	}
 
 	//==============================================================================
