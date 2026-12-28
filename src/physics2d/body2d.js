@@ -3,9 +3,9 @@
 //==============================================================================
 // 옮긴 원문: Box2D 3 의 셈에서 옮김, MIT, THIRD_PARTY_LICENSES.md
 const System = globalThis;
-import { Object } from "../../base/object.js";
-import { Vector2 } from "../../base/vector2.js";
-import { PhysicsMath2D, Rotation2D } from "../../base/physicsmath2d.js";
+import { Object } from "../base/object.js";
+import { Vector2 } from "../base/vector2.js";
+import { PhysicsMath2D, Rotation2D, isUsableNumber, isUsableVector2D } from "../base/physicsmath2d.js";
 import { BodyId2D, ShapeId2D } from "./physicsid2d.js";
 
 
@@ -21,16 +21,27 @@ export const BodyType2D = System.Object.freeze({
 
 
 //==============================================================================
+// 축 잠금. (비트를 더해 쓴다, 월드 축)
+//==============================================================================
+/** @enum { number } */
+export const MotionLock2D = System.Object.freeze({
+	none: 0, // 잠그지 않는다.
+	positionX: 1, // x 로 옮겨 가지 않는다.
+	positionY: 2, // y 로 옮겨 가지 않는다.
+	position: 3, // 어디로도 옮겨 가지 않는다.
+	rotation: 4, // 돌지 않는다.
+});
+
+
+//==============================================================================
 // 몸 정의. (createBody 에 넘기는 값)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 //==============================================================================
 /**
  * @example <caption>떨어지는 동적 몸 정의</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, Vector2 } from "./vanilla.js";
  *
- * const bodyDefinition = new Experimental.BodyDefinition2D();
- * bodyDefinition.type = Experimental.BodyType2D.dynamic;
+ * const bodyDefinition = new BodyDefinition2D();
+ * bodyDefinition.type = BodyType2D.dynamic;
  * bodyDefinition.position = Vector2.create(100, 50);
  * bodyDefinition.angle = 0.3;
  * console.log(bodyDefinition.gravityScale, bodyDefinition.enableSleep);
@@ -49,7 +60,8 @@ export class BodyDefinition2D extends Object {
 	/** @type { number } */ gravityScale; // 중력 배율. (기본 1)
 	/** @type { boolean } */ enableSleep; // 잠들 수 있는지. (기본 참)
 	/** @type { boolean } */ isAwake; // 깨어 있는 채로 시작할지. (기본 참)
-	/** @type { boolean } */ isFixedRotation; // 돌지 않게 할지. (기본 거짓)
+	/** @type { boolean } */ isBullet; // 총알인지. (기본 거짓, 참이면 움직이는 몸도 뚫지 않게 본다. 정적 모양은 모든 동적 몸이 본다)
+	/** @type { number } */ motionLocks; // 축 잠금. (MotionLock2D 비트의 합, 기본 0)
 	/** @type { any } */ userData; // 사용자 값.
 
 	//==============================================================================
@@ -70,7 +82,8 @@ export class BodyDefinition2D extends Object {
 		this.gravityScale = 1;
 		this.enableSleep = true;
 		this.isAwake = true;
-		this.isFixedRotation = false;
+		this.isBullet = false;
+		this.motionLocks = MotionLock2D.none;
 		this.userData = null;
 	}
 }
@@ -79,7 +92,7 @@ export class BodyDefinition2D extends Object {
 //==============================================================================
 // 몸 자료. (월드가 셈에 쓰는 값, 안에서 쓴다)
 //==============================================================================
-export class BodyData extends Object {
+export class BodyData2D extends Object {
 	//==============================================================================
 	// 생성.
 	//==============================================================================
@@ -115,11 +128,14 @@ export class BodyData extends Object {
 		this.isAwake = true;
 		this.enableSleep = true;
 		this.sleepTime = 0;
-		this.isFixedRotation = false;
+		this.motionLocks = 0;
+		this.isBullet = false;
 		this.isTransformDirty = false;
 		this.isMassDirty = false;
 		this.maximumExtent = 0;
+		this.coreRadius = 0; // 모양 속에 드는 가장 작은 원의 반지름.
 		this.shapeIdList = [];
+		this.jointIndexList = []; // 이어진 이음매의 자리.
 		this.userData = null;
 		this.solverIndex = -1;
 		this.islandParent = -1;
@@ -127,10 +143,32 @@ export class BodyData extends Object {
 }
 
 //==============================================================================
+// 잠근 축의 속도를 0 으로. (안에서 쓴다)
+//==============================================================================
+/**
+ * @param { BodyData2D } data
+ */
+export function applyMotionLocks(data) {
+	const locks = data.motionLocks;
+	if (locks === 0) {
+		return;
+	}
+	if ((locks & MotionLock2D.positionX) !== 0) {
+		data.linearVelocityX = 0;
+	}
+	if ((locks & MotionLock2D.positionY) !== 0) {
+		data.linearVelocityY = 0;
+	}
+	if ((locks & MotionLock2D.rotation) !== 0) {
+		data.angularVelocity = 0;
+	}
+}
+
+//==============================================================================
 // 몸의 질량 중심을 원점과 회전에서 다시 셈. (안에서 쓴다)
 //==============================================================================
 /**
- * @param { BodyData } data
+ * @param { BodyData2D } data
  */
 export function updateBodyCenter(data) {
 	data.centerX = data.rotationCosine * data.localCenterX - data.rotationSine * data.localCenterY + data.positionX;
@@ -140,21 +178,19 @@ export function updateBodyCenter(data) {
 
 //==============================================================================
 // 몸. (강체 하나)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - PhysicsWorld2D.createBody 로 만들고 getBody(bodyId) 로 얻는다. 직접 만들지 않는다.
 // - 자리는 몸의 원점, 속도는 질량 중심의 속도다. (Box2D, 유니티 Rigidbody2D 와 같다)
 // - 속도, 힘, 자리를 바꾸면 몸이 깬다. 잠든 섬의 다른 몸도 다음 걸음에 같이 깬다.
 //==============================================================================
 /**
  * @example <caption>몸에 힘과 충격 주기</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { BodyDefinition2D, BodyType2D, PhysicsWorld2D, Polygon2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
  *
- * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(1));
- * const bodyDefinition = new Experimental.BodyDefinition2D();
- * bodyDefinition.type = Experimental.BodyType2D.dynamic;
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const bodyDefinition = new BodyDefinition2D();
+ * bodyDefinition.type = BodyType2D.dynamic;
  * const bodyId = world.createBody(bodyDefinition);
- * world.createShape(bodyId, new Experimental.ShapeDefinition2D(), Experimental.Polygon2D.makeBox(0.5, 0.5));
+ * world.createShape(bodyId, new ShapeDefinition2D(), Polygon2D.makeBox(0.5, 0.5));
  * const body = world.getBody(bodyId);
  * body.applyLinearImpulseToCenter(Vector2.create(2, 0), true);
  * world.step(1 / 60, 4);
@@ -164,14 +200,14 @@ export class Body2D extends Object {
 	//==============================================================================
 	// 멤버 변수 목록.
 	//==============================================================================
-	/** @private @type { BodyData } */ #data;
+	/** @private @type { BodyData2D } */ #data;
 
 	//==============================================================================
 	// 생성. (월드가 만든다)
 	//==============================================================================
 	/**
 	 * @constructor
-	 * @param { BodyData } data 몸 자료.
+	 * @param { BodyData2D } data 몸 자료.
 	 */
 	constructor(data) {
 		super();
@@ -183,7 +219,7 @@ export class Body2D extends Object {
 	//==============================================================================
 	/**
 	 * @private
-	 * @returns { BodyData }
+	 * @returns { BodyData2D }
 	 */
 	getData() {
 		return this.#data;
@@ -252,6 +288,9 @@ export class Body2D extends Object {
 	 * @param { number } angle 새 돌림. (라디안)
 	 */
 	setTransform(position, angle) {
+		if (!isUsableVector2D(position) || !isUsableNumber(angle)) {
+			return;
+		}
 		const data = this.getData();
 		const rotation = PhysicsMath2D.computeRotation(angle);
 		data.positionX = position.x;
@@ -277,7 +316,7 @@ export class Body2D extends Object {
 	 */
 	setTargetTransform(position, angle, timeStep) {
 		const data = this.getData();
-		if (data.type === BodyType2D.static || !(timeStep > 0)) {
+		if (data.type === BodyType2D.static || !(timeStep > 0) || !isUsableNumber(1 / timeStep) || !isUsableVector2D(position) || !isUsableNumber(angle)) {
 			return;
 		}
 		const rotation = PhysicsMath2D.computeRotation(angle);
@@ -289,6 +328,7 @@ export class Body2D extends Object {
 		const relativeSine = rotation.sine * data.rotationCosine - rotation.cosine * data.rotationSine;
 		const relativeCosine = rotation.cosine * data.rotationCosine + rotation.sine * data.rotationSine;
 		data.angularVelocity = inverseTimeStep * PhysicsMath2D.computeAtan2(relativeSine, relativeCosine);
+		applyMotionLocks(data);
 		this.wake();
 	}
 
@@ -321,6 +361,9 @@ export class Body2D extends Object {
 	 * @param { Vector2 } linearVelocity 질량 중심의 새 속도.
 	 */
 	setLinearVelocity(linearVelocity) {
+		if (!isUsableVector2D(linearVelocity)) {
+			return;
+		}
 		const data = this.getData();
 		if (data.type === BodyType2D.static) {
 			return;
@@ -330,6 +373,7 @@ export class Body2D extends Object {
 		}
 		data.linearVelocityX = linearVelocity.x;
 		data.linearVelocityY = linearVelocity.y;
+		applyMotionLocks(data);
 	}
 
 	//==============================================================================
@@ -344,14 +388,14 @@ export class Body2D extends Object {
 	}
 
 	//==============================================================================
-	// 각속도 설정. (정적 몸과 돌지 않는 몸은 무시, 0 이 아니면 깨운다)
+	// 각속도 설정. (정적 몸과 돌림을 잠근 몸은 무시, 0 이 아니면 깨운다)
 	//==============================================================================
 	/**
 	 * @param { number } angularVelocity 새 각속도. (초당 라디안)
 	 */
 	setAngularVelocity(angularVelocity) {
 		const data = this.getData();
-		if (data.type === BodyType2D.static || data.isFixedRotation) {
+		if (data.type === BodyType2D.static || (data.motionLocks & MotionLock2D.rotation) !== 0 || !isUsableNumber(angularVelocity)) {
 			return;
 		}
 		if (angularVelocity !== 0) {
@@ -395,6 +439,9 @@ export class Body2D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyForce(force, worldPoint, wake) {
+		if (!isUsableVector2D(force) || !isUsableVector2D(worldPoint)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -413,6 +460,9 @@ export class Body2D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyForceToCenter(force, wake) {
+		if (!isUsableVector2D(force)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -430,6 +480,9 @@ export class Body2D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyTorque(torque, wake) {
+		if (!isUsableNumber(torque)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -447,6 +500,9 @@ export class Body2D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyLinearImpulse(impulse, worldPoint, wake) {
+		if (!isUsableVector2D(impulse) || !isUsableVector2D(worldPoint)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -455,6 +511,7 @@ export class Body2D extends Object {
 		data.linearVelocityX += data.inverseMass * impulse.x;
 		data.linearVelocityY += data.inverseMass * impulse.y;
 		data.angularVelocity += data.inverseInertia * ((worldPoint.x - data.centerX) * impulse.y - (worldPoint.y - data.centerY) * impulse.x);
+		applyMotionLocks(data);
 	}
 
 	//==============================================================================
@@ -465,6 +522,9 @@ export class Body2D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyLinearImpulseToCenter(impulse, wake) {
+		if (!isUsableVector2D(impulse)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -472,6 +532,7 @@ export class Body2D extends Object {
 		}
 		data.linearVelocityX += data.inverseMass * impulse.x;
 		data.linearVelocityY += data.inverseMass * impulse.y;
+		applyMotionLocks(data);
 	}
 
 	//==============================================================================
@@ -482,12 +543,16 @@ export class Body2D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyAngularImpulse(impulse, wake) {
+		if (!isUsableNumber(impulse)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
 			return;
 		}
 		data.angularVelocity += data.inverseInertia * impulse;
+		applyMotionLocks(data);
 	}
 
 	//==============================================================================
@@ -538,6 +603,9 @@ export class Body2D extends Object {
 	 * @param { number } linearDamping 선속도 감쇠. (0 이상)
 	 */
 	setLinearDamping(linearDamping) {
+		if (!isUsableNumber(linearDamping)) {
+			return;
+		}
 		const data = this.getData();
 		data.linearDamping = System.Math.max(0, linearDamping);
 	}
@@ -560,6 +628,9 @@ export class Body2D extends Object {
 	 * @param { number } angularDamping 각속도 감쇠. (0 이상)
 	 */
 	setAngularDamping(angularDamping) {
+		if (!isUsableNumber(angularDamping)) {
+			return;
+		}
 		const data = this.getData();
 		data.angularDamping = System.Math.max(0, angularDamping);
 	}
@@ -582,6 +653,9 @@ export class Body2D extends Object {
 	 * @param { number } gravityScale 중력 배율.
 	 */
 	setGravityScale(gravityScale) {
+		if (!isUsableNumber(gravityScale)) {
+			return;
+		}
 		const data = this.getData();
 		data.gravityScale = gravityScale;
 	}
@@ -674,30 +748,50 @@ export class Body2D extends Object {
 	}
 
 	//==============================================================================
-	// 돌지 않게 할지 설정. (다음 걸음 앞에서 회전 관성을 다시 셈한다)
+	// 축 잠금 설정. (잠근 축의 속도는 0 이 되고 몸이 깬다)
 	//==============================================================================
 	/**
-	 * @param { boolean } isFixedRotation 돌지 않게 할지.
+	 * @param { number } motionLocks MotionLock2D 비트의 합.
 	 */
-	setFixedRotation(isFixedRotation) {
+	setMotionLocks(motionLocks) {
 		const data = this.getData();
-		data.isFixedRotation = isFixedRotation;
+		data.motionLocks = motionLocks & 7;
 		data.isMassDirty = true;
-		if (isFixedRotation) {
-			data.angularVelocity = 0;
-		}
+		applyMotionLocks(data);
 		this.wake();
 	}
 
 	//==============================================================================
-	// 돌지 않는지.
+	// 축 잠금 반환.
 	//==============================================================================
 	/**
-	 * @returns { boolean } 돌지 않게 했으면 참.
+	 * @returns { number } MotionLock2D 비트의 합.
 	 */
-	isFixedRotation() {
+	getMotionLocks() {
 		const data = this.getData();
-		return data.isFixedRotation;
+		return data.motionLocks;
+	}
+
+	//==============================================================================
+	// 총알로 볼지 설정. (움직이는 몸도 뚫지 않게 본다. 정적 모양은 모든 동적 몸이 본다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isBullet 총알이면 참.
+	 */
+	setBullet(isBullet) {
+		const data = this.getData();
+		data.isBullet = isBullet;
+	}
+
+	//==============================================================================
+	// 총알인지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 총알이면 참.
+	 */
+	isBullet() {
+		const data = this.getData();
+		return data.isBullet;
 	}
 
 	//==============================================================================

@@ -4,7 +4,7 @@
 // 옮긴 원문: 하위 걸음 풀이의 차례와 부드러운 구속은 Box2D 3 의 셈에서 옮김, MIT, THIRD_PARTY_LICENSES.md
 const System = globalThis;
 import { Object } from "../base/object.js";
-import { Softness } from "./softness.js";
+import { Softness } from "../base/softness.js";
 import { BodyData3D, MotionLock3D } from "./body3d.js";
 import { writeRotationMatrix } from "./physicsmath3d.js";
 

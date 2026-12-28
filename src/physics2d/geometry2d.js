@@ -3,9 +3,9 @@
 //==============================================================================
 // 옮긴 원문: Box2D 3 의 셈에서 옮김, MIT, THIRD_PARTY_LICENSES.md
 const System = globalThis;
-import { Object } from "../../base/object.js";
-import { Vector2 } from "../../base/vector2.js";
-import { PhysicsMath2D } from "../../base/physicsmath2d.js";
+import { Object } from "../base/object.js";
+import { Vector2 } from "../base/vector2.js";
+import { PhysicsMath2D, isUsableNumber, isUsableVector2D } from "../base/physicsmath2d.js";
 
 
 //==============================================================================
@@ -29,14 +29,12 @@ export const ShapeType2D = System.Object.freeze({
 
 //==============================================================================
 // 원. (몸 기준 좌표)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 //==============================================================================
 /**
  * @example <caption>몸 중심에서 오른쪽으로 비킨 원</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { Circle2D, Vector2 } from "./vanilla.js";
  *
- * const circle = Experimental.Circle2D.create(Vector2.create(10, 0), 25);
+ * const circle = Circle2D.create(Vector2.create(10, 0), 25);
  * console.log(circle.center.x, circle.radius);
  */
 export class Circle2D extends Object {
@@ -77,14 +75,12 @@ export class Circle2D extends Object {
 
 //==============================================================================
 // 캡슐. (두 중심을 잇는 선분에 반지름을 두른 것, 몸 기준 좌표)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 //==============================================================================
 /**
  * @example <caption>가로로 누운 캡슐</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { Capsule2D, Vector2 } from "./vanilla.js";
  *
- * const capsule = Experimental.Capsule2D.create(Vector2.create(-20, 0), Vector2.create(20, 0), 10);
+ * const capsule = Capsule2D.create(Vector2.create(-20, 0), Vector2.create(20, 0), 10);
  * console.log(capsule.center1.x, capsule.center2.x, capsule.radius);
  */
 export class Capsule2D extends Object {
@@ -129,15 +125,13 @@ export class Capsule2D extends Object {
 
 //==============================================================================
 // 선분. (두께 없음, 몸 기준 좌표)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 질량이 없어 보통 정적 몸의 땅과 벽에 쓴다. 선분끼리는 부딪히지 않는다.
 //==============================================================================
 /**
  * @example <caption>땅 선분</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { Segment2D, Vector2 } from "./vanilla.js";
  *
- * const segment = Experimental.Segment2D.create(Vector2.create(0, 400), Vector2.create(800, 400));
+ * const segment = Segment2D.create(Vector2.create(0, 400), Vector2.create(800, 400));
  * console.log(segment.point1.x, segment.point2.x);
  */
 export class Segment2D extends Object {
@@ -178,20 +172,18 @@ export class Segment2D extends Object {
 
 //==============================================================================
 // 볼록 다각형. (꼭짓점 3 ~ 8 개, 둥근 반지름을 둘 수 있다, 몸 기준 좌표)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 꼭짓점은 수학 좌표의 반시계 방향(넓이가 양수인 쪽)으로 들고, normals[i] 는 꼭짓점 i 에서 i + 1 로 가는 변의 바깥쪽 단위 법선이다.
 //   엔진 화면은 y 가 아래로 커서 화면에서는 시계 방향으로 보인다. 셈은 같다.
 // - 직접 채우지 말고 makeBox, makeOffsetBox, makePolygon 으로 만든다.
 //==============================================================================
 /**
  * @example <caption>상자와 점 무리의 볼록 껍질</caption>
- * import { Vector2 } from "./import.js";
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { Polygon2D, Vector2 } from "./vanilla.js";
  *
- * const box = Experimental.Polygon2D.makeBox(20, 10);
+ * const box = Polygon2D.makeBox(20, 10);
  * console.log(box.vertices.length, box.normals[0].x, box.normals[0].y);
  * const pointList = [Vector2.create(0, 0), Vector2.create(30, 0), Vector2.create(15, 5), Vector2.create(15, 25)];
- * const hull = Experimental.Polygon2D.makePolygon(pointList, 0);
+ * const hull = Polygon2D.makePolygon(pointList, 0);
  * console.log(hull.vertices.length, hull.centroid.x.toFixed(3), hull.centroid.y.toFixed(3));
  */
 export class Polygon2D extends Object {
@@ -284,8 +276,14 @@ export class Polygon2D extends Object {
 	 * @returns { Polygon2D | null } 새 다각형. (껍질을 못 지으면 null)
 	 */
 	static makePolygon(points, radius) {
+		if (!isUsableNumber(radius) || radius < 0) {
+			return null;
+		}
 		const sortedList = [];
 		for (const point of points) {
+			if (!isUsableVector2D(point)) {
+				return null;
+			}
 			sortedList.push({ x: point.x, y: point.y });
 		}
 		sortedList.sort((first, second) => {

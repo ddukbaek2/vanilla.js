@@ -3,27 +3,42 @@
 //==============================================================================
 // 옮긴 원문: Box2D 3 의 셈에서 옮김, MIT, THIRD_PARTY_LICENSES.md
 const System = globalThis;
-import { Object } from "../../base/object.js";
+import { Object } from "../base/object.js";
 import { ShapeType2D } from "./geometry2d.js";
 
 
 //==============================================================================
 // 2D 물리의 좁은 단계. (안에서 쓴다, 공개 API 아님)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 모양 짝의 닿음점(매니폴드), 광선, 점 판정을 월드 좌표에서 셈한다.
 // - 캡슐과 선분은 꼭짓점 2 개짜리 둥근 다각형으로 보고, 다각형끼리는 분리축(SAT)으로 기준 변을 고른 뒤 맞은편 변을 잘라 닿음점을 낸다.
 //   떨어진 채 꼭짓점끼리 가장 가까우면 선분 거리로 꼭짓점과 꼭짓점 사이 법선을 쓴다. (Erin Catto, GDC 2007 Contact Manifolds 와 Box2D 3 의 방식)
-// - 러스트 vanilla-engine 의 experimental::physics2d::narrowphase2d 와 같은 셈, 같은 차례다.
+// - 러스트 vanilla-engine 의 physics2d::narrowphase2d 와 같은 셈, 같은 차례다.
 //==============================================================================
 
 // 길이를 나눌 때 0 으로 보는 아주 작은 값.
 const NORMALIZE_EPSILON = 1e-12;
+// 법선이 면과 나란하다고 보는 코사인.
+const FACE_ALIGNMENT = 0.9999;
+// 사슬의 이웃 선분이 평평하다고 보는 사인.
+const CHAIN_TOLERANCE = 0.01;
+
+
+//==============================================================================
+// 사슬 선분이 법선을 다루는 길. (classifyChainNormal 의 답)
+//==============================================================================
+/** @enum { number } */
+export const ChainNormal2D = System.Object.freeze({
+	accept: 0, // 그대로 받는다.
+	front: 1, // 앞면의 법선으로 바꾼다.
+	back: 2, // 뒷면의 법선으로 바꾼다.
+	skip: 3, // 받지 않는다. (이웃 선분이 맡는다)
+});
 
 
 //==============================================================================
 // 월드 좌표의 모양. (매 걸음 몸의 자리로 채운다)
 //==============================================================================
-export class WorldShape extends Object {
+export class WorldShape2D extends Object {
 	//==============================================================================
 	// 생성.
 	//==============================================================================
@@ -31,6 +46,7 @@ export class WorldShape extends Object {
 		super();
 		this.type = ShapeType2D.circle;
 		this.count = 0;
+		this.pointCount = 1; // 거리 셈이 보는 점의 수. (원은 1)
 		this.vertexX = [0, 0, 0, 0, 0, 0, 0, 0];
 		this.vertexY = [0, 0, 0, 0, 0, 0, 0, 0];
 		this.normalX = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -38,6 +54,15 @@ export class WorldShape extends Object {
 		this.radius = 0;
 		this.centerX = 0;
 		this.centerY = 0;
+		// 사슬의 선분. (이웃한 점은 이음매에서 걸리지 않게 할 때 본다)
+		this.isChain = false;
+		this.isOneSided = false;
+		this.hasPrevious = false;
+		this.previousX = 0;
+		this.previousY = 0;
+		this.hasNext = false;
+		this.nextX = 0;
+		this.nextY = 0;
 	}
 }
 
@@ -45,16 +70,17 @@ export class WorldShape extends Object {
 // 모양 자료를 몸의 자리와 회전으로 월드 모양에 채우기.
 //==============================================================================
 /**
- * @param { object } shapeData ShapeData.
+ * @param { object } shapeData ShapeData2D.
  * @param { number } positionX
  * @param { number } positionY
  * @param { number } cosine
  * @param { number } sine
- * @param { WorldShape } worldShape
+ * @param { WorldShape2D } worldShape
  */
 export function fillWorldShape(shapeData, positionX, positionY, cosine, sine, worldShape) {
 	worldShape.type = shapeData.type;
 	worldShape.count = shapeData.count;
+	worldShape.pointCount = System.Math.max(1, shapeData.count);
 	worldShape.radius = shapeData.radius;
 	worldShape.centerX = cosine * shapeData.centerX - sine * shapeData.centerY + positionX;
 	worldShape.centerY = sine * shapeData.centerX + cosine * shapeData.centerY + positionY;
@@ -64,13 +90,28 @@ export function fillWorldShape(shapeData, positionX, positionY, cosine, sine, wo
 		worldShape.normalX[index] = cosine * shapeData.normalX[index] - sine * shapeData.normalY[index];
 		worldShape.normalY[index] = sine * shapeData.normalX[index] + cosine * shapeData.normalY[index];
 	}
+	if (shapeData.count === 0) {
+		// 원은 거리와 쓸기에서 점 하나로 본다.
+		worldShape.vertexX[0] = worldShape.centerX;
+		worldShape.vertexY[0] = worldShape.centerY;
+	}
+	worldShape.isChain = shapeData.isChain;
+	if (shapeData.isChain) {
+		worldShape.isOneSided = shapeData.isOneSided;
+		worldShape.hasPrevious = shapeData.hasPrevious;
+		worldShape.previousX = cosine * shapeData.previousX - sine * shapeData.previousY + positionX;
+		worldShape.previousY = sine * shapeData.previousX + cosine * shapeData.previousY + positionY;
+		worldShape.hasNext = shapeData.hasNext;
+		worldShape.nextX = cosine * shapeData.nextX - sine * shapeData.nextY + positionX;
+		worldShape.nextY = sine * shapeData.nextX + cosine * shapeData.nextY + positionY;
+	}
 }
 
 
 //==============================================================================
 // 닿음점 하나.
 //==============================================================================
-export class ManifoldPoint extends Object {
+export class ManifoldPoint2D extends Object {
 	//==============================================================================
 	// 생성.
 	//==============================================================================
@@ -99,7 +140,7 @@ export class ManifoldPoint extends Object {
 //==============================================================================
 // 매니폴드. (모양 짝의 법선과 닿음점 0 ~ 2 개, 법선은 A 에서 B 쪽)
 //==============================================================================
-export class Manifold extends Object {
+export class Manifold2D extends Object {
 	//==============================================================================
 	// 생성.
 	//==============================================================================
@@ -108,7 +149,7 @@ export class Manifold extends Object {
 		this.normalX = 0;
 		this.normalY = 0;
 		this.pointCount = 0;
-		this.points = [new ManifoldPoint(), new ManifoldPoint()];
+		this.points = [new ManifoldPoint2D(), new ManifoldPoint2D()];
 	}
 }
 
@@ -116,7 +157,7 @@ export class Manifold extends Object {
 // 매니폴드 점 하나 적기.
 //==============================================================================
 /**
- * @param { Manifold } manifold
+ * @param { Manifold2D } manifold
  * @param { number } pointX
  * @param { number } pointY
  * @param { number } separation
@@ -132,23 +173,52 @@ function pushManifoldPoint(manifold, pointX, pointY, separation, id) {
 }
 
 //==============================================================================
-// 두 월드 모양의 매니폴드. (A 가 원이면 B 도 원이어야 한다. 원은 늘 B 쪽)
+// 두 월드 모양의 매니폴드. (A 가 원이면 B 도 원이어야 한다. 원은 늘 B 쪽, 사슬의 선분은 이웃에 맞게 고친다)
 //==============================================================================
 /**
- * @param { WorldShape } shapeA
- * @param { WorldShape } shapeB
- * @param { number } speculativeDistance 이 거리 안이면 떨어져 있어도 닿음점을 낸다.
- * @param { number } linearSlop 허용 오차 길이.
- * @param { Manifold } manifold 결과를 적을 곳.
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
+ * @param { number } speculativeDistance
+ * @param { number } linearSlop
+ * @param { Manifold2D } manifold
  */
 export function collideShapes(shapeA, shapeB, speculativeDistance, linearSlop, manifold) {
 	manifold.pointCount = 0;
+	collideShapePair(shapeA, shapeB, speculativeDistance, linearSlop, manifold);
+	if (shapeA.isChain) {
+		filterChainManifold(shapeA, shapeB, false, speculativeDistance, manifold);
+	}
+	else if (shapeB.isChain) {
+		filterChainManifold(shapeB, shapeA, true, speculativeDistance, manifold);
+	}
+}
+
+//==============================================================================
+// 종류에 맞는 매니폴드 고르기. (A 가 원이면 B 도 원이어야 한다. 원은 늘 B 쪽)
+//==============================================================================
+/**
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
+ * @param { number } speculativeDistance
+ * @param { number } linearSlop
+ * @param { Manifold2D } manifold
+ */
+function collideShapePair(shapeA, shapeB, speculativeDistance, linearSlop, manifold) {
 	if (shapeA.type === ShapeType2D.circle) {
 		collideCircles(shapeA, shapeB, speculativeDistance, manifold);
 		return;
 	}
 	if (shapeB.type === ShapeType2D.circle) {
-		collidePolygonAndCircle(shapeA, shapeB, speculativeDistance, manifold);
+		if (shapeA.count === 2) {
+			collideSegmentAndCircle(shapeA, shapeB, speculativeDistance, manifold);
+		}
+		else {
+			collidePolygonAndCircle(shapeA, shapeB, speculativeDistance, manifold);
+		}
+		return;
+	}
+	if (shapeA.count === 2 && shapeB.count === 2) {
+		collideSegments(shapeA, shapeB, speculativeDistance, linearSlop, manifold);
 		return;
 	}
 	collidePolygons(shapeA, shapeB, speculativeDistance, linearSlop, manifold);
@@ -158,10 +228,10 @@ export function collideShapes(shapeA, shapeB, speculativeDistance, linearSlop, m
 // 원과 원.
 //==============================================================================
 /**
- * @param { WorldShape } shapeA
- * @param { WorldShape } shapeB
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
  * @param { number } speculativeDistance
- * @param { Manifold } manifold
+ * @param { Manifold2D } manifold
  */
 function collideCircles(shapeA, shapeB, speculativeDistance, manifold) {
 	const differenceX = shapeB.centerX - shapeA.centerX;
@@ -187,13 +257,49 @@ function collideCircles(shapeA, shapeB, speculativeDistance, manifold) {
 }
 
 //==============================================================================
-// 둥근 다각형(캡슐, 선분 포함)과 원.
+// 둥근 선분(캡슐, 선분)과 원. (선분 위의 가장 가까운 점에서 원 쪽이 법선)
 //==============================================================================
 /**
- * @param { WorldShape } shapeA
- * @param { WorldShape } shapeB
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
  * @param { number } speculativeDistance
- * @param { Manifold } manifold
+ * @param { Manifold2D } manifold
+ */
+function collideSegmentAndCircle(shapeA, shapeB, speculativeDistance, manifold) {
+	const edgeX = shapeA.vertexX[1] - shapeA.vertexX[0];
+	const edgeY = shapeA.vertexY[1] - shapeA.vertexY[0];
+	const offsetX = shapeB.centerX - shapeA.vertexX[0];
+	const offsetY = shapeB.centerY - shapeA.vertexY[0];
+	const fraction = clamp((offsetX * edgeX + offsetY * edgeY) / (edgeX * edgeX + edgeY * edgeY), 0, 1);
+	const closestX = shapeA.vertexX[0] + fraction * edgeX;
+	const closestY = shapeA.vertexY[0] + fraction * edgeY;
+	const differenceX = shapeB.centerX - closestX;
+	const differenceY = shapeB.centerY - closestY;
+	const distance = System.Math.sqrt(differenceX * differenceX + differenceY * differenceY);
+	const separation = distance - shapeA.radius - shapeB.radius;
+	if (separation > speculativeDistance) {
+		return;
+	}
+	let normalX = shapeA.normalX[0];
+	let normalY = shapeA.normalY[0];
+	if (distance > NORMALIZE_EPSILON) {
+		normalX = differenceX / distance;
+		normalY = differenceY / distance;
+	}
+	manifold.normalX = normalX;
+	manifold.normalY = normalY;
+	const middle = 0.5 * (shapeA.radius + distance - shapeB.radius);
+	pushManifoldPoint(manifold, closestX + middle * normalX, closestY + middle * normalY, separation, 0);
+}
+
+//==============================================================================
+// 둥근 다각형과 원.
+//==============================================================================
+/**
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
+ * @param { number } speculativeDistance
+ * @param { Manifold2D } manifold
  */
 function collidePolygonAndCircle(shapeA, shapeB, speculativeDistance, manifold) {
 	const centerX = shapeB.centerX;
@@ -258,8 +364,8 @@ function collidePolygonAndCircle(shapeA, shapeB, speculativeDistance, manifold) 
 // shape1 의 변 가운데 shape2 의 꼭짓점이 가장 멀리 떨어진 변. ([변 번호, 떨어진 거리])
 //==============================================================================
 /**
- * @param { WorldShape } shape1
- * @param { WorldShape } shape2
+ * @param { WorldShape2D } shape1
+ * @param { WorldShape2D } shape2
  * @returns { number[] }
  */
 function findMaximumSeparation(shape1, shape2) {
@@ -374,14 +480,85 @@ function clamp(value, minimum, maximum) {
 }
 
 //==============================================================================
+// 둥근 선분끼리. (캡슐과 캡슐, 캡슐과 선분)
+// - 두 선분은 법선이 옆쪽뿐이라 한 줄로 나란하면 분리축이 끝 방향을 놓친다. 그래서 가장 가까운 두 점의 방향을 법선으로 쓴다.
+//   그 방향이 어느 한쪽의 옆면과 나란하면 그 면으로 맞은편을 잘라 점 두 개까지 내고, 두 선분이 가로질렀을 때만 분리축으로 본다.
+//==============================================================================
+/**
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
+ * @param { number } speculativeDistance
+ * @param { number } linearSlop
+ * @param { Manifold2D } manifold
+ */
+function collideSegments(shapeA, shapeB, speculativeDistance, linearSlop, manifold) {
+	const distanceResult = computeSegmentDistance(shapeA.vertexX[0], shapeA.vertexY[0], shapeA.vertexX[1], shapeA.vertexY[1], shapeB.vertexX[0], shapeB.vertexY[0], shapeB.vertexX[1], shapeB.vertexY[1]);
+	const fractionA = distanceResult[0];
+	const fractionB = distanceResult[1];
+	const distance = System.Math.sqrt(distanceResult[2]);
+	const radius = shapeA.radius + shapeB.radius;
+	if (distance > radius + speculativeDistance) {
+		return;
+	}
+	if (!(distance > 0.000001 * linearSlop)) {
+		collidePolygons(shapeA, shapeB, speculativeDistance, linearSlop, manifold);
+		return;
+	}
+	const closestAX = shapeA.vertexX[0] + fractionA * (shapeA.vertexX[1] - shapeA.vertexX[0]);
+	const closestAY = shapeA.vertexY[0] + fractionA * (shapeA.vertexY[1] - shapeA.vertexY[0]);
+	const closestBX = shapeB.vertexX[0] + fractionB * (shapeB.vertexX[1] - shapeB.vertexX[0]);
+	const closestBY = shapeB.vertexY[0] + fractionB * (shapeB.vertexY[1] - shapeB.vertexY[0]);
+	const normalX = (closestBX - closestAX) / distance;
+	const normalY = (closestBY - closestAY) / distance;
+	const alignmentA = shapeA.normalX[0] * normalX + shapeA.normalY[0] * normalY;
+	if (alignmentA >= FACE_ALIGNMENT || alignmentA <= -FACE_ALIGNMENT) {
+		clipPolygons(shapeA, shapeB, alignmentA > 0 ? 0 : 1, findOpposingEdge(shapeB, normalX, normalY), false, speculativeDistance, false, manifold);
+		return;
+	}
+	const alignmentB = -(shapeB.normalX[0] * normalX + shapeB.normalY[0] * normalY);
+	if (alignmentB >= FACE_ALIGNMENT || alignmentB <= -FACE_ALIGNMENT) {
+		clipPolygons(shapeB, shapeA, alignmentB > 0 ? 0 : 1, findOpposingEdge(shapeA, -normalX, -normalY), true, speculativeDistance, false, manifold);
+		return;
+	}
+	manifold.normalX = normalX;
+	manifold.normalY = normalY;
+	const middle = 0.5 * (shapeA.radius + distance - shapeB.radius);
+	const vertexA = fractionA < 0.5 ? 0 : 1;
+	const vertexB = fractionB < 0.5 ? 0 : 1;
+	pushManifoldPoint(manifold, closestAX + middle * normalX, closestAY + middle * normalY, distance - radius, vertexA * 256 + vertexB);
+}
+
+//==============================================================================
+// 방향과 가장 반대로 향한 변의 번호.
+//==============================================================================
+/**
+ * @param { WorldShape2D } shape
+ * @param { number } directionX
+ * @param { number } directionY
+ * @returns { number }
+ */
+function findOpposingEdge(shape, directionX, directionY) {
+	let edge = 0;
+	let minimumDot = System.Number.POSITIVE_INFINITY;
+	for (let index = 0; index < shape.count; ++index) {
+		const dot = directionX * shape.normalX[index] + directionY * shape.normalY[index];
+		if (dot < minimumDot) {
+			minimumDot = dot;
+			edge = index;
+		}
+	}
+	return edge;
+}
+
+//==============================================================================
 // 둥근 다각형과 둥근 다각형. (캡슐과 선분 포함)
 //==============================================================================
 /**
- * @param { WorldShape } shapeA
- * @param { WorldShape } shapeB
+ * @param { WorldShape2D } shapeA
+ * @param { WorldShape2D } shapeB
  * @param { number } speculativeDistance
  * @param { number } linearSlop
- * @param { Manifold } manifold
+ * @param { Manifold2D } manifold
  */
 function collidePolygons(shapeA, shapeB, speculativeDistance, linearSlop, manifold) {
 	const resultA = findMaximumSeparation(shapeA, shapeB);
@@ -412,15 +589,7 @@ function collidePolygons(shapeA, shapeB, speculativeDistance, linearSlop, manifo
 	// 맞은편 변. (기준 법선과 가장 반대로 향한 변)
 	const referenceNormalX = shape1.normalX[edge1];
 	const referenceNormalY = shape1.normalY[edge1];
-	let edge2 = 0;
-	let minimumDot = System.Number.POSITIVE_INFINITY;
-	for (let index = 0; index < shape2.count; ++index) {
-		const dot = referenceNormalX * shape2.normalX[index] + referenceNormalY * shape2.normalY[index];
-		if (dot < minimumDot) {
-			minimumDot = dot;
-			edge2 = index;
-		}
-	}
+	const edge2 = findOpposingEdge(shape2, referenceNormalX, referenceNormalY);
 
 	if (separation > 0.1 * linearSlop) {
 		// 떨어져 있으면 두 변의 가장 가까운 점을 보고, 꼭짓점끼리면 그 사이 방향을 법선으로 쓴다.
@@ -445,9 +614,10 @@ function collidePolygons(shapeA, shapeB, speculativeDistance, linearSlop, manifo
 			if (distance > speculativeDistance + radius) {
 				return;
 			}
-			if (distance > NORMALIZE_EPSILON) {
-				let normalX = (vertex2X - vertex1X) / distance;
-				let normalY = (vertex2Y - vertex1Y) / distance;
+			let normalX = distance > NORMALIZE_EPSILON ? (vertex2X - vertex1X) / distance : referenceNormalX;
+			let normalY = distance > NORMALIZE_EPSILON ? (vertex2Y - vertex1Y) / distance : referenceNormalY;
+			// 너비가 같은 상자가 곧게 마주 보면 꼭짓점끼리여도 면끼리 닿는 것이라 아래에서 점 두 개를 낸다.
+			if (normalX * referenceNormalX + normalY * referenceNormalY < FACE_ALIGNMENT) {
 				const surface1X = vertex1X + shape1.radius * normalX;
 				const surface1Y = vertex1Y + shape1.radius * normalY;
 				const surface2X = vertex2X - shape2.radius * normalX;
@@ -465,22 +635,23 @@ function collidePolygons(shapeA, shapeB, speculativeDistance, linearSlop, manifo
 			}
 		}
 	}
-	clipPolygons(shape1, shape2, edge1, edge2, isFlipped, speculativeDistance, manifold);
+	clipPolygons(shape1, shape2, edge1, edge2, isFlipped, speculativeDistance, false, manifold);
 }
 
 //==============================================================================
 // 기준 변의 옆면으로 맞은편 변을 잘라 닿음점 두 개를 내기.
 //==============================================================================
 /**
- * @param { WorldShape } shape1 기준 모양.
- * @param { WorldShape } shape2 맞은편 모양.
+ * @param { WorldShape2D } shape1 기준 모양.
+ * @param { WorldShape2D } shape2 맞은편 모양.
  * @param { number } edge1
  * @param { number } edge2
  * @param { boolean } isFlipped shape1 이 B 면 참.
  * @param { number } speculativeDistance
- * @param { Manifold } manifold
+ * @param { boolean } isSpanChecked 맞은편 변이 기준 변의 옆으로 벗어났으면 점을 내지 않을지.
+ * @param { Manifold2D } manifold
  */
-function clipPolygons(shape1, shape2, edge1, edge2, isFlipped, speculativeDistance, manifold) {
+function clipPolygons(shape1, shape2, edge1, edge2, isFlipped, speculativeDistance, isSpanChecked, manifold) {
 	const index11 = edge1;
 	const index12 = (edge1 + 1) % shape1.count;
 	const index21 = edge2;
@@ -503,6 +674,9 @@ function clipPolygons(shape1, shape2, edge1, edge2, isFlipped, speculativeDistan
 	const upper2 = (vertex21X - vertex11X) * tangentX + (vertex21Y - vertex11Y) * tangentY;
 	const lower2 = (vertex22X - vertex11X) * tangentX + (vertex22Y - vertex11Y) * tangentY;
 	const span = upper2 - lower2;
+	if (isSpanChecked && (upper2 < lower1 || lower2 > upper1)) {
+		return;
+	}
 
 	let lowerX = vertex22X;
 	let lowerY = vertex22Y;
@@ -552,216 +726,112 @@ function clipPolygons(shape1, shape2, edge1, edge2, isFlipped, speculativeDistan
 }
 
 //==============================================================================
-// 광선이 월드 모양에 맞는지. (맞으면 [몫, 맞은 점 x, y, 법선 x, y], 아니면 null. 시작점이 안에 있으면 맞지 않은 것으로 친다)
+// 사슬 선분에서 바깥으로 향한 법선을 어떻게 다룰지. (ChainNormal2D 값)
+// - 이웃 선분이 이어진 끝에서는 그 이웃이 맡을 방향의 법선을 받지 않는다. 받으면 평평한 땅의 이음매에 걸려 튄다. (Box2D 의 유령 꼭짓점과 같은 뜻)
+//   볼록한 끝이면 두 면의 법선 사이만 받고 넘으면 이웃에 맡긴다. 평평하거나 오목한 끝이면 이 선분의 면 법선으로 바꾼다.
 //==============================================================================
 /**
- * @param { WorldShape } shape
- * @param { number } originX
- * @param { number } originY
- * @param { number } translationX
- * @param { number } translationY
- * @param { number } maximumFraction
- * @returns { number[] | null }
- */
-export function rayCastWorldShape(shape, originX, originY, translationX, translationY, maximumFraction) {
-	if (shape.type === ShapeType2D.circle) {
-		return rayCastCircle(shape.centerX, shape.centerY, shape.radius, originX, originY, translationX, translationY, maximumFraction);
-	}
-	if (shape.radius > 0) {
-		const isInside = testPointInWorldShape(shape, originX, originY);
-		if (isInside) {
-			return null;
-		}
-		let bestResult = null;
-		let bestFraction = maximumFraction;
-		for (let index = 0; index < shape.count; ++index) {
-			const circleResult = rayCastCircle(shape.vertexX[index], shape.vertexY[index], shape.radius, originX, originY, translationX, translationY, bestFraction);
-			if (circleResult !== null && circleResult[0] <= bestFraction) {
-				bestFraction = circleResult[0];
-				bestResult = circleResult;
-			}
-			const nextIndex = (index + 1) % shape.count;
-			const normalX = shape.normalX[index];
-			const normalY = shape.normalY[index];
-			const edgeStartX = shape.vertexX[index] + shape.radius * normalX;
-			const edgeStartY = shape.vertexY[index] + shape.radius * normalY;
-			const edgeEndX = shape.vertexX[nextIndex] + shape.radius * normalX;
-			const edgeEndY = shape.vertexY[nextIndex] + shape.radius * normalY;
-			const edgeResult = rayCastOneSidedEdge(edgeStartX, edgeStartY, edgeEndX, edgeEndY, normalX, normalY, originX, originY, translationX, translationY, bestFraction);
-			if (edgeResult !== null && edgeResult[0] <= bestFraction) {
-				bestFraction = edgeResult[0];
-				bestResult = edgeResult;
-			}
-		}
-		return bestResult;
-	}
-	if (shape.count === 2) {
-		return rayCastSegment(shape.vertexX[0], shape.vertexY[0], shape.vertexX[1], shape.vertexY[1], originX, originY, translationX, translationY, maximumFraction);
-	}
-
-	// 뾰족한 다각형. (Cyrus-Beck 자르기)
-	let lower = 0;
-	let upper = maximumFraction;
-	let hitIndex = -1;
-	for (let index = 0; index < shape.count; ++index) {
-		const numerator = shape.normalX[index] * (shape.vertexX[index] - originX) + shape.normalY[index] * (shape.vertexY[index] - originY);
-		const denominator = shape.normalX[index] * translationX + shape.normalY[index] * translationY;
-		if (denominator === 0) {
-			if (numerator < 0) {
-				return null;
-			}
-		}
-		else if (denominator < 0 && numerator < lower * denominator) {
-			lower = numerator / denominator;
-			hitIndex = index;
-		}
-		else if (denominator > 0 && numerator < upper * denominator) {
-			upper = numerator / denominator;
-		}
-		if (upper < lower) {
-			return null;
-		}
-	}
-	if (hitIndex < 0) {
-		return null;
-	}
-	return [lower, originX + lower * translationX, originY + lower * translationY, shape.normalX[hitIndex], shape.normalY[hitIndex]];
-}
-
-//==============================================================================
-// 광선과 원.
-//==============================================================================
-/**
+ * @param { WorldShape2D } chain
+ * @param { number } outwardX
+ * @param { number } outwardY
  * @param { number } centerX
  * @param { number } centerY
- * @param { number } radius
- * @param { number } originX
- * @param { number } originY
- * @param { number } translationX
- * @param { number } translationY
- * @param { number } maximumFraction
- * @returns { number[] | null }
+ * @returns { number }
  */
-function rayCastCircle(centerX, centerY, radius, originX, originY, translationX, translationY, maximumFraction) {
-	const offsetX = originX - centerX;
-	const offsetY = originY - centerY;
-	const length = System.Math.sqrt(translationX * translationX + translationY * translationY);
-	if (length <= NORMALIZE_EPSILON) {
-		return null;
+export function classifyChainNormal(chain, outwardX, outwardY, centerX, centerY) {
+	const frontX = chain.normalX[0];
+	const frontY = chain.normalY[0];
+	const centerSide = (centerX - chain.vertexX[0]) * frontX + (centerY - chain.vertexY[0]) * frontY;
+	if (chain.isOneSided && centerSide < 0) {
+		return ChainNormal2D.skip;
 	}
-	const directionX = translationX / length;
-	const directionY = translationY / length;
-	// 광선 위에서 원 중심에 가장 가까운 점.
-	const closestDistance = -(offsetX * directionX + offsetY * directionY);
-	const closestX = offsetX + closestDistance * directionX;
-	const closestY = offsetY + closestDistance * directionY;
-	const closestSquared = closestX * closestX + closestY * closestY;
-	const radiusSquared = radius * radius;
-	if (closestSquared > radiusSquared) {
-		return null;
+	const facing = outwardX * frontX + outwardY * frontY;
+	let side = 1;
+	if (!chain.isOneSided) {
+		if (facing > CHAIN_TOLERANCE || facing < -CHAIN_TOLERANCE) {
+			side = facing > 0 ? 1 : -1;
+		}
+		else {
+			side = centerSide < 0 ? -1 : 1;
+		}
 	}
-	const halfChord = System.Math.sqrt(radiusSquared - closestSquared);
-	const hitDistance = closestDistance - halfChord;
-	if (hitDistance < 0 || hitDistance > maximumFraction * length) {
-		return null;
+	const snapped = side > 0 ? ChainNormal2D.front : ChainNormal2D.back;
+	if (side * facing < 0) {
+		return snapped;
 	}
-	const hitX = originX + hitDistance * directionX;
-	const hitY = originY + hitDistance * directionY;
-	const normalX = (hitX - centerX) / radius;
-	const normalY = (hitY - centerY) / radius;
-	return [hitDistance / length, hitX, hitY, normalX, normalY];
+	if (side * facing >= FACE_ALIGNMENT) {
+		return ChainNormal2D.accept;
+	}
+	const edgeX = chain.vertexX[1] - chain.vertexX[0];
+	const edgeY = chain.vertexY[1] - chain.vertexY[0];
+	const isEnd = outwardX * edgeX + outwardY * edgeY > 0;
+	if (!(isEnd ? chain.hasNext : chain.hasPrevious)) {
+		return ChainNormal2D.accept;
+	}
+	const neighborX = isEnd ? chain.nextX - chain.vertexX[1] : chain.previousX - chain.vertexX[0];
+	const neighborY = isEnd ? chain.nextY - chain.vertexY[1] : chain.previousY - chain.vertexY[0];
+	const neighborLength = System.Math.sqrt(neighborX * neighborX + neighborY * neighborY);
+	const isConvex = side * (neighborX * frontX + neighborY * frontY) < -CHAIN_TOLERANCE * neighborLength;
+	if (!isConvex) {
+		return snapped;
+	}
+	return outwardX * neighborX + outwardY * neighborY <= CHAIN_TOLERANCE * neighborLength ? ChainNormal2D.accept : ChainNormal2D.skip;
 }
 
 //==============================================================================
-// 광선과 양면 선분. (법선은 광선 쪽)
+// 사슬 선분이 낀 매니폴드를 이웃 선분에 맞게 고치기. (isFlipped 면 사슬이 B 쪽)
 //==============================================================================
 /**
- * @param { number } point1X
- * @param { number } point1Y
- * @param { number } point2X
- * @param { number } point2Y
- * @param { number } originX
- * @param { number } originY
- * @param { number } translationX
- * @param { number } translationY
- * @param { number } maximumFraction
- * @returns { number[] | null }
+ * @param { WorldShape2D } chain
+ * @param { WorldShape2D } other
+ * @param { boolean } isFlipped
+ * @param { number } speculativeDistance
+ * @param { Manifold2D } manifold
  */
-function rayCastSegment(point1X, point1Y, point2X, point2Y, originX, originY, translationX, translationY, maximumFraction) {
-	const edgeX = point2X - point1X;
-	const edgeY = point2Y - point1Y;
-	const edgeLength = System.Math.sqrt(edgeX * edgeX + edgeY * edgeY);
-	if (edgeLength <= NORMALIZE_EPSILON) {
-		return null;
+function filterChainManifold(chain, other, isFlipped, speculativeDistance, manifold) {
+	if (manifold.pointCount === 0) {
+		return;
 	}
-	let normalX = edgeY / edgeLength;
-	let normalY = -edgeX / edgeLength;
-	const numerator = normalX * (point1X - originX) + normalY * (point1Y - originY);
-	const denominator = normalX * translationX + normalY * translationY;
-	if (denominator === 0) {
-		return null;
+	const sign = isFlipped ? -1 : 1;
+	const kind = classifyChainNormal(chain, sign * manifold.normalX, sign * manifold.normalY, other.centerX, other.centerY);
+	if (kind === ChainNormal2D.accept) {
+		return;
 	}
-	const fraction = numerator / denominator;
-	if (fraction < 0 || fraction > maximumFraction) {
-		return null;
+	manifold.pointCount = 0;
+	if (kind === ChainNormal2D.skip) {
+		return;
 	}
-	const hitX = originX + fraction * translationX;
-	const hitY = originY + fraction * translationY;
-	const edgeFraction = ((hitX - point1X) * edgeX + (hitY - point1Y) * edgeY) / (edgeLength * edgeLength);
-	if (edgeFraction < 0 || edgeFraction > 1) {
-		return null;
+	const edge = kind === ChainNormal2D.front ? 0 : 1;
+	const normalX = chain.normalX[edge];
+	const normalY = chain.normalY[edge];
+	if (other.type !== ShapeType2D.circle) {
+		clipPolygons(chain, other, edge, findOpposingEdge(other, normalX, normalY), isFlipped, speculativeDistance, true, manifold);
+		return;
 	}
-	if (numerator > 0) {
-		normalX = -normalX;
-		normalY = -normalY;
+	const edgeX = chain.vertexX[1] - chain.vertexX[0];
+	const edgeY = chain.vertexY[1] - chain.vertexY[0];
+	const offsetX = other.centerX - chain.vertexX[0];
+	const offsetY = other.centerY - chain.vertexY[0];
+	const along = offsetX * edgeX + offsetY * edgeY;
+	if (along < 0 || along > edgeX * edgeX + edgeY * edgeY) {
+		return;
 	}
-	return [fraction, hitX, hitY, normalX, normalY];
-}
-
-//==============================================================================
-// 광선과 한쪽 면 변. (normal 쪽 밖에서 들어오는 광선만)
-//==============================================================================
-/**
- * @param { number } startX
- * @param { number } startY
- * @param { number } endX
- * @param { number } endY
- * @param { number } normalX
- * @param { number } normalY
- * @param { number } originX
- * @param { number } originY
- * @param { number } translationX
- * @param { number } translationY
- * @param { number } maximumFraction
- * @returns { number[] | null }
- */
-function rayCastOneSidedEdge(startX, startY, endX, endY, normalX, normalY, originX, originY, translationX, translationY, maximumFraction) {
-	const numerator = normalX * (startX - originX) + normalY * (startY - originY);
-	const denominator = normalX * translationX + normalY * translationY;
-	if (denominator >= 0 || numerator > 0) {
-		return null;
+	const height = offsetX * normalX + offsetY * normalY;
+	const separation = height - chain.radius - other.radius;
+	if (separation > speculativeDistance) {
+		return;
 	}
-	const fraction = numerator / denominator;
-	if (fraction < 0 || fraction > maximumFraction) {
-		return null;
-	}
-	const hitX = originX + fraction * translationX;
-	const hitY = originY + fraction * translationY;
-	const edgeX = endX - startX;
-	const edgeY = endY - startY;
-	const edgeLengthSquared = edgeX * edgeX + edgeY * edgeY;
-	const edgeFraction = ((hitX - startX) * edgeX + (hitY - startY) * edgeY) / edgeLengthSquared;
-	if (edgeFraction < 0 || edgeFraction > 1) {
-		return null;
-	}
-	return [fraction, hitX, hitY, normalX, normalY];
+	manifold.normalX = sign * normalX;
+	manifold.normalY = sign * normalY;
+	const middle = 0.5 * (chain.radius - height - other.radius);
+	pushManifoldPoint(manifold, other.centerX + middle * normalX, other.centerY + middle * normalY, separation, 0);
 }
 
 //==============================================================================
 // 점이 월드 모양 안에 있는지. (경계 위도 안)
 //==============================================================================
 /**
- * @param { WorldShape } shape
+ * @param { WorldShape2D } shape
  * @param { number } pointX
  * @param { number } pointY
  * @returns { boolean }

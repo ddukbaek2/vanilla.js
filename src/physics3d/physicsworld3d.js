@@ -9,7 +9,7 @@ import { Quaternion } from "../base/quaternion.js";
 import { FixedStepper } from "../misc/fixedstepper.js";
 import { AABB3D } from "../base/aabb3d.js";
 import { DynamicTree3D } from "../base/dynamictree3d.js";
-import { makeSoftness } from "./softness.js";
+import { makeSoftness } from "../base/softness.js";
 import { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D } from "./geometry3d.js";
 import { BodyId3D, JointId3D, ShapeId3D } from "./physicsid3d.js";
 import { BodyType3D, MotionLock3D, BodyDefinition3D, BodyData3D, Body3D, applyMotionLocks, setBodyRotation, updateBodyTransform } from "./body3d.js";
