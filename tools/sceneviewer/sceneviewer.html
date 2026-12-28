@@ -8823,10 +8823,12 @@ void main() {
      * import { CompressedTexture } from "./vanilla.js";
      * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
      * const response = await fetch("assets/rock.bc7.ktx2");
-     * const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
-     * if (CompressedTexture.isFormatSupported(webGL2RenderingContext, compressedTexture.getFormat())) {
-     * 	webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.createTexture());
-     * 	compressedTexture.uploadToBoundTexture(webGL2RenderingContext, compressedTexture.isColorData());
+     * if (response.ok) {
+     * 	const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
+     * 	if (CompressedTexture.isFormatSupported(webGL2RenderingContext, compressedTexture.getFormat())) {
+     * 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.createTexture());
+     * 		compressedTexture.uploadToBoundTexture(webGL2RenderingContext, compressedTexture.isColorData());
+     * 	}
      * }
      */
     uploadToBoundTexture(webGL2RenderingContext, isColorData) {
@@ -53660,7 +53662,7 @@ ${fragmentDefines}`) : solidFragmentHead;
      * import { ToonRenderer } from "./vanilla.js";
      * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
      * renderer.setFeatureQualityMask(ToonRenderer.readFeatureQualityMask(["matcap", "rim"]));
-     * if (renderer.getFeatureQualityMask() !== (8 + 1048576 + 2097152) * 4194304 + 4) {
+     * if (renderer.getFeatureQualityMask() !== ToonRenderer.readFeatureQualityMask(["matcap", "matcapTransform", "matcapNormalTexture", "rim", "rimLift"])) {
      * 	throw new Error("unexpected feature mask " + renderer.getFeatureQualityMask());
      * }
      */
@@ -91496,6 +91498,7 @@ void main() {
   var HALF_PI = 0.5 * PI;
   var QUARTER_PI = 0.25 * PI;
   var TANGENT_EIGHTH_PI = 0.414213562373095;
+  var MAXIMUM_USABLE_NUMBER = 1e15;
   var PhysicsMath2D = class _PhysicsMath2D extends Object2 {
     static {
       __name(this, "PhysicsMath2D");
@@ -91675,10 +91678,21 @@ void main() {
       return _Rotation2D.create(this.cosine * other.cosine - this.sine * other.sine, this.sine * other.cosine + this.cosine * other.sine);
     }
   };
+  function isUsableNumber(value) {
+    return value >= -MAXIMUM_USABLE_NUMBER && value <= MAXIMUM_USABLE_NUMBER;
+  }
+  __name(isUsableNumber, "isUsableNumber");
+  function chooseUsableNumber(value, fallback) {
+    return isUsableNumber(value) ? value : fallback;
+  }
+  __name(chooseUsableNumber, "chooseUsableNumber");
+  function chooseNumber(value, fallback) {
+    return System125.Number.isNaN(value) ? fallback : value;
+  }
+  __name(chooseNumber, "chooseNumber");
 
   // src/physics3d/physicsmath3d.js
   var System126 = globalThis;
-  var MAXIMUM_USABLE_NUMBER = 1e15;
   var PhysicsMath3D = class _PhysicsMath3D extends Object2 {
     static {
       __name(this, "PhysicsMath3D");
@@ -92001,10 +92015,6 @@ void main() {
     return true;
   }
   __name(invertSymmetric, "invertSymmetric");
-  function isUsableNumber(value) {
-    return value >= -MAXIMUM_USABLE_NUMBER && value <= MAXIMUM_USABLE_NUMBER;
-  }
-  __name(isUsableNumber, "isUsableNumber");
   function isUsableVector(vector) {
     return isUsableNumber(vector.x) && isUsableNumber(vector.y) && isUsableNumber(vector.z);
   }
@@ -92013,14 +92023,6 @@ void main() {
     return isUsableNumber(rotation.x) && isUsableNumber(rotation.y) && isUsableNumber(rotation.z) && isUsableNumber(rotation.w);
   }
   __name(isUsableRotation, "isUsableRotation");
-  function chooseUsableNumber(value, fallback) {
-    return isUsableNumber(value) ? value : fallback;
-  }
-  __name(chooseUsableNumber, "chooseUsableNumber");
-  function chooseNumber(value, fallback) {
-    return System126.Number.isNaN(value) ? fallback : value;
-  }
-  __name(chooseNumber, "chooseNumber");
 
   // src/physics3d/hullbuilder3d.js
   var System127 = globalThis;
@@ -104820,7 +104822,7 @@ void main() {
     }
   };
 
-  // src/physics3d/softness.js
+  // src/base/softness.js
   var System146 = globalThis;
   var Softness = class extends Object2 {
     static {
@@ -108697,7 +108699,7 @@ void main() {
       return state.contactList.length - state.contactFreeList.length;
     }
     //==============================================================================
-    // 지난 걸음의 닿기 시작 사건 목록. (다음 step 까지 쓴다)
+    // 지난 걸음의 닿기 시작 사건 목록. (다음 step 이나 advance 까지 쓴다)
     //==============================================================================
     /**
      * @returns { ContactEvent3D[] } 닿기 시작 사건.
@@ -108717,7 +108719,7 @@ void main() {
       return state.contactEndEventList;
     }
     //==============================================================================
-    // 지난 걸음의 센서 들어옴 사건 목록. (다음 step 까지 쓴다)
+    // 지난 걸음의 센서 들어옴 사건 목록. (다음 step 이나 advance 까지 쓴다)
     //==============================================================================
     /**
      * @returns { SensorEvent3D[] } 센서 들어옴 사건.
@@ -108778,6 +108780,7 @@ void main() {
     }
     //==============================================================================
     // 프레임 시간만큼 고정 걸음으로 나아가기. (그리기 보간 몫을 돌려준다)
+    // - 사건 목록은 이번에 돈 걸음 모두의 것이다. 걸음이 없던 프레임에는 비어 있다.
     //==============================================================================
     /**
      * @param { number } timeDelta 이번 프레임의 시간. (초)
@@ -108786,9 +108789,24 @@ void main() {
     advance(timeDelta) {
       const state = this.getState();
       const subStepCount = state.subStepCount;
+      let contactBeginEventList = [];
+      let contactEndEventList = [];
+      let contactHitEventList = [];
+      let sensorBeginEventList = [];
+      let sensorEndEventList = [];
       state.interpolationAlpha = state.fixedStepper.advance(timeDelta, (stepSeconds) => {
         this.step(stepSeconds, subStepCount);
+        contactBeginEventList = contactBeginEventList.concat(state.contactBeginEventList);
+        contactEndEventList = contactEndEventList.concat(state.contactEndEventList);
+        contactHitEventList = contactHitEventList.concat(state.contactHitEventList);
+        sensorBeginEventList = sensorBeginEventList.concat(state.sensorBeginEventList);
+        sensorEndEventList = sensorEndEventList.concat(state.sensorEndEventList);
       });
+      state.contactBeginEventList = contactBeginEventList;
+      state.contactEndEventList = contactEndEventList;
+      state.contactHitEventList = contactHitEventList;
+      state.sensorBeginEventList = sensorBeginEventList;
+      state.sensorEndEventList = sensorEndEventList;
       return state.interpolationAlpha;
     }
     //==============================================================================
