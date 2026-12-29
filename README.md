@@ -72,7 +72,7 @@ vanilla.js 는 외부 라이브러리 없이 브라우저에서 바로 동작하
 | Timeline Showcase | [열기](https://vanillapunch.com/tools/demo/timelineshowcase/) |
 | Sprite Effects | [열기](https://vanillapunch.com/tools/demo/spriteeffects/) |
 
-웹 저작 도구(UI Editor, Particle Editor, Timeline Editor, Visual Editor)는 <https://vanillapunch.com/tools/editor/> 에서 바로 열립니다.
+웹 저작 도구(Scene Editor, UI Editor, Particle Editor, Timeline Editor, Visual Editor)는 <https://vanillapunch.com/tools/> 에서 바로 열립니다.
 
 ## 문서
 
