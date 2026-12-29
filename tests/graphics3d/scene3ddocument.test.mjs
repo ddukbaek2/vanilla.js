@@ -5,7 +5,7 @@
 // - 3. 상대 경로: ".", "..", 역슬래시, 폴더 잇기, 주소로 바꾸기(공백, 한글, #).
 // - 4. 잘못된 글: 틀린 칸의 자리를 적은 오류.
 // - 5. 엔진과의 짝: 고르는 글이 엔진의 열거와 같고, 후처리와 바깥선과 툰 빛 반응과 장면 빛과 재질의 세터가 모두 씬 파일의 칸을 가진다. (세터를 더하면 이 표에도 더해야 통과한다)
-// - 6. 기본 씬 파일(tools/sceneviewer/scenes)이 읽히고 빈 자리가 하나씩 있다.
+// - 6. 기본 씬 파일(tools/sceneviewer/scenes)이 읽히고 저장한 꼴 그대로다. 모델을 끼워 보는 셋(studio, toon, realistic)은 빈 자리가 하나씩이고, 편집의 시작 틀(empty, outdoor, example)은 없다.
 // - 7. 맞추기 셈: 물체의 fit, 카메라의 fit, 그림자의 덮는 자리.
 // - 러스트 판(vanilla-engine) src/graphics3d/scene3ddocumenttests.rs 가 같은 자료와 같은 기준이다.
 //==============================================================================
@@ -103,6 +103,10 @@ checkEqual(readSceneFileUrl("https://example.com/scenes/room.scene3d.json?versio
 checkEqual(readSceneFileUrl("https://example.com/scenes/room.scene3d.json", "무늬 #1.png"), "https://example.com/scenes/" + encodeURIComponent("무늬 #1.png"), "공백과 한글과 #");
 checkEqual(readSceneFileUrl("https://example.com/scenes/room.scene3d.json", "https://other.com/a.glb?key=1"), "https://other.com/a.glb?key=1", "바깥 주소");
 
+// 점광이 물체마다의 한도보다 많은 씬도 읽고 모두 지킨다.
+const manyLightData = parseSceneText(JSON.stringify({ kind: "scene3d", version: 1, light: { pointLights: Array.from({ length: 300 }, (unused, index) => ({ position: [index, 2, 0], range: 4 })) } }));
+checkEqual(manyLightData.light.pointLights.length, 300, "점광 300 개의 씬");
+
 //==============================================================================
 // 4. 잘못된 글.
 //==============================================================================
@@ -140,14 +144,73 @@ for (const [extra, word] of [
 	[{ objects: [{ name: "a", drawableMaterials: [{ drawable: 0, material: "steel" }] }] }, "steel"],
 	[{ objects: [{ name: "a", drawableMaterials: [{ drawable: -1 }] }] }, "objects[0].drawableMaterials[0].drawable"],
 	[{ objects: [{ name: "a", parent: "b" }] }, "부모"],
+	[{ objects: [{ name: "a", light: { type: "area" } }] }, "objects[0].light.type"],
+	[{ objects: [{ name: "a", light: { range: "far" } }] }, "objects[0].light.range"],
+	[{ objects: [{ name: "a", prefab: "a.scene3d.json", light: {} }] }, "prefab 과 light"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, light: {} }] }, "terrain 과 light"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, light: {} }] }, "foliage 와 light"],
+	[{ cameras: [{ name: "a", parent: "car" }] }, "cameras[0] 의 부모 \"car\""],
+	[{ reflectionProbes: [{}, { parent: "car" }], objects: [{ name: "a" }] }, "reflectionProbes[1] 의 부모 \"car\""],
 	[{ objects: [{ name: "a", parent: "b" }, { name: "b", parent: "a" }] }, "돌고 돈다"],
 	[{ objects: [{ name: "a", drawOptions: { castsShadow: "no" } }] }, "objects[0].drawOptions.castsShadow"],
 	[{ reflectionProbes: [{ refresh: "always" }] }, "reflectionProbes[0].refresh"],
+	[{ objects: [{ name: "a", terrain: {} }] }, "objects[0].terrain.file"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", materialType: "unlit" } }] }, "objects[0].terrain.materialType"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", layers: Array.from({ length: 17 }, () => ({})) } }] }, "objects[0].terrain.layers"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", layers: [{}, { tileSize: 0 }] } }] }, "objects[0].terrain.layers[1].tileSize"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", layers: [{ baseColorTexture: 1 }] } }] }, "objects[0].terrain.layers[0].baseColorTexture"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", textureSize: 4097 } }] }, "objects[0].terrain.textureSize"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", heightTransition: 1.5 } }] }, "objects[0].terrain.heightTransition"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, rotation: [0, 1, 0, 0] }] }, "objects[0].rotation"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, scale: [1, 2, 1] }] }, "objects[0].scale"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, model: "a.glb" }] }, "terrain 과 model"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, prefab: "a.scene3d.json" }] }, "prefab"],
+	[{ objects: [{ name: "a", foliage: {} }] }, "objects[0].foliage.file"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, terrain: { file: "a.terrain" } }] }, "terrain 과 foliage"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, mesh: { type: "box" } }] }, "foliage 와 mesh"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, prefab: "a.scene3d.json" }] }, "prefab"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, rotation: [0, 1, 0, 0] }] }, "objects[0].rotation"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, scale: [1, 2, 1] }] }, "objects[0].scale"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", surface: 3 } }] }, "objects[0].foliage.surface"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", wind: { strength: 2 } } }] }, "objects[0].foliage.wind.strength"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: Array.from({ length: 257 }, () => ({})) } }] }, "objects[0].foliage.types"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: Array.from({ length: 9 }, () => ({ model: "a.glb" })) }] } }] }, "objects[0].foliage.types[0].levels"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{}] }] } }] }, "objects[0].foliage.types[0].levels[0]"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ model: "a.glb", mesh: { type: "grassTuft" } }] }] } }] }, "objects[0].foliage.types[0].levels[0]"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "box" } }] }] } }] }, "levels[0].mesh.type"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: {} }] }] } }] }, "levels[0].mesh.type"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "grassTuft", bladeCount: 300 } }] }] } }] }, "levels[0].mesh.bladeCount"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "grassTuft", tipColor: "green" } }] }] } }] }, "levels[0].mesh.tipColor"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "crossPlane" }, material: "leaf" }] }] } }] }, "leaf"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { type: "mesh" } }] }, "objects[0].collider.type"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { size: [1, 0, 1] } }] }, "objects[0].collider.size"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { radius: 0 } }] }, "objects[0].collider.radius"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { friction: -1 } }] }, "objects[0].collider.friction"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { categoryBits: 4294967296 } }] }, "objects[0].collider.categoryBits"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { groupIndex: 0.5 } }] }, "objects[0].collider.groupIndex"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { type: "convexHull", maximumVertices: 65 } }] }, "objects[0].collider.maximumVertices"],
+	[{ objects: [{ name: "a", mesh: { type: "box" }, collider: { type: "heightField" } }] }, "heightField 는 terrain"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, collider: { type: "box" } }] }, "지형의 충돌은 heightField"],
+	[{ objects: [{ name: "a", prefab: "a.scene3d.json", collider: {} }] }, "프리팹을 놓은 물체"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, collider: {} }] }, "foliage.types"],
+	[{ objects: [{ name: "a", collider: {} }] }, "모형도 도형도 없는"],
+	[{ objects: [{ name: "a", collider: { type: "capsule", radius: 1 } }] }, "모형도 도형도 없는"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ collider: { type: "capsule", radius: 1 } }] } }] }, "objects[0].foliage.types[0].collider"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ collider: { type: "convexHull" } }] } }] }, "objects[0].foliage.types[0].collider.type"],
+	[{ objects: [{ name: "a", navigation: { area: 64 } }] }, "objects[0].navigation.area"],
+	[{ objects: [{ name: "a", navigationVolume: {} }] }, "objects[0].navigationVolume.size"],
+	[{ navigation: { cellSize: 0 } }, "navigation.cellSize"],
+	[{ navigation: { slopeLimit: 2 } }, "navigation.slopeLimit"],
+	[{ navigation: { tileSize: 12 } }, "navigation.tileSize"],
+	[{ navigation: { areas: [{ name: "water" }] } }, "navigation.areas[0].index"],
+	[{ navigation: { areas: [{ index: 2 }, { index: 2 }] } }, "구역 2"],
+	[{ navigation: { areas: [{ index: 2, cost: 0 }] } }, "navigation.areas[0].cost"],
 ]) {
 	const errorText = readSceneError(extra);
 	check(errorText.startsWith("Scene3D: ") && errorText.includes(word), `${JSON.stringify(extra)} 의 오류: ${errorText}`);
 }
 parseSceneText(JSON.stringify({ kind: "scene3d", version: 1, light: { sunDirection: null }, objects: [{ name: "a", mesh: null, model: null }] }));
+parseSceneText(JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "a", isMtoonFollowed: true, model: "a.vrm" }, { name: "b", rotation: [0, 0, 0, 1], scale: [1, 1, 1], terrain: { file: "a.terrain", layers: [{ name: "grass", tileSize: null }] }, drawOptions: { castsShadow: false } }] }));
 
 //==============================================================================
 // 5. 엔진과의 짝.
@@ -173,6 +236,7 @@ const checkChoice = (pathText, enumeration, table = SCENE_TABLE) => {
 };
 checkChoice("colorSpace", vanilla.ColorSpace);
 checkChoice("light.sunBakeMode", vanilla.LightBakeMode);
+checkChoice("objects.light.bakeMode", vanilla.LightBakeMode);
 checkChoice("shadow.filter", vanilla.ShadowFilter);
 checkChoice("shadow.updateMode", vanilla.ShadowUpdateMode);
 checkChoice("postProcess.toneMapping", vanilla.ToneMapping);
@@ -225,7 +289,7 @@ const SETTER_TABLE_LIST = [
 	}],
 	[vanilla.ToonLightResponse, SCENE_TABLE, {
 		setBacklight: "toon.backlight", setBandCount: "toon.bandCount", setBandRamp: "toon.bandRamp", setEnvironmentDiffuse: "toon.isEnvironmentDiffuse", setLightColorUsage: "toon.lightColorUsage", setLightColorUsageAmount: "toon.lightColorUsage",
-		setLightIntensityLimited: "toon.isLightIntensityLimited", setLightModel: "light.isEnergyNormalized", setLightProbeDiffuse: "toon.isLightProbeDiffuse", setLightmapDiffuse: "toon.isLightmapDiffuse", setRampTexture: "toon.rampTexture", setRimLight: "toon.rimLight",
+		setLightIntensityLimited: "toon.isLightIntensityLimited", setLightModel: "light.isEnergyNormalized", setLightProbeDiffuse: "toon.isLightProbeDiffuse", setLightmapDiffuse: "toon.isLightmapDiffuse", setRampTexture: "toon.rampTexture", setRimLift: "toon.rimLight.lift", setRimLight: "toon.rimLight",
 		setRimShade: "toon.rimShade", setShade: "toon.shade", setShadeRamp: "toon.shadeRamp", setShadeRimLight: "toon.shadeRimLight", setSpecular: "toon.specular", setSpecularRamp: "toon.specularRamp",
 	}],
 	[vanilla.MaterialBase, MATERIAL_STATE_TABLE, {
@@ -259,12 +323,13 @@ for (const [engineClass, table, setterTable] of SETTER_TABLE_LIST) {
 //==============================================================================
 const scenesPath = path.join(repositoryPath, "tools/sceneviewer/scenes");
 const sceneFileList = fs.readdirSync(scenesPath).filter((name) => name.endsWith(".scene3d.json"));
-check(sceneFileList.length >= 3, "기본 씬 셋");
+const slotSceneNameSet = new Set(["studio", "toon", "realistic"]);
+check([...slotSceneNameSet].every((name) => sceneFileList.includes(`${name}.scene3d.json`)), "모델을 끼워 보는 씬 셋");
 for (const fileName of sceneFileList) {
 	const text = fs.readFileSync(path.join(scenesPath, fileName), "utf8");
 	const data = parseSceneText(text);
 	checkEqual(writeSceneText(data), text, `${fileName} 은 저장한 꼴 그대로`);
-	checkEqual(data.objects.filter((object) => object.isSlot === true).length, 1, `${fileName} 의 빈 자리`);
+	checkEqual(data.objects.filter((object) => object.isSlot === true).length, slotSceneNameSet.has(fileName.replace(".scene3d.json", "")) ? 1 : 0, `${fileName} 의 빈 자리`);
 }
 
 //==============================================================================

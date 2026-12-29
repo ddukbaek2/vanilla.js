@@ -1,19 +1,20 @@
 //==============================================================================
-// 3D 내비게이션 초안의 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
+// 3D 내비게이션 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
 // - 실행: node tools/navigation3dcompare.mjs                     장면을 돌려 덤프를 찍는다.
-//         node tools/navigation3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/experimental/navigation3d/comparison.txt)
+//         node tools/navigation3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/navigation3d/comparison.txt)
 //         node tools/navigation3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
-// - 장면: 여섯 모양과 구역 상자와 이음이 섞인 언덕, 겹친 층과 나선 계단, 장애물을 옮기며 일부만 다시 굽기, 이음을 건너고 문을 지나는 무리.
+// - 장면: 여섯 모양과 구역 상자와 이음이 섞인 언덕, 겹친 층과 나선 계단, 장애물을 옮기며 일부만 다시 굽기, 이음을 건너고 문을 지나는 무리,
+//   지형과 상자와 메시로 된 맵을 구워 캐릭터가 걸어가고 저장한 것을 읽기, 쓸 수 없는 값을 넣기.
 //   타일마다 저장 바이트의 해시(FNV-1a)와 개수, 찾은 길과 광선과 미끄러짐과 벽과 무작위 자리, 무리의 자리와 속도를 f64 비트(16 진수)로 적는다.
-// - 러스트 쪽은 src/experimental/navigation3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
+// - 러스트 쪽은 src/navigation3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
-import { Quaternion, Vector3 } from "../import.js";
-import * as Experimental from "../src/experimental/experimental.js";
-import { NavigationByteWriter3D, writeTile } from "../src/experimental/navigation3d/navigationserializer3d.js";
+import { Quaternion, TerrainData, Vector3 } from "../import.js";
+import * as E from "../import.js";
+import { PhysicsMath2D } from "../src/base/physicsmath2d.js";
+import { NavigationByteWriter3D, writeTile } from "../src/navigation3d/navigationserializer3d.js";
 import * as fs from "node:fs";
 
 const System = globalThis;
-const E = Experimental;
 const STEP = 1 / 60;
 
 //==============================================================================
@@ -129,7 +130,7 @@ function runHillScene(lineList) {
 	const heights = [];
 	for (let row = 0; row < 41; ++row) {
 		for (let column = 0; column < 41; ++column) {
-			heights.push(1.4 * E.PhysicsMath2D.computeSine(column * 0.3) * E.PhysicsMath2D.computeCosine(row * 0.26) + 0.3 * random());
+			heights.push(1.4 * PhysicsMath2D.computeSine(column * 0.3) * PhysicsMath2D.computeCosine(row * 0.26) + 0.3 * random());
 		}
 	}
 	source.addShape(E.HeightField3D.create(41, 41, heights, 1, 1), vector(-20, 0, -20));
@@ -191,7 +192,7 @@ function runTowerScene(lineList) {
 	}
 	source.addShape(E.Box3D.makeBox(1, 0.15, 1.4), vector(2.8, 2.85, 0));
 	for (let index = 0; index < 40; ++index) {
-		const rotation = E.PhysicsMath2D.computeRotation(index * System.Math.PI / 8);
+		const rotation = PhysicsMath2D.computeRotation(index * System.Math.PI / 8);
 		source.addShape(E.Box3D.makeBox(0.75, 0.1, 1.4), vector(rotation.cosine * 2.6 + 4, index * 0.2, rotation.sine * 2.6 + 5), turn(0.5 * System.Math.PI - index * System.Math.PI / 8));
 	}
 	const settings = new E.NavigationMeshSettings3D();
@@ -270,6 +271,164 @@ function runCrowdScene(lineList) {
 }
 
 //==============================================================================
+// 지형과 상자 계단과 메시 비탈과 바위로 된 맵. 물리 월드와 굽는 원본에 같은 모양을 넣고, 캐릭터 둘이 높은 바닥까지 걸어간다.
+//==============================================================================
+function runMapScene(lineList) {
+	const random = createRandom(451);
+	const terrainData = TerrainData.create({ resolution: 65, width: 48, depth: 48 });
+	terrainData.addHeightNoise({ x: 24, z: 24, radius: 100, strength: 1.6, falloff: 0 }, 9, 5);
+	for (let row = 0; row < 65; ++row) {
+		for (let column = 0; column < 65; ++column) {
+			// 가운데는 평평하게 둔다.
+			const distance = System.Math.max(System.Math.abs(column - 32), System.Math.abs(row - 32)) * 0.75;
+			const share = System.Math.min(1, System.Math.max(0, (distance - 9) / 6));
+			terrainData.setHeight(column, row, terrainData.getHeight(column, row) * share);
+		}
+	}
+	const world = new E.PhysicsWorld3D(new E.WorldDefinition3D(1));
+	const source = new E.NavigationMeshSource3D();
+	const place = (geometry, position, rotation) => {
+		const definition = new E.BodyDefinition3D();
+		definition.position = position;
+		definition.rotation = rotation;
+		world.createShape(world.createBody(definition), new E.ShapeDefinition3D(), geometry);
+		return source.addShape(geometry, position, rotation);
+	};
+	const identity = Quaternion.identity();
+	place(E.HeightField3D.createFromTerrain(terrainData), vector(-24, 0, -24), identity);
+	place(E.Box3D.makeBox(3, 1, 3), vector(0, 1, 0), identity);
+	for (let index = 0; index < 8; ++index) {
+		const halfHeight = 0.125 * (index + 1);
+		place(E.Box3D.makeBox(0.2, halfHeight, 1.2), vector(-6 + index * 0.4, halfHeight, 0), identity);
+	}
+	const ramp = E.TriangleMesh3D.create([0, 2, -1.2, 0, 2, 1.2, 4, 0, 1.2, 4, 0, -1.2], [0, 1, 2, 0, 2, 3], true);
+	place(ramp, vector(3, 0, 0), identity);
+	for (let index = 0; index < 14; ++index) {
+		const pointList = [];
+		for (let point = 0; point < 14; ++point) {
+			const x = random() * 2.4 - 1.2;
+			const y = random() * 2 - 0.6;
+			const z = random() * 2.4 - 1.2;
+			pointList.push(vector(x, y, z));
+		}
+		const x = random() * 40 - 20;
+		const z = random() * 40 - 20;
+		if (System.Math.abs(x) > 8 || System.Math.abs(z) > 5) {
+			place(E.ConvexHull3D.makeHull(pointList, 16), vector(x, terrainData.readHeight(x + 24, z + 24), z), turn(random() * 3));
+		}
+	}
+	const crateId = place(E.Box3D.makeBox(1, 1, 1), vector(-8, 1, 6), identity);
+	const mesh = E.NavigationMesh3D.build(new E.NavigationMeshSettings3D(), source);
+	writeMesh(lineList, "map", mesh);
+	writeQueries(lineList, "map", mesh, random, new E.NavigationQueryFilter3D(), 20, 16);
+
+	const crowd = new E.NavigationCrowd3D();
+	const walkerList = [];
+	for (const [x, z] of [[-18, 14], [17, -12]]) {
+		const definition = new E.NavigationAgentDefinition3D();
+		definition.position = vector(x, terrainData.readHeight(x + 24, z + 24), z);
+		definition.isMovedExternally = true;
+		const agent = crowd.getAgent(crowd.addAgent(definition));
+		agent.setTarget(vector(0, 2, x < 0 ? 1.5 : -1.5));
+		const controller = new E.CharacterController3D(definition.radius, definition.height);
+		controller.setFootPosition(definition.position);
+		walkerList.push({ agent, controller });
+	}
+	for (let step = 0; step < 900; ++step) {
+		crowd.update(mesh, STEP);
+		for (const { agent, controller } of walkerList) {
+			const velocity = agent.getVelocity();
+			controller.moveBy(world, vector(velocity.x * STEP, -0.08, velocity.z * STEP));
+			agent.setPosition(controller.getFootPosition());
+			if (step % 60 === 59) {
+				lineList.push("walk " + step + " " + agent.getState() + " " + (controller.isGrounded() ? 1 : 0) + " " + vectorBits(controller.getFootPosition()));
+			}
+		}
+	}
+
+	// 상자를 옮기고 지형을 고쳐 닿은 타일만 다시 굽는다. 새로 구운 것과 같다.
+	source.takeChangedBounds();
+	source.setTransform(crateId, vector(-13, 1, -4), turn(0.4));
+	const builder = new E.NavigationMeshBuilder3D(mesh, source.takeChangedBounds());
+	while (!builder.step(mesh, source, 5)) {
+		// 끝까지.
+	}
+	const freshMesh = E.NavigationMesh3D.build(new E.NavigationMeshSettings3D(), source);
+	lineList.push("map again " + builder.getTileCount() + " " + computeHash(mesh.toBytes()) + " " + computeHash(freshMesh.toBytes()));
+	const loadedMesh = E.NavigationMesh3D.fromBytes(mesh.toBytes());
+	writePath(lineList, "map loaded", loadedMesh.findPath(vector(-18, 0, 14), vector(0, 2, 0), new E.NavigationQueryFilter3D()));
+}
+
+//==============================================================================
+// 쓸 수 없는 값: 받지 않은 것과 고친 설정과 그 뒤의 상태가 같다.
+//==============================================================================
+function runBrokenScene(lineList) {
+	const filter = new E.NavigationQueryFilter3D();
+	const crowd = new E.NavigationCrowd3D();
+	const identity = Quaternion.identity();
+	const boxMesh = E.Box3D.makeBox(6, 0.5, 6);
+	for (const value of [System.Number.NaN, System.Number.POSITIVE_INFINITY, System.Number.NEGATIVE_INFINITY, 1e300, 1e15, 1e9]) {
+		const source = new E.NavigationMeshSource3D();
+		const floorId = source.addShape(boxMesh, vector(0, -0.5, 0));
+		const idList = [
+			source.addShape(E.Box3D.makeBox(1, 1, 1), vector(value, 0, 0)),
+			source.addShape(E.Box3D.makeBox(1, value, 1), vector(3, 0, 3)),
+			source.addShape(E.Sphere3D.create(vector(0, value, 0), 1), vector(3, 0, 3)),
+			source.addTriangles([0, 0, 0, 0, value, 1, 1, 0, 0], [0, 1, 2]),
+			source.addAreaVolume(E.Box3D.makeBox(1, 1, 1), vector(0, value, 0), identity, 4),
+			source.setTransform(floorId, vector(0, value, 0), identity) ? 1 : 0,
+		];
+		source.setTransform(floorId, vector(0, -0.5, 0), identity);
+		const mesh = E.NavigationMesh3D.build(new E.NavigationMeshSettings3D(), source);
+		lineList.push("broken source " + idList.join(" ") + " " + mesh.getTileCount() + " " + computeHash(mesh.toBytes()));
+
+		const settings = new E.NavigationMeshSettings3D();
+		settings.agentRadius = value;
+		settings.agentHeight = value;
+		settings.stepHeight = value;
+		settings.slopeLimit = value;
+		settings.minimumRegionArea = value;
+		settings.edgeMaximumError = value;
+		settings.detailSampleDistance = value;
+		settings.detailMaximumError = value;
+		const settingsBytes = new E.NavigationMesh3D(settings).toBytes();
+		settings.cellSize = value;
+		lineList.push("broken settings " + computeHash(settingsBytes) + " " + computeHash(new E.NavigationMesh3D(settings).toBytes()) + " " + (E.NavigationMesh3D.fromBytes(settingsBytes) === null ? 0 : 1));
+
+		const start = mesh.findNearestPoint(vector(1, 0, 1), filter);
+		const ray = mesh.raycast(start, vector(value, 0, 0), filter);
+		const slide = mesh.moveAlongSurface(start, vector(value, 0, 0), filter);
+		const spot = mesh.findRandomPoint(value, value, filter);
+		const near = mesh.findNearestPoint(vector(value, 0, 0), filter);
+		lineList.push("broken query " + (ray === null ? "-" : toBits(ray.fraction)) + " " + (slide === null ? "-" : vectorBits(slide.position)) + " " + (spot === null ? "-" : vectorBits(spot.position)) + " " + (near === null ? "-" : vectorBits(near.position)));
+		const link = new E.NavigationLinkDefinition3D(vector(-4, 0, 0), vector(value, 0, 0));
+		const cost = new E.NavigationLinkDefinition3D(vector(-4, 0, 0), vector(4, 0, 0));
+		cost.cost = value;
+		cost.searchRadius = value;
+		lineList.push("broken link " + mesh.addLink(link) + " " + mesh.addLink(cost));
+
+		const definition = new E.NavigationAgentDefinition3D();
+		definition.position = vector(value, 0, 0);
+		definition.radius = value;
+		definition.maximumSpeed = value;
+		definition.maximumAcceleration = value;
+		definition.neighborDistance = value;
+		definition.timeHorizon = value;
+		const agent = crowd.getAgent(crowd.addAgent(definition));
+		agent.setTarget(vector(value, 0, value));
+		agent.setMaximumSpeed(value);
+		const healthy = crowd.getAgent(crowd.addAgent(new E.NavigationAgentDefinition3D()));
+		healthy.setTarget(vector(3, 0, 2));
+		for (let step = 0; step < 90; ++step) {
+			crowd.update(mesh, step === 4 ? value : STEP);
+		}
+		lineList.push("broken crowd " + agent.getState() + " " + vectorBits(agent.getPosition()) + " " + healthy.getState() + " " + vectorBits(healthy.getPosition()));
+		crowd.removeAgent(agent.getId());
+		crowd.removeAgent(healthy.getId());
+	}
+}
+
+//==============================================================================
 // 장면을 모두 돌려 덤프 글을 돌려준다.
 //==============================================================================
 function runComparisonScene() {
@@ -277,6 +436,8 @@ function runComparisonScene() {
 	runHillScene(lineList);
 	runTowerScene(lineList);
 	runCrowdScene(lineList);
+	runMapScene(lineList);
+	runBrokenScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 

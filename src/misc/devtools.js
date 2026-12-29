@@ -508,11 +508,12 @@ export class DevTools extends Object {
 		if (isTouchPressed) {
 			this.handlePress(touchX, touchY);
 		}
-		else if (isTouchMoved) {
-			this.handleMove(touchX, touchY);
-		}
-		else if (isTouchReleased) {
+		// 뗌. (한 프레임 안에 눌렀다 뗐으면 누름 뒤에 바로 뗀다. Scene.tickTouch 와 같다)
+		if (isTouchReleased) {
 			this.handleRelease(touchX, touchY);
+		}
+		else if (isTouchMoved && !isTouchPressed) {
+			this.handleMove(touchX, touchY);
 		}
 	}
 

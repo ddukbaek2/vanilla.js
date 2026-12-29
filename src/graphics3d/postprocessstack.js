@@ -960,7 +960,7 @@ void main() {
 	for (int sampleIndex = 0; sampleIndex < 4; ++sampleIndex) {
 		vec2 sampleCoordinate = fragmentTextureCoordinate - sampleStep * float(sampleIndex);
 		vec2 inside = step(vec2(0.0), sampleCoordinate) * step(sampleCoordinate, vec2(1.0));
-		color += texture(sourceTexture, sampleCoordinate).rgb * (sampleWeights[sampleIndex] * inside.x * inside.y);
+		color += textureLod(sourceTexture, sampleCoordinate, 0.0).rgb * (sampleWeights[sampleIndex] * inside.x * inside.y);
 	}
 	outputColor = vec4(color, 0.0);
 }

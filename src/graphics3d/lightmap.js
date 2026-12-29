@@ -251,11 +251,13 @@ export class Lightmap extends Object {
  * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
  * const renderer = new ToonRenderer(webGL2RenderingContext);
  * const response = await fetch("assets/room/lightmap.json");
- * const bake = await LightmapBake.createFromFiles(webGL2RenderingContext, await response.text(), async (fileName) => new Uint8Array(await (await fetch(`assets/room/${fileName}`)).arrayBuffer()));
- * const lightEnvironment = renderer.getLightSet().getLightEnvironment();
- * lightEnvironment.setLightmaps(bake.getLightmaps());
- * lightEnvironment.setLightProbes(bake.getLightProbes());
- * console.log(bake.readDrawOptions("floor"));
+ * if (response.ok) {
+ * 	const bake = await LightmapBake.createFromFiles(webGL2RenderingContext, await response.text(), async (fileName) => new Uint8Array(await (await fetch(`assets/room/${fileName}`)).arrayBuffer()));
+ * 	const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+ * 	lightEnvironment.setLightmaps(bake.getLightmaps());
+ * 	lightEnvironment.setLightProbes(bake.getLightProbes());
+ * 	console.log(bake.readDrawOptions("floor"));
+ * }
  */
 export class LightmapBake extends Object {
 	//==============================================================================

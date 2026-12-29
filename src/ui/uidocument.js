@@ -34,6 +34,7 @@ import { ParticleSystem } from "../effect/particlesystem.js";
 import { ShaderSprite } from "../effect/shadersprite.js";
 import { TrailRenderer } from "../effect/trailrenderer.js";
 import { PlatformerBody } from "../misc/platformerbody.js";
+import { RigidBody2D } from "../physics2d/rigidbody2d.js";
 import { SpriteAnimator } from "../misc/spriteanimator.js";
 import { FloatingText } from "../misc/floatingtext.js";
 import { TouchEffect } from "../misc/toucheffect.js";
@@ -1523,6 +1524,7 @@ export class UIDocument extends Object {
 			["ParticleSystem", ParticleSystem],
 			["PlatformerBody", PlatformerBody],
 			["RichText", RichText],
+			["RigidBody2D", RigidBody2D],
 			["ShaderSprite", ShaderSprite],
 			["ShadowImage", ShadowImage],
 			["ShadowText", ShadowText],

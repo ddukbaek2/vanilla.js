@@ -74,11 +74,13 @@ export const PageEvent = System.Object.freeze({
 //==============================================================================
 // 창 방식. (Engine.setWindowMode, getWindowMode)
 // - windowed: 창. (웹은 브라우저 창 안의 페이지)
-// - fullscreen: 경계 없는 전체 화면. (창이 모니터를 덮는다, 모니터 해상도는 바꾸지 않는다. 해상도를 바꾸는 배타 전체 화면은 없다)
+// - fullscreen: 경계 없는 전체 화면. (창이 모니터를 덮는다, 모니터 해상도는 바꾸지 않는다)
+// - exclusiveFullscreen: 배타 전체 화면. (모니터의 해상도와 주사율을 바꾸고 혼자 쓴다, 유니티 FullScreenMode.ExclusiveFullScreen. 러스트 데스크탑만, 웹은 경계 없는 전체 화면이 된다)
 //==============================================================================
 export const WindowMode = System.Object.freeze({
 	windowed: "windowed", // 창.
 	fullscreen: "fullscreen", // 경계 없는 전체 화면.
+	exclusiveFullscreen: "exclusiveFullscreen", // 배타 전체 화면. (모니터의 해상도와 주사율을 바꾼다)
 });
 
 
@@ -282,6 +284,7 @@ export class Engine extends Object {
 	/** @private @type { number } */ #frameLimitFrameCount; // 세기 시작한 뒤 처리한 프레임 수.
 	/** @private @type { number } */ #frameLimitFramePerSecond; // 세고 있는 최대 FPS. (바뀌면 다시 센다)
 	/** @private @type { number } */ #lodBias; // 전역 LOD 배율. (LodGroup 의 화면 높이 비율에 곱한다, 기본 1)
+	/** @private @type { number } */ #foliageDensityScale; // 전역 뿌리기 밀도 배율. (Foliage3D 가 읽는다, 기본 1)
 	/** @private @type { boolean } */ #isLodBiasQualityFollowing; // 전역 LOD 배율이 품질 항목 lodBias 를 따르는지. (처음 따름, setLodBias 를 부르면 끈다)
 	/** @private @type { number } */ #appliedLodBiasQualityChangeSerial; // LOD 배율을 마지막으로 따른 품질 설정의 바뀜 차례 번호.
 	/** @private @type { Rect } */ #statisticsTextRect;
@@ -371,11 +374,12 @@ export class Engine extends Object {
 		this.#frameLimitFrameCount = 0;
 		this.#frameLimitFramePerSecond = 0;
 		this.#lodBias = 1;
+		this.#foliageDensityScale = 1;
 		this.#isLodBiasQualityFollowing = true;
 		this.#appliedLodBiasQualityChangeSerial = -1;
 
 		this.#statisticsTextRect = Rect.zero();
-		this.#version = Version.create(0, 4, 4);
+		this.#version = Version.create(0, 4, 5);
 		this.#frameCaptureRequests = new System.Map();
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];
@@ -1777,7 +1781,8 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
-	// 창 방식 설정. (창과 경계 없는 전체 화면, 유니티 Screen.fullScreenMode 의 Windowed 와 FullScreenWindow)
+	// 창 방식 설정. (창과 경계 없는 전체 화면과 배타 전체 화면, 유니티 Screen.fullScreenMode 의 Windowed, FullScreenWindow, ExclusiveFullScreen)
+	// - 브라우저에는 배타 전체 화면이 없어 exclusiveFullscreen 도 경계 없는 전체 화면으로 하고, getWindowMode 는 fullscreen 이다.
 	// - 웹은 Fullscreen API 로 문서 전체(document.documentElement)를 전체 화면으로 한다. 캔버스만 전체 화면으로 하면
 	//   브라우저 기본 스타일(:not(:root):fullscreen)이 너비, 높이, 여백을 !important 로 덮어 엔진의 캔버스 배치(가로세로 비 제한)와
 	//   캔버스 밖의 엔진 DOM(글자 입력칸)이 어긋난다. 문서 전체면 창 크기만 모니터 크기로 바뀌고 배치는 창과 같은 길로 맞춘다.
@@ -1788,7 +1793,7 @@ export class Engine extends Object {
 	// - 브라우저 자체의 전체 화면(F11)은 페이지가 알 수 없어 창으로 본다.
 	//==============================================================================
 	/**
-	 * @param { string } windowMode WindowMode.windowed 나 WindowMode.fullscreen.
+	 * @param { string } windowMode WindowMode.windowed, WindowMode.fullscreen, WindowMode.exclusiveFullscreen 가운데 하나.
 	 * @example <caption>F 키를 누르면 전체 화면과 창을 바꾸고, 바뀜을 받기</caption>
 	 * import { Engine, EngineConfiguration, Scene, PageEvent, WindowMode } from "./build/vanilla.js";
 	 *
@@ -1816,7 +1821,7 @@ export class Engine extends Object {
 			return;
 		}
 		const document = System.document;
-		if (windowMode === WindowMode.fullscreen) {
+		if (windowMode === WindowMode.fullscreen || windowMode === WindowMode.exclusiveFullscreen) {
 			if (this.#readFullscreen()) {
 				return;
 			}
@@ -1871,6 +1876,42 @@ export class Engine extends Object {
 	 */
 	getWindowMode() {
 		return this.#isFullscreen ? WindowMode.fullscreen : WindowMode.windowed;
+	}
+
+	//==============================================================================
+	// 배타 전체 화면 설정. (모니터의 해상도와 주사율을 바꾸고 혼자 쓴다, 유니티 Screen.SetResolution 에 ExclusiveFullScreen 을 준 것)
+	// - 브라우저에는 없어 경계 없는 전체 화면으로 하고 거짓을 돌려준다. (러스트 데스크탑만 바꾼다) setWindowMode 처럼 사용자 동작 처리기 안에서 부른다.
+	//==============================================================================
+	/**
+	 * @param { { width: number, height: number, refreshRate: number } | null } [monitorMode] 바꿀 해상도와 주사율. (readMonitorModeList 가 준 것, 없으면 모니터의 지금 것)
+	 * @returns { boolean } 배타 전체 화면이 되었으면 참. (웹은 늘 거짓)
+	 * @example <caption>1920x1080 으로 들어가 보고, 안 되면 경계 없는 전체 화면으로 두기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * window.addEventListener("keydown", (keyboardEvent) => {
+	 * 	if (keyboardEvent.code === "KeyF") {
+	 * 		const monitorMode = engine.readMonitorModeList().find((mode) => mode.width === 1920 && mode.height === 1080);
+	 * 		const isExclusive = engine.setExclusiveFullscreen(monitorMode);
+	 * 		console.log(isExclusive); // always false on the web, which uses borderless fullscreen
+	 * 	}
+	 * });
+	 */
+	setExclusiveFullscreen(monitorMode = null) {
+		this.setWindowMode(WindowMode.fullscreen);
+		return false;
+	}
+
+	//==============================================================================
+	// 모니터가 받는 해상도와 주사율 반환. (지금 창이 있는 모니터, 유니티 Screen.resolutions)
+	// - 큰 해상도부터, 같은 해상도는 높은 주사율부터다. 웹은 페이지가 알 수 없어 늘 비어 있다. (비어 있으면 설정 화면에서 배타 전체 화면을 빼면 된다)
+	//==============================================================================
+	/**
+	 * @returns { { width: number, height: number, refreshRate: number }[] } 해상도(물리 픽셀)와 주사율(Hz)의 목록. (웹은 빈 배열)
+	 */
+	readMonitorModeList() {
+		return [];
 	}
 
 	//==============================================================================
@@ -2178,6 +2219,37 @@ export class Engine extends Object {
 	getLodBias() {
 		return this.#lodBias;
 	}
+	//==============================================================================
+	// 전역 뿌리기 밀도 배율 설정. (언리얼 foliage.DensityScale, 유니티 Terrain.detailObjectDensity, 실행 중에 바꿀 수 있다)
+	// - Foliage3D 가 밀도 배율을 받는 종류(FoliageData 의 isDensityScaled)에서 심은 것의 이만큼만 그린다. 받지 않는 종류는 그대로다. 심은 자료는 바뀌지 않는다.
+	// - 빠지는 것은 심은 자리로 정해져 카메라가 움직여도 바뀌지 않고, 배율을 올리면 그리던 것에 더해지기만 한다. 그림자와 광선에서도 함께 빠진다.
+	// - 0 과 1 사이로 자르고, 유한한 수가 아니면 1 로 둔다.
+	//==============================================================================
+	/**
+	 * @param { number } foliageDensityScale 그리는 몫. (0 ~ 1, 기본 1)
+	 * @example <caption>낮은 품질에서 풀을 반만 그리기</caption>
+	 * import { Engine } from "./vanilla.js";
+	 * const engine = Engine.getEngine();
+	 * if (engine !== undefined) {
+	 * 	engine.setFoliageDensityScale(0.5);
+	 * 	console.log(engine.getFoliageDensityScale());
+	 * }
+	 */
+	setFoliageDensityScale(foliageDensityScale) {
+		const isNumber = typeof foliageDensityScale === "number" && System.Number.isFinite(foliageDensityScale);
+		this.#foliageDensityScale = isNumber ? System.Math.max(0, System.Math.min(1, foliageDensityScale)) : 1;
+	}
+
+	//==============================================================================
+	// 전역 뿌리기 밀도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 그리는 몫. (0 ~ 1, 기본 1)
+	 */
+	getFoliageDensityScale() {
+		return this.#foliageDensityScale;
+	}
+
 
 	//==============================================================================
 	// 엔진 설정 반환.

@@ -578,8 +578,22 @@ export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, li
 	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
 	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
 	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
-	const pointLights = lightEnvironment.getPointLights();
-	const pointLightCount = lightEnvironment.getPointLightCount();
+	uploadPointLights(webGL2RenderingContext, shaderProgram, lightEnvironment.getPointLights(), null, lightEnvironment.getPointLightCount(), renderOrigin, removedPointParts);
+}
+
+//==============================================================================
+// 점광과 스포트라이트를 여덟 칸 유니폼에 올리기. (앞의 pointLightCount 개, placedIndices 를 주면 칸마다 그 번호의 빛)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (지금 쓰는 것)
+ * @param { Array<object> } pointLights - LightEnvironment.getPointLights 의 결과.
+ * @param { Int32Array | null } placedIndices - 칸마다 놓을 빛 번호. (빈 칸은 -1, null 이면 칸 번호와 같은 빛)
+ * @param { number } pointLightCount - 셰이더가 볼 칸 수.
+ * @param { Array<number> } renderOrigin - 렌더 원점.
+ * @param { number } removedPointParts - 기여를 없앨 점광 갈래. (LIGHT_UPLOAD_NO_POINT_* 의 합)
+ */
+export function uploadPointLights(webGL2RenderingContext, shaderProgram, pointLights, placedIndices, pointLightCount, renderOrigin, removedPointParts) {
 	const positionValues = POINT_POSITION_VALUES;
 	const colorValues = POINT_COLOR_VALUES;
 	const shapeValues = POINT_SHAPE_VALUES;
@@ -594,7 +608,10 @@ export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, li
 	const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
 	const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
 	for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-		const pointLight = pointLights[lightIndex];
+		if (placedIndices !== null && placedIndices[lightIndex] < 0) {
+			continue;
+		}
+		const pointLight = pointLights[placedIndices !== null ? placedIndices[lightIndex] : lightIndex];
 		positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
 		colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
 		shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
@@ -761,7 +778,7 @@ function isSameOptionsSnapshot(entry, options) {
  * @param { ArrayLike<number> } elements - 행렬의 수를 담은 배열. (열 우선 16 개, 맨 아래 줄은 읽지 않는다)
  * @param { number } offset - elements 안의 행렬 자리.
  */
-function writeTransformedSphere(sphere, center, radius, elements, offset) {
+export function writeTransformedSphere(sphere, center, radius, elements, offset) {
 	sphere[0] = elements[offset] * center[0] + elements[offset + 4] * center[1] + elements[offset + 8] * center[2] + elements[offset + 12];
 	sphere[1] = elements[offset + 1] * center[0] + elements[offset + 5] * center[1] + elements[offset + 9] * center[2] + elements[offset + 13];
 	sphere[2] = elements[offset + 2] * center[0] + elements[offset + 6] * center[1] + elements[offset + 10] * center[2] + elements[offset + 14];
@@ -1113,9 +1130,13 @@ function attachSkinAttributes(webGL2RenderingContext, skinBuffer) {
 
 
 //==============================================================================
-// 몸의 꼭짓점, 뼈대, UV 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
+// 몸의 꼭짓점, 뼈대, UV 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기. (스킨 모형의 드로어블은 그 버퍼들을 스스로 붙인다)
 //==============================================================================
 function attachBodyAttributes(webGL2RenderingContext, mesh) {
+	if (mesh.vertexBuffer === null) {
+		mesh.attachBody(webGL2RenderingContext);
+		return;
+	}
 	const stride = VERTEX_FLOAT_COUNT * 4;
 	const attributeLayouts = [
 		[ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, 0],
@@ -1204,15 +1225,19 @@ export class InstanceLayout3D {
 	/** @private @type { boolean } */ #hasMatrix;
 	/** @private @type { boolean } */ #hasTint;
 	/** @private @type { boolean } */ #hasLineId;
+	/** @private @type { string } */ #matrixChunk; // 인스턴스마다 모형 행렬을 짓는 정점 조각. (엔진의 뿌리기만 쓴다, 없으면 빈 글)
 
 	//==============================================================================
 	// 생성. (이름이 겹치거나, 크기가 맞지 않거나, 사용자 어트리뷰트가 너무 많으면 던진다)
+	// - matrixChunk 는 엔진 안에서만 쓴다: mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) 을 내는 GLSL. (insertInstanceMatrix 머리말)
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { Array<object> } attributes - { name, size } 의 배열.
+	 * @param { string } [matrixChunk] - 인스턴스의 모형 행렬을 짓는 GLSL. (엔진 안에서만 쓴다, 기본 빈 글)
 	 */
-	constructor(attributes) {
+	constructor(attributes, matrixChunk = "") {
+		this.#matrixChunk = matrixChunk;
 		this.#id = nextInstanceLayoutId;
 		nextInstanceLayoutId += 1;
 		this.#attributes = [];
@@ -1351,6 +1376,73 @@ export class InstanceLayout3D {
 		}
 		return source;
 	}
+
+	//==============================================================================
+	// 인스턴스마다 모형 행렬을 짓는 정점 조각 반환. (엔진의 뿌리기만 쓴다)
+	//==============================================================================
+	/**
+	 * @returns { string } GLSL. (없으면 빈 글)
+	 * @private
+	 */
+	getMatrixChunk() {
+		return this.#matrixChunk;
+	}
+
+	//==============================================================================
+	// 인스턴스마다의 점광 번호 어트리뷰트 자리 반환. (엔진의 뿌리기만 쓴다, 버퍼의 pointLightCells 로 고른 번호를 이 자리에 붙인다)
+	// - 사용자 어트리뷰트의 마지막 자리다. (선 번호도, 셋째 사용자 어트리뷰트도 없을 때만 비어 있다)
+	//==============================================================================
+	/**
+	 * @returns { number } 자리. (받지 않는 꼴이면 -1, 버퍼 전체가 같은 번호를 유니폼으로 받는다)
+	 * @private
+	 */
+	getPointLightLocation() {
+		const isUsed = this.#attributes.some((attribute) => attribute.location === TOON_INSTANCE_LINE_ID_LOCATION);
+		return this.#matrixChunk !== "" && !isUsed ? TOON_INSTANCE_LINE_ID_LOCATION : -1;
+	}
+}
+
+
+//==============================================================================
+// 정점 셰이더에 인스턴스 행렬 조각 넣기. (꼴에 조각이 없으면 글이 그대로다)
+// - 조각은 mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) 하나를 낸다. objectMatrix 는 버퍼 전체의 옮김(카메라 상대, worldOffset)이고, 돌려준 행렬이 그 꼭짓점의 모형 행렬이다.
+//   모프 뒤, 재질의 정점 조각과 뼈대 앞에 돈다. 몸, 바깥선 껍데기, 그림자 깊이, 선의 판이 같은 조각을 쓰니 어긋나지 않는다.
+// - 조각은 instanceFade 도 쓴다. (flat varying, lodFade 와 같은 뜻, 1 이상이면 버리지 않는다) 조각 셰이더에는 insertInstanceFade 가 디더를 넣는다.
+//==============================================================================
+/**
+ * @param { string } source - 정점 셰이더나 그 조각.
+ * @param { InstanceLayout3D | null } instanceLayout - 인스턴스 꼴.
+ * @param { string } headAnchor - 조각을 그 앞에 넣을 글.
+ * @param { string } matrixText - 모형 행렬을 짓는 셈. (이것을 readInstanceMatrix 로 싼다)
+ * @param { string } positionText - 모형 안 자리의 이름.
+ * @returns { string } 넣은 글.
+ * @private
+ */
+export function insertInstanceMatrix(source, instanceLayout, headAnchor, matrixText, positionText) {
+	const matrixChunk = instanceLayout !== null ? instanceLayout.getMatrixChunk() : "";
+	if (matrixChunk === "") {
+		return source;
+	}
+	const headIndex = source.lastIndexOf(headAnchor);
+	const matrixIndex = source.indexOf(matrixText, headIndex);
+	if (headIndex < 0 || matrixIndex < 0) {
+		throw new System.Error("vertex shader has no place for the instance matrix");
+	}
+	return source.slice(0, headIndex) + "flat out highp float instanceFade;\n" + matrixChunk + source.slice(headIndex, matrixIndex) + `readInstanceMatrix(modelMatrix, ${positionText})` + source.slice(matrixIndex + matrixText.length);
+}
+
+
+//==============================================================================
+// 3D 렌더러가 쓰는 인스턴스 값 올리기. (행렬 조각이 읽는 유니폼 배열 instanceValues, 인스턴스 버퍼마다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 지금 쓰는 프로그램.
+ * @param { Float32Array } values - vec4 를 이어 담은 수.
+ * @private
+ */
+export function uploadInstanceValues(webGL2RenderingContext, shaderProgram, values) {
+	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("instanceValues[0]"), values);
 }
 
 
@@ -3294,7 +3386,7 @@ export class Renderer3D extends Object {
 		const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
 		const buffer = this.createArrayBuffer(data, glUsage);
 		const copy = instanceLayout.hasMatrix() ? new System.Float32Array(data) : null;
-		return { layout: instanceLayout, buffer: buffer, usage: glUsage, floatCount: data.length, vertexArrays: new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this };
+		return { layout: instanceLayout, buffer: buffer, usage: glUsage, floatCount: data.length, vertexArrays: new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null, pointLightCells: null, pointLightLists: null };
 	}
 
 	//==============================================================================
@@ -3379,6 +3471,15 @@ export class Renderer3D extends Object {
 			}
 		}
 		instanceBuffer.vertexArrays.clear();
+		if (instanceBuffer.pointLightLists !== null) {
+			for (const list of instanceBuffer.pointLightLists) {
+				if (list !== null) {
+					webGL2RenderingContext.deleteBuffer(list.buffer);
+				}
+			}
+		}
+		instanceBuffer.pointLightLists = null;
+		instanceBuffer.pointLightCells = null;
 		webGL2RenderingContext.deleteBuffer(instanceBuffer.buffer);
 		instanceBuffer.buffer = null;
 		instanceBuffer.floatCount = 0;
@@ -4031,7 +4132,7 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
-	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
+	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기. (스킨 모형의 드로어블은 스스로 붙인다)
 	// - 껍데기의 꼭짓점 색(vertexColor), 깊이 밀기(vertexMaterial 의 x), 텍스처 좌표(vertexUv 의 x, y)는 그 버퍼가 있는 모형만 붙인다. (없으면 어트리뷰트 기본값, 꼭짓점 색 버퍼는 applyOutlineColor 가 올린 뒤에만 있다)
 	//==============================================================================
 	/**
@@ -4040,6 +4141,10 @@ export class Renderer3D extends Object {
 	 */
 	attachOutlineAttributes(mesh) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (mesh.vertexBuffer === null) {
+			mesh.attachOutline(webGL2RenderingContext);
+			return;
+		}
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineBuffer);
 		webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
 		webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
@@ -4174,7 +4279,7 @@ export class Renderer3D extends Object {
 			this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
 		}
 		webGL2RenderingContext.bindVertexArray(null);
-		const vertexArrays = { body: body, outline: outline };
+		const vertexArrays = { body: body, outline: outline, pointLightBuffer: null };
 		instanceBuffer.vertexArrays.set(mesh, vertexArrays);
 		return vertexArrays;
 	}

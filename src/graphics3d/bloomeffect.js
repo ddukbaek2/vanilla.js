@@ -62,8 +62,8 @@ void main() {
 	vec3 color = texture(sourceTexture, fragmentTextureCoordinate).rgb * weights[0];
 	for (int tapIndex = 1; tapIndex < 5; ++tapIndex) {
 		vec2 tapOffset = blurDirection * float(tapIndex) * 1.6;
-		color += texture(sourceTexture, fragmentTextureCoordinate + tapOffset).rgb * weights[tapIndex];
-		color += texture(sourceTexture, fragmentTextureCoordinate - tapOffset).rgb * weights[tapIndex];
+		color += textureLod(sourceTexture, fragmentTextureCoordinate + tapOffset, 0.0).rgb * weights[tapIndex];
+		color += textureLod(sourceTexture, fragmentTextureCoordinate - tapOffset, 0.0).rgb * weights[tapIndex];
 	}
 	outputColor = vec4(color, 1.0);
 }

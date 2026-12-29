@@ -29,6 +29,19 @@ import { Vector3 } from "../base/vector3.js";
 export const LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS = 8;
 
 /**
+ * 장면 빛 하나가 드는 점광과 스포트라이트 수의 상한. (넘는 것은 버린다)
+ * - 물체 하나에는 그 물체에 닿는 빛 가운데 센 것부터 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 개까지 걸린다.
+ * @example <caption>장면에 등 백 개 걸기</caption>
+ * import { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS } from "./vanilla.js";
+ * const lightEnvironment = new LightEnvironment();
+ * lightEnvironment.setPointLights(Array.from({ length: 100 }, (unused, index) => ({ position: [index % 10 * 4, 2, Math.floor(index / 10) * 4], color: [1, 0.8, 0.6], intensity: 2, range: 5 })));
+ * if (lightEnvironment.getPointLights().length !== 100 || lightEnvironment.getPointLightCount() !== LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS || LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS !== 512) {
+ * 	throw new Error("unexpected point light count");
+ * }
+ */
+export const LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS = 512;
+
+/**
  * 빛의 굽기 꼴. (라이트맵과 라이트 프로브를 굽는 도구가 무엇을 굽고, 구운 것을 받는 그리기가 무엇을 빼는지 정한다)
  * - realtime 은 굽지 않는다. (움직이거나 켜고 끄는 빛, 유니티 Realtime, 언리얼 Movable)
  * - mixed 는 튕긴 빛만 굽는다. 직접 빛과 그림자는 실시간이다. (유니티 Mixed 의 Baked Indirect, 언리얼 Stationary, 고도 Dynamic)
@@ -50,6 +63,7 @@ export const LightBakeMode = System.Object.freeze({
 // 직접 빛까지 구운 빛의 비트 가운데 해와 채움 빛의 자리. (점광은 비트 0 ~ 7)
 export const BAKED_SUN_BIT = 256;
 export const BAKED_FILL_BIT = 512;
+const BAKED_LISTED_POINT_BIT = 1024; // 물체마다 점광을 고르는 장면에 구운 점광이 있다. (빛 올리기의 열쇠로만 쓴다)
 
 // 장면 빛마다 다른 번호를 주는 셈.
 let nextLightEnvironmentId = 1;
@@ -78,13 +92,16 @@ function normalizeDirection(direction) {
 // - 해(주광): 방향(sunDirection)은 빛이 나아가는 쪽이다. 면에서 해 쪽을 가리키는 방향의 반대다. (위에서 내리쬐면 [0, -1, 0]) 그림자를 받는다.
 // - 바탕빛: 하늘색과 땅색을 노멀의 위아래(N.y x 0.5 + 0.5)로 섞는다. (반구 빛, IndirectMode.hemisphere)
 // - 채움 빛(fill): 그림자를 받지 않는 둘째 방향광. 방향의 뜻은 해와 같다. 기본 색 0 이면 없다.
-// - 점광과 스포트라이트: LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 까지. { position, color(선형), intensity, range, decay, rangeExponent, wrap, direction, innerConeAngle, outerConeAngle, castsShadow, shadowNear }
+// - 점광과 스포트라이트: 장면에 LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS 까지, 물체 하나에는 닿는 빛 가운데 센 것부터 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 까지. { position, color(선형), intensity, range, decay, rangeExponent, wrap, direction, innerConeAngle, outerConeAngle, castsShadow, shadowNear }
 //   castsShadow 가 true 인 빛은 ShadowAtlas.updateLights 가 그림자 칸을 준다. (점광은 큐브 여섯 면, 스포트라이트는 원근 한 칸, 먼 거리는 range, 가까운 거리는 shadowNear 기본 0.05, 아주 작은 빛은 range 에 견줘 줄인다, readPointLightShadowNear)
 //   감쇠는 창 x 거리 감쇠다. 창은 range 가 0 보다 크면 (1 - (거리 / range)^rangeExponent) 를 0 ~ 1 로 막아 제곱, 0 이면 1. 거리 감쇠는 decay 가 0 보다 크면 1 / max(거리^decay, 0.01), 0 이면 1.
 //   기본(decay 2, rangeExponent 4)은 three.js 와 언리얼, 고도 4 의 점광 꼴이다.
 //   direction(빛이 나아가는 쪽)을 주면 스포트라이트다. 각 감쇠는 glTF KHR_lights_punctual 꼴로 clamp(cos 각 x scale + offset, 0, 1) 의 제곱이다. (innerConeAngle 기본 0, outerConeAngle 기본 π/4, 라디안)
 //   받는 몫은 감싸기(wrap) (dot(N, L) + wrap) / (1 + wrap) 이다. (0 이면 램버트, GPU Gems 1 의 wrap lighting)
 // - 점광 수의 한도: 품질 항목 pointLightLimit 을 따른다. (유니티 URP 의 Per Object Limit, setPointLightLimit 을 부르면 따르지 않는다)
+//   장면의 점광이 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 이하면 앞에서부터 한도까지 모든 물체가 같은 빛을 받는다. 그보다 많으면 물체(인스턴스)마다 닿는 빛을 골라 센 것부터 한도까지 받는다.
+//   세기는 밝기 x 범위 창 x 거리 감쇠를 물체의 경계 구로 셈한 것이다. range 를 주어야 멀리 있는 빛을 거르고, 빛이 물체에서 멀어질 때 밝기가 0 이 된 뒤에 빠진다.
+//   지형 조각, 바닥 평면, 영구 인스턴스 버퍼는 통째로 물체 하나다. 한 물체에 한도보다 많은 빛이 닿으면 약한 빛이 빠져 이웃 물체와의 경계에서 밝기가 갈릴 수 있다. (작게 나누거나 range 를 줄인다)
 // - 색은 모두 선형 색이다. (HDR 이면 1 을 넘어도 된다)
 // - 고치면 판 번호(getVersion)가 오른다.
 // - 받는 그림자: 해 그림자 판(ShadowMap)과 점광, 스포트라이트 그림자 아틀라스(ShadowAtlas)를 세기와 함께 쥔다. (setShadowMap, setShadowAtlas)
@@ -245,6 +262,64 @@ export class LightEnvironment {
 	}
 
 	//==============================================================================
+	// 다른 장면 빛의 값을 모두 베끼기. (값과 품질 따름, 그림자 판과 환경맵과 프로브와 라이트맵은 같은 것을 함께 쓴다)
+	// - 물체마다 조금 다른 빛을 줄 때, 장면 빛을 베낀 뒤 다른 값만 고친다. 번호는 그대로이고 판 번호가 오른다.
+	//==============================================================================
+	/**
+	 * @param { LightEnvironment } source - 베낄 장면 빛. (고치지 않는다)
+	 * @example <caption>장면 빛을 베껴 하늘색만 바꾸기</caption>
+	 * import { LightEnvironment } from "./vanilla.js";
+	 * const sceneLight = new LightEnvironment();
+	 * sceneLight.setLight([0, -1, 0], [1, 0.9, 0.8], [0.3, 0.3, 0.4], [0.1, 0.1, 0.1]);
+	 * const objectLight = new LightEnvironment();
+	 * objectLight.copyFrom(sceneLight);
+	 * objectLight.setLight(objectLight.getSunDirection(), objectLight.getSunColor(), [0.5, 0.2, 0.2], objectLight.getGroundColor());
+	 * if (objectLight.getSunColor()[1] !== 0.9 || sceneLight.getSkyColor()[0] !== 0.3) {
+	 * 	throw new Error("unexpected light");
+	 * }
+	 */
+	copyFrom(source) {
+		if (source === this) {
+			return;
+		}
+		const fillLight = source.getFillLight();
+		this.setLight(source.getSunDirection(), source.getSunColor(), source.getSkyColor(), source.getGroundColor());
+		this.setFillLight(fillLight.direction, fillLight.color);
+		this.setPointLights(source.getPointLights());
+		this.setPointLightLimit(source.getPointLightLimit());
+		this.setShadowMap(source.getShadowMap(), source.getShadowStrength());
+		this.setShadowAtlas(source.getShadowAtlas(), source.getShadowAtlasStrength());
+		const fog = source.getFog();
+		if (fog === null) {
+			this.clearFog();
+		}
+		else {
+			this.setFog(fog.color, fog.startDistance, fog.endDistance);
+		}
+		this.setEnvironmentMap(source.getEnvironmentMap());
+		this.setIndirectMode(source.getIndirectMode());
+		this.setEnvironmentRotation(source.getEnvironmentRotation());
+		this.setEnvironmentExposure(source.getEnvironmentExposure());
+		this.setReflectionIntensity(source.getReflectionIntensity());
+		this.setReflectionEnabled(source.isReflectionEnabled());
+		this.setReflectionProbes(source.getReflectionProbes());
+		this.setReflectionProbeBlending(source.isReflectionProbeBlending());
+		this.setReflectionProbeBoxProjection(source.isReflectionProbeBoxProjection());
+		this.setLightProbes(source.getLightProbes());
+		this.setLightmaps(source.getLightmaps());
+		this.setLightmapDirectional(source.isLightmapDirectional());
+		this.setLightmapBicubic(source.isLightmapBicubic());
+		this.setSunBakeMode(source.getSunBakeMode());
+		this.setFillBakeMode(source.getFillBakeMode());
+		this.setSkyVisible(source.isSkyVisible());
+		this.setSkyBlur(source.getSkyBlur());
+		const itemList = [QualityItem.pointLightLimit, QualityItem.environmentReflection, QualityItem.reflectionProbeBlending, QualityItem.reflectionProbeBoxProjection, QualityItem.lightmapDirectional, QualityItem.lightmapBicubic];
+		for (const item of itemList) {
+			this.setQualityFollowing(item, source.isQualityFollowing(item));
+		}
+	}
+
+	//==============================================================================
 	// 해와 바탕빛 설정. (해가 비추는 방향, 해의 색, 하늘색, 땅색, 모두 선형)
 	//==============================================================================
 	/**
@@ -343,7 +418,8 @@ export class LightEnvironment {
 	}
 
 	//==============================================================================
-	// 점광과 스포트라이트 설정. (LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 를 넘는 것은 버린다, direction 을 주면 스포트라이트)
+	// 점광과 스포트라이트 설정. (LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS 를 넘는 것은 버린다, direction 을 주면 스포트라이트)
+	// - LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 보다 많으면 물체마다 닿는 빛 가운데 센 것부터 한도(setPointLightLimit)까지 받는다.
 	//==============================================================================
 	/**
 	 * @param { Array<object> } pointLights - { position [x, y, z], color [r, g, b] 선형, intensity (기본 1), range (기본 0 = 끝없음), decay (기본 2), rangeExponent (기본 4), wrap (기본 0),
@@ -361,7 +437,7 @@ export class LightEnvironment {
 	 * }
 	 */
 	setPointLights(pointLights) {
-		this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS).map((pointLight) => {
+		this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS).map((pointLight) => {
 			return {
 				position: Vector3.from(pointLight.position).toArray(),
 				color: pointLight.color !== undefined ? pointLight.color.slice() : [1, 1, 1],
@@ -393,6 +469,7 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 셰이더에 넣을 점광 수의 한도 설정. (0 ~ LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, 가벼운 길에서 줄인다)
+	// - 장면의 점광이 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 보다 많으면 물체마다의 한도다. (물체마다 닿는 빛 가운데 센 것부터)
 	// - 부르면 품질 항목 pointLightLimit 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
@@ -539,13 +616,24 @@ export class LightEnvironment {
 	}
 
 	//==============================================================================
-	// 셰이더에 넣을 점광 수. (설정한 수와 한도 가운데 작은 것)
+	// 셰이더에 넣을 점광 수. (설정한 수와 한도 가운데 작은 것, 점광이 더 많은 장면에서는 물체 하나가 받는 수의 한도)
 	//==============================================================================
 	/**
 	 * @returns { number } 셰이더에 넣을 점광 수.
 	 */
 	getPointLightCount() {
 		return System.Math.min(this.#pointLights.length, this.#pointLightLimit);
+	}
+
+	//==============================================================================
+	// 물체마다 받을 점광을 고르는 장면인지. (점광이 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 보다 많고 한도가 0 이 아닐 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 고르면 true. (아니면 모든 물체가 같은 점광을 받는다)
+	 * @private
+	 */
+	isPointLightListed() {
+		return this.#pointLights.length > LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS && this.#pointLightLimit > 0;
 	}
 
 	//==============================================================================
@@ -1012,6 +1100,7 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 직접 빛까지 구운 빛의 비트. (구운 것을 받는 그리기가 뺄 빛, 비트 0 ~ 7 은 점광, 비트 8 은 해, 비트 9 는 채움 빛)
+	// - 점광이 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 보다 많으면 비트 0 ~ 7 은 모두 구웠을 때만 함께 켠다. (일부만 구웠으면 물체마다 고를 때 구운 것을 뺀다, 비트 10 은 구운 점광이 있다는 표시)
 	//==============================================================================
 	/**
 	 * @returns { number } 비트. (모두 실시간이나 혼합이면 0)
@@ -1019,6 +1108,15 @@ export class LightEnvironment {
 	 */
 	readBakedLightMask() {
 		let mask = (this.#sunBakeMode === LightBakeMode.baked ? BAKED_SUN_BIT : 0) | (this.#fillBakeMode === LightBakeMode.baked ? BAKED_FILL_BIT : 0);
+		if (this.#pointLights.length > LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
+			const isBaked = (pointLight) => {
+				return pointLight.bakeMode === LightBakeMode.baked;
+			};
+			if (this.#pointLights.some(isBaked)) {
+				mask |= BAKED_LISTED_POINT_BIT | (this.#pointLights.every(isBaked) ? (1 << LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) - 1 : 0);
+			}
+			return mask;
+		}
 		for (let index = 0; index < this.#pointLights.length; ++index) {
 			mask |= this.#pointLights[index].bakeMode === LightBakeMode.baked ? 1 << index : 0;
 		}

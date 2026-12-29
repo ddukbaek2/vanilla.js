@@ -105,7 +105,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, region, texelSize)).r;
+		float depth = textureLod(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, region, texelSize), 0.0).r;
 		if (depth < projected.z) {
 			blockerDepthSum += depth;
 			blockerCount += 1.0;
@@ -120,7 +120,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, region, texelSize)).r;
+		float depth = textureLod(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, region, texelSize), 0.0).r;
 		lit += readShadowDepthLight(depth, projected.z, receiverDepth, extinctionScale);
 	}
 	return lit / float(max(sampleCount, 1));
@@ -135,7 +135,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 		float weightY = offsetY == firstOffset ? 1.0 - fraction.y : (offsetY == lastOffset ? fraction.y : 1.0);
 		for (int offsetX = firstOffset; offsetX <= lastOffset; ++offsetX) {
 			float weightX = offsetX == firstOffset ? 1.0 - fraction.x : (offsetX == lastOffset ? fraction.x : 1.0);
-			float depth = texture(shadowTexture, readShadowRegionCoordinate((baseTexel + vec2(float(offsetX), float(offsetY)) + 0.5) * texelSize, region, texelSize)).r;
+			float depth = textureLod(shadowTexture, readShadowRegionCoordinate((baseTexel + vec2(float(offsetX), float(offsetY)) + 0.5) * texelSize, region, texelSize), 0.0).r;
 			lit += weightX * weightY * readShadowDepthLight(depth, projected.z, receiverDepth, extinctionScale);
 		}
 	}
@@ -146,7 +146,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 	}
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			lit += texture(shadowTexture, vec3(readShadowRegionCoordinate(projected.xy + vec2(float(offsetX), float(offsetY)) * texelSize, region, texelSize), projected.z));
+			lit += textureLod(shadowTexture, vec3(readShadowRegionCoordinate(projected.xy + vec2(float(offsetX), float(offsetY)) * texelSize, region, texelSize), projected.z), 0.0);
 		}
 	}
 	return lit / 9.0;

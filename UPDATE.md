@@ -1,5 +1,72 @@
 # 업데이트 기록
 
+# 0.4.5 (2026-12-29)
+
+## 새 기능
+
+- 3D 씬 파일이 바이너리 FBX 모형을 읽는다. GLB 와 VRM 을 적던 자리에 .fbx 를 그대로 적는다. 파일에 적힌 단위와 축을 미터와 +Y 위로 맞추고, 뼈대가 없는 메시도 그린다. 바깥 텍스처는 파일에 적힌 상대 경로와 모형 옆에서 찾고, 찾지 못한 것은 빼고 그린 뒤 SceneObject3D.getModelWarningList 가 코드와 이름으로 알려 준다.
+- FBX 의 블렌드 셰이프를 모프 타깃으로 읽고 DeformPercent 애니메이션도 재생한다. 노드의 회전 차례, 앞뒤 회전, 회전과 크기의 중심도 따르며, 다 읽지 못한 것은 SceneObject3D.getModelWarningList 가 알려 준다.
+- VRM 의 툰 재질(MToon 1.0 과 0.x)을 읽어 툰 렌더러로 그린다. 그늘 색과 띠, 바깥선, 림, 매트캡, 이미시브, 텍스처 흐름과 회전과 마스크가 나온다. 뼈대가 있는 모형은 SkinnedModel.loadFromBytes 의 isMtoonFollowed 와 MtoonMaterialSet.loadForSkinnedModel 로 짓는다.
+- 툰 재질에 림 들기(ToonLightResponse.setRimLift)와 텍스처 회전, 마스크(그리기 꼴의 uvMotion)를 더했다. 켜지 않은 재질의 셰이더는 전과 같다. 3D 씬 파일의 toon.rimLight 에 lift 를 적는다.
+- FBX 애니메이션에서 X, Y, Z 가운데 커브가 없는 축이 0 으로 떨어지던 것을 고쳤다. 파일이 적은 값이나 노드의 처음 값에 머문다.
+- glTF 의 KHR_texture_transform 에 회전이 있으면 텍스처가 반대로 돌던 것을 고쳤다. 크로노스의 시험 모형(TextureTransformTest)과 같은 방향이다. 회전이 없는 모형의 화면은 전과 같다.
+- 씬 뷰어를 씬 에디터(Scene Editor)로 바꿨다. 기본 도형, 라이트, 카메라, 모델(GLB, VRM, FBX 와 그 텍스처)을 끌어다 놓아 3D 씬을 배치한다. 이동/회전/스케일 기즈모, 그리드와 버텍스 스냅, 하이어라키(그룹, 부모 바꾸기, 숨기기, 잠그기), 인스펙터, 머티리얼, 실행 취소, 씬 템플릿 일곱을 갖추고, 저장한 씬을 다시 열면 같은 화면이 나온다. 도구의 주소와 폴더 이름(tools/sceneviewer), 주소 꼬리(scene, model, clip, time, lang, capture), capture 로 찍은 그림은 전과 같다.
+- 3D 씬의 물체에 프리팹을 더했다. 물체의 prefab 칸에 다른 씬 파일을 적으면 그 안의 물체가 통째로 놓인다. 놓은 자리마다 자리, 회전, 크기, 보임, 태그, 사용자 데이터를 바꿀 수 있고, 프리팹 안에 프리팹을 둘 수 있다. 원본을 고치면 모두 따라 바뀐다(Scene3D.reloadPrefab). 안의 물체는 SceneObject3D.getPrefabObjectList 와 getPrefabRoot 로 오간다.
+- 3D 씬의 물체를 한 번에 여럿 다룬다. Scene3D.addObjectList, setObjectSettingsList, removeObjectList 는 검사를 한 번만 하고, 하나라도 틀리면 아무것도 바꾸지 않는다. renameObject 와 renameMaterial 은 그 이름을 가리키던 칸까지 바꾸고, reorderObjectList 는 그리는 차례를 바꾼다.
+- 3D 씬의 물체에 게임이 읽는 tag(글)와 userData(JSON 객체)를 적는다. Scene3D.findObjectsByTag 와 findObjectsByUserData 로 찾고, SceneObject3D.getTag 와 getUserData 로 읽는다.
+- 씬 에디터에서 고른 것을 프리팹 파일로 만들고, 애셋 패널에서 끌어 놓고, 풀고, 고친 것으로 갈아 끼운다. 인스펙터에서 태그와 사용자 데이터를 적는다. 모두 실행 취소가 된다.
+- 3D 씬 파일에 지형을 둔다. 물체의 terrain 칸에 지형 파일(.terrain)과 레이어를 적는다. 땅의 높이는 SceneObject3D.readTerrainHeight, 게임이 도는 동안 고친 땅은 updateTerrainHeights 와 updateTerrainWeights 로 올린다. 지형은 옮기기만 하고, rotation 이나 scale 을 적으면 오류로 알린다.
+- 씬 에디터에서 지형을 만들고 붓으로 깎고 칠한다. 올리기와 내리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기를 갖췄고, 붓질 하나가 실행 취소 하나다. 레이어 그림은 끌어다 놓고, 도형과 모델은 지형 위에 붙는다. 저장하면 지형 파일이 씬과 함께 나간다.
+- 3D 씬 파일에 풀과 나무 뿌리기를 둔다. 물체의 foliage 칸에 뿌리기 파일(.foliage)과 종류마다 그릴 것(모형 파일, 풀 다발, 엇갈린 판과 재질), 바람, 심는 면이 되는 지형이나 물체를 적는다. 게임이 도는 동안에는 SceneObject3D.getFoliageData 로 심고 지운 뒤 updateFoliage 를 부르고, 땅을 고친 뒤에는 snapFoliage 로 다시 붙인다.
+- 3D 씬 파일의 물체에 점광과 스포트라이트를 단다. 물체의 light 칸에 적으면 이름과 부모를 물체가 주어, 등불을 든 물체를 옮기면 빛이 따라가고 숨기면 꺼지고, 프리팹 안의 빛은 놓은 자리마다 하나씩 켜진다. 카메라와 반사 프로브도 parent 에 물체의 이름을 적어 단다. 씬 에디터에서는 하이어라키에서 끌어 달고 이름을 고친다.
+- 광선으로 3D 씬의 물체를 고른다. Scene3D.raycast 가 가장 가까운 물체와 거리, 자리, 노멀을 돌려준다. 도형, 모델의 지금 자세, 지형, 심은 나무와 풀 하나까지 맞는다. 누른 자리의 광선은 Camera3D.unprojectToRay 가 준다.
+- 애니메이션을 한 번만 튼다. SkinnedModel.setAnimationLoop 이나 씬 파일의 animation.isLoop 를 끄면 클립의 끝 자세로 멈춘다. 적지 않으면 전처럼 반복한다.
+- 낮은 품질에서 풀을 솎아 그린다. Engine.setFoliageDensityScale(0 ~ 1)이 isDensityScaled 를 켠 종류만 줄인다. 심은 자료는 그대로이고, 카메라가 움직여도 빠지는 것이 바뀌지 않는다. 처음 값 1 에서는 화면이 전과 같다.
+- 씬 에디터에서 나무와 풀을 붓으로 심는다. 심기, 지우기, 하나씩 놓기, 골라서 옮기기를 갖췄고, 붓질 하나가 실행 취소 하나다. 풀, 꽃, 덤불, 나무, 바위가 들어 있고, 모델 파일을 놓으면 새 종류가 된다. 밀도, 간격, 크기와 틴트의 범위, 경사와 높이와 지형 레이어, LOD 거리, 바람을 종류마다 정한다. 지형을 깎으면 심은 것이 따라 붙는다. 지형 템플릿에는 숲과 풀밭이 심겨 있다.
+- 3D 씬 파일에서 VRM 을 파일의 툰 재질(MToon)로 그린다. 물체에 isMtoonFollowed 를 적는다. 씬 에디터는 새로 놓는 VRM 에 켜 두고, 앞서 저장한 씬의 화면은 전과 같다.
+- 물체가 많은 3D 씬이 빨라졌다. 같은 도형과 같은 모델 파일은 메시를 하나만 짓고, 메시와 재질이 같으면 한 번에 묶어 그리고, 물체를 옮길 때 씬 전체를 다시 살피지 않는다. 기본 도형 1000 개를 모두 옮기는 프레임이 72 ms 에서 7 ms 로, 가만히 있을 때가 8.6 ms 에서 4.1 ms 로 줄고, 드로우콜이 1941 번에서 42 번이 된다. 씬 에디터에서 1000 개를 끌 때는 92 ms 에서 11 ms 다. (맥 M2 Pro, 크롬) 화면은 전과 같다.
+- 점광과 스포트라이트를 장면에 512 개까지 둔다. 전에는 앞의 8 개만 쓰고 나머지를 버렸다. 물체마다 닿는 빛 가운데 센 것부터 8 개를 골라 받고(유니티 URP 포워드의 물체마다 한도와 같은 꼴), setPointLightLimit 과 품질 항목 pointLightLimit 은 물체마다의 한도다. 받는 빛이 달라도 같은 메시와 재질은 한 번에 묶어 그린다. 물체 500 개와 지형에 빛 100 개를 켠 장면의 자바스크립트 시간은 1.2 ms(빛 1 개일 때 0.9 ms), 드로우콜은 242 번 그대로다. (맥 M2 Pro, 크롬) 상한은 LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS 로 읽는다. 빛이 8 개 이하인 장면의 셰이더와 화면은 전과 같다.
+- 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain 으로 넘긴다.
+- 나무, 풀, 바위를 많이 뿌려 그리는 기능을 더했다. FoliageData 가 종류와 심은 것을 들고 붓으로 심고 지우고(scatter, erase), 고친 땅에 다시 붙이고(snapToSurface), 바뀐 것을 돌려줘 되돌리며(revertChange), 이진 파일로 읽고 쓴다. 지형만이 아니라 높이를 돌려주는 함수면 어느 면에나 심는다. Foliage3D 는 칸 단위로 골라 종류와 단계와 부분마다 한 번에 그리고, 단계가 바뀔 때 엇갈린 화소로 섞고, 그림자 거리와 바람을 종류마다 준다. 장면의 점광이 많으면 칸마다 닿는 센 여덟을 받는다. 재질은 LitMaterial, UnlitMaterial, 툰을 받고, 불러온 모형은 Foliage3D.createModelParts 로 뿌린다. 풀은 createGrassTuftArrays 와 createCrossPlaneArrays 가 짓는다. 예제 examples/foliage.
+- 그리기 꼴에 isShadowOnly 를 더했다. 몸은 그리지 않고 그림자만 드리운다.
+- 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 예제는 examples/navigation3d 다.
+- 초안이던 2D 물리가 정식이 되었다(src/physics2d). 캐릭터 컨트롤러(CharacterController2D), 미닫이 이음매, 한쪽만 막는 발판, 표면 속도, 모양 던지기, 가장 가까운 점, 세게 부딪힌 사건, 축 잠금, 얇은 벽을 뚫지 않는 연속 충돌을 더했다. 초안 때의 경로도 돌지만 createRevoluteJoint 는 createHingeJoint, JointType2D.revolute 는 JointType2D.hinge, isFixedRotation 은 motionLocks 로 이름이 바뀌었다. 예제는 examples/physics2d 다.
+- 3D 씬 파일에 충돌과 길 찾기를 적는다. 물체의 collider 칸(상자, 공, 캡슐, 볼록 다면체, 메시, 지형, 적지 않으면 도형과 모형에 맞는 것)과 뿌리기 종류의 collider 를 ScenePhysics3D 가 PhysicsWorld3D 에 넣고, 맞은 모양에서 씬의 물체를 되찾고(findObject), 고친 물체만 다시 맞춘다(synchronize). SceneNavigation3D 는 같은 모양으로 길 찾기 메시를 굽고(build), 구운 파일을 씬과 함께 저장했다 읽고(storeBaked, loadBaked), 맵이 바뀌어 낡았는지 알려 준다(isStale). collider 를 적지 않은 씬은 전과 같다.
+- 예제 scenewalk(examples/scenewalk)를 더했다. 씬 파일 하나를 읽어 구워 둔 길 찾기 메시로 바로 걷고, 누른 자리까지 길을 찾아 간다.
+- 씬 에디터에 콜라이더와 내비메시를 더했다. 인스펙터에서 물체와 심은 종류의 충돌 모양, 트리거, 필터를 고르고, 화면에 콜라이더(C)와 내비메시(N)를 겹쳐 본다. 내비메시는 화면이 멈추지 않게 나눠 굽고, 구운 파일은 씬과 함께 저장된다. 구운 뒤 맵이 바뀌면 다시 구워야 한다고 알린다. 걸어 보기(T)는 캡슐 캐릭터로 맵을 바로 걸어 본다.
+- 맵을 짓는 기본 도형 다섯을 더했다. 경사로(wedge), 박공지붕(prism), 모임지붕(pyramid), 단 수를 정하는 계단(stairs), 문이나 창이나 아치가 뚫린 벽(doorway)을 씬 파일의 mesh.type 에 적거나 createWedgeGeometry, createPrismGeometry, createPyramidGeometry, createStairsGeometry, createDoorwayGeometry 로 짓는다. 텍스처는 면의 실제 길이에 맞게 펴지고, 충돌은 저절로 맞는 모양으로 지어진다. 씬 에디터의 도형 칸에도 있다.
+- 기본 도형(상자, 둥근 상자, 원기둥의 밑면, 고리, 팔면체)의 세모가 노멀과 반대로 감겨 있던 것을 고쳤다. MeshBuilder 가 노멀을 보고 바로잡아 화면은 전과 같고, 도형의 배열을 한쪽만 부딪히는 충돌 메시에 그대로 넘길 때 바르게 된다.
+- 지형에 구멍을 뚫는다. TerrainData.paintHoles 와 setHole 로 뚫고 Terrain3D.updateHoles, SceneObject3D.updateTerrainHoles 로 올린다. 동굴과 지하의 입구에 쓴다. 뚫린 칸은 그림과 그림자, 광선, 충돌, 길 찾기, 뿌리기에서 모두 없는 땅이고, 구멍이 없는 지형의 그림과 파일은 전과 같다.
+- 만든 뒤에 지형의 해상도, 크기, 높이 범위를 바꾼다. TerrainData.createResized 가 모양을 지켜 새 자료를 짓고, SceneObject3D.setTerrainData 가 씬의 지형을 그것으로 바꾸고 심은 것을 새 높이에 다시 붙인다.
+- 심은 풀을 비울 자리를 찾는다. SceneObject3D.findFoliageUnder 는 집이나 길 같은 물체의 아래와 속에 든 것, FoliageData.findUnsupportedInstances 는 구멍처럼 땅이 없어진 자리의 것, FoliageData.findUnfitInstances 는 나중에 길을 칠해 종류의 조건에 맞지 않게 된 것의 번호를 준다. removeInstances 로 지우고 되돌릴 수 있다.
+- 씬 에디터의 지형 붓에 구멍(6)을 더했다. 끌면 뚫리고 Shift 로 메운다. 지형 정보의 '크기와 해상도 바꾸기'로 만든 뒤에도 크기, 해상도, 높이 범위를 바꾼다. 심은 것은 새 땅에 다시 붙고, 땅이 없어진 자리의 것은 지워진다. 고른 집, 길, 바위의 '아래 폴리지 지우기'와 폴리지의 '조건 밖 지우기'로 풀을 비운다. 모두 실행 취소가 된다.
+- 씬 파일과 씬의 충돌, 길 찾기의 오류에 코드와 칸의 자리를 더했다. 던지는 것은 SceneError3D { code, nameList, pathList, text, cause } 이고 글은 그대로다. 게임과 도구가 화면의 언어로 옮겨 보일 수 있고, 씬 에디터의 영어 화면도 까닭을 영어로 보인다.
+- 씬 에디터: 카드를 눌러 더한 것이 벽에 뜨지 않고 그 앞의 바닥에 서고, 다른 물체를 고른 채로 만든 폴리지도 지형에 심어지고, 충돌 선이 지형의 구멍을 비우고, 조건에 맞지 않는 폴리지가 없을 때 레이어를 고르는 길을 알린다.
+- 창 방식에 배타 전체 화면(WindowMode.exclusiveFullscreen)과 그 API 인 Engine.setExclusiveFullscreen, Engine.readMonitorModeList 를 더했다. 모니터의 해상도를 바꾸는 것은 vanilla-engine 의 데스크탑이고, 브라우저에는 없어 웹에서는 경계 없는 전체 화면이 되고 목록은 비어 있다.
+
+## 고친 것
+
+- 2D 물리에서 걸음 사이에 없앤 모양의 닿기 끝과 센서 나감 사건이 오지 않던 것, 겉면에서 안으로 쏜 광선이 맞지 않던 것, 받침을 옮겨도 그 위에 잠든 몸이 떠 있던 것을 고쳤다. 2D 와 3D 물리의 advance 는 한 프레임에 돈 걸음의 사건을 모두 한 번씩 남긴다. (마지막 걸음의 것만 남거나, 걸음이 없는 프레임에 지난 것이 다시 읽혔다)
+- WebGL 컨텍스트를 잃었다가 되살린 뒤 ScreenEffect 와 HeatHazeEffect 와 ToonView3D 가 깨지던 것을 고쳤다. 사라진 판과 셰이더와 렌더러를 그대로 써서 화면이 통째로 틀리게 나왔다. 이제 되살린 뒤 처음 그릴 때 새로 짓는다. ToonView3D 는 렌더 배율의 판과 스스로 지은 렌더러를 새로 짓고, setRenderer 로 넣은 렌더러와 게임이 지은 메시는 전처럼 게임이 새로 지어 넣는다. 잃지 않은 화면은 전과 같다.
+- WebGL 컨텍스트를 잃었을 때 지우지 않고 버린 3D 렌더러가 있으면, 되살린 뒤 새 렌더러를 지울 때 GL 오류 1282 가 남던 것을 고쳤다. 사라진 뼈 행렬 버퍼를 다시 묶으려 해서였다. 화면은 전과 같다.
+- 3D 셰이더가 반복문 안에서 읽는 밉 없는 텍스처(그림자 지도, 깊이 판, 화면 판)를 textureLod 로 단계 0 을 정해 읽는다. 해 그림자와 캐릭터 그림자와 점광 그림자의 거르기, PCSS, 그림자 꿰뚫음, 피부의 그림자와 표면 아래 흐림, 화면 공간 차폐, 블룸과 글레어의 흐림이 든다. GLSL ES 3.00 은 화소마다 다르게 도는 반복문 안의 texture() 가 고르는 밉 단계를 정하지 않는다. 화면은 전과 같다.
+
+- 섞기 모드나 텍스처가 자주 바뀌어 끊긴 2D 묶음을 그리는 자바스크립트 시간을 줄였다. 묶음마다 같은 투영 행렬과 자르기 사각형을 다시 올리던 것을 바뀔 때만 올린다. 사각형 1500 개를 섞기 모드를 번갈아 그리는 장면에서 1.9 ms 가 1.6 ms 로 줄었다. (맥 M2 Pro, 크롬) 화면은 전과 같다.
+- 색을 글로 주는 그리기에서 색 글을 캐시에서 찾는 시간을 줄였다. (Color.fromCache, Graphic 의 색 정하기와 Text 가 쓴다) 찾을 때마다 차례를 고쳐 적던 것을 두 세대로 나눠 없앴다. 색 64 가지를 번갈아 찾을 때 한 번에 111 ns 가 22 ns 로 줄었다. (맥 M2 Pro, Node) 같은 글에 같은 인스턴스를 주는 것과 1024 개까지 두는 것은 전과 같다.
+- 깨진 모형 파일이 게임을 멈추거나 메모리를 다 쓰던 것을 고쳤다. 노드의 끝이 앞을 가리키거나 너무 깊은 FBX, 자식이 고리를 이루는 노드, 자료보다 긴 접근자, 꼭짓점 수와 어긋난 속성과 번호를 읽는 때에 오류로 알린다. (0.4.4 와 그 전 판에도 있던 결함, FBX, GLB, VRM)
+- 3D 물리와 3D 길 찾기가 NaN, 무한, 1e15 보다 큰 값을 받지 않는다. 전에는 몸 하나에 넣은 NaN 이 닿은 몸과 질의까지 번지거나 끝나지 않았다. 설정하는 함수는 옛 값을 지키고, 만드는 함수는 없음이나 0 을 돌려주며, 정의에 적힌 것은 처음 값으로 바꾼다.
+- 도는 발판에 선 캐릭터가 조금씩 바깥으로 밀리고 뒤처지던 것을 고쳤다(CharacterController3D.followGround). 도는 발판에서만 자리가 달라진다.
+- 멀리 떨어진 땅이 섞인 맵에서 길 찾기 메시를 구울 때 사이의 빈 타일까지 훑어 끝나지 않던 것을 고쳤다. NavigationMeshSource3D.getBuildBounds 가 덩이마다의 상자를 주고, 한 번에 구울 타일이 1048576 개를 넘으면 굽지 않고 NavigationMeshBuilder3D.isTileLimitExceeded 로 알린다. 깨진 저장 자료를 읽는 검사도 늘렸다.
+- 3D 씬의 재질을 바꿔 새 그림을 읽는 동안, 아직 앞의 재질로 그리는 물체가 검게 나오고 GL 오류 1282 가 남을 수 있던 것을 고쳤다. 다 읽을 때까지 앞의 모습 그대로다.
+- 3D 씬이 WebGL 컨텍스트를 되살릴 때 파일 하나를 읽지 못하면 뒤의 물체까지 모두 사라지던 것을 고쳤다. 읽지 못한 것만 오류로 알리고 나머지는 그린다.
+- 3D 씬을 읽는 도중에 지우면 막 지은 메시와 모형이 GPU 메모리에 남던 것을 고쳤다.
+- 3D 씬의 색 보정 띠 그림과 반사 프로브 그림에서 알파가 낮은 화소의 색이 틀어지던 것을 고쳤다.
+- 모형의 재질 하나를 짓지 못해 읽기가 실패하면 앞서 지은 재질의 텍스처가 남던 것을 고쳤다.
+- 노멀이나 UV 를 폴리곤마다 하나씩 적은(ByPolygon) FBX 가 틀린 값으로 읽히던 것과, 노멀이 없는 FBX 메시가 빛을 받지 못하던 것을 고쳤다. 노멀이 없으면 면의 방향으로 짓는다.
+- 3D 물리에서 볼록한 모양 둘의 거리가 드물게 틀려 쓸기가 겹침을 놓치던 것, 상자와 다면체의 겉면에서 안으로 쏜 광선이 맞지 않던 것, 닿은 채로 없앤 모양의 닿기 끝과 센서 나감 사건이 오지 않던 것, 받침을 옮기거나 거르기를 바꿔도 그 위에 잠든 몸이 떠 있던 것을 고쳤다.
+- 3D 길 찾기에서 에이전트가 벽 모서리 앞에 걸려 멈추던 것, 타일의 경계 위에서 출발한 길이 크게 돌아가던 것, 벽 모서리에서 출발한 광선이 바로 막히던 것을 고쳤다.
+- 개발자 도구의 판을 한 프레임 안에 눌렀다 떼면 뗌을 잃어 끌기가 남던 것을 고쳤다. 씬의 터치와 같이 누름 뒤에 바로 뗌을 넘긴다.
+
 # 0.4.4 (2026-12-25)
 
 ## 새 기능

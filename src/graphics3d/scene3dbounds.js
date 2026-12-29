@@ -111,6 +111,29 @@ export function transformBounds(bounds, matrix) {
 }
 
 //==============================================================================
+// 행렬로 옮긴 자리와 쪽. (배열로)
+//==============================================================================
+/**
+ * @param { Matrix4 } matrix - 행렬.
+ * @param { Array<number> } position - [x, y, z].
+ * @returns { Array<number> } 옮긴 [x, y, z].
+ */
+export function transformPosition(matrix, position) {
+	const { x, y, z } = matrix.transformPoint(position[0], position[1], position[2]);
+	return [x, y, z];
+}
+
+/**
+ * @param { Matrix4 } matrix - 행렬.
+ * @param { Array<number> } direction - [x, y, z].
+ * @returns { Array<number> } 돌리고 늘인 [x, y, z]. (길이를 맞추지 않는다)
+ */
+export function transformDirection(matrix, direction) {
+	const { x, y, z } = matrix.transformDirection(direction[0], direction[1], direction[2]);
+	return [x, y, z];
+}
+
+//==============================================================================
 // 스킨 모형의 지금 자세의 상자. (꼭짓점마다 관절 넷을 섞어 옮긴다, 모프는 보지 않는다)
 //==============================================================================
 /**

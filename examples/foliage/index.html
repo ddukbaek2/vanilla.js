@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foliage</title>
+<link rel="icon" href="../assets/favicon.svg">
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000000; }
+#mainCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="mainCanvas"></canvas>
+<script type="module">
+"use strict";
+const System = globalThis;
+
+//==============================================================================
+// 뿌리기 예제. (지형 위의 나무 2천 그루와 풀 2만 포기, 러스트 예제 foliage 와 같은 장면)
+// - FoliageData 에 종류 다섯(잎나무, 침엽수, 풀 둘, 꽃, 바위)을 붓으로 심고 Foliage3D 가 칸 단위로 골라 종류와 단계마다 한 번씩 그린다.
+// - 자산 파일이 없다. 나무와 바위의 메시, 잎과 꽃과 땅의 그림은 모두 코드로 짓는다. 풀은 엔진의 createGrassTuftArrays 다.
+// - 화면을 누르면 바람을 켜고 끈다. (끄면 셰이더에서 흔들림의 셈이 빠진다)
+// - 화면 저장: ?capture=60 (러스트 VANILLA_CAPTURE_FRAMES=60)
+//==============================================================================
+import { ColorSpace, createCrossPlaneArrays, createCylinderGeometry, createFacetedChunkGeometry, createGrassTuftArrays, DrawQueue3D, Engine, EngineConfiguration, EnvironmentMap, Foliage3D, FoliageData, LitMaterial, Matrix4, MeshBuilder, Pivot, PostProcessStack, ProceduralSky, Scene, ShadowMap, Terrain3D, TerrainData, TerrainLayerSet, TerrainMaterial, Text, TextAlign, ToonView3D, Vector2, Vector3, WorldNode } from "../../import.js";
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+const VIEW_WIDTH = 1280;
+const VIEW_HEIGHT = 720;
+const TERRAIN_SIZE = 256;
+const SUN_DIRECTION = [-0.55, -0.62, -0.42];
+const SHADOW_EXTENT = 46; // 그림자 지도가 덮는 반지름. (미터)
+const BROADLEAF = 0;
+const CONIFER = 1;
+const SHORT_GRASS = 2;
+const TALL_GRASS = 3;
+const FLOWER = 4;
+const ROCK = 5;
+
+//==============================================================================
+// 난수. (씨앗과 번호로 정해지는 0 이상 1 미만, 러스트 예제와 같은 값)
+//==============================================================================
+function readNoise(seed, index) {
+	let hash = System.Math.imul(seed, 374761393) + System.Math.imul(index, 668265263) | 0;
+	hash = System.Math.imul(hash ^ (hash >>> 13), 1274126177);
+	hash = System.Math.imul(hash ^ (hash >>> 16), 1911520717);
+	return ((hash ^ (hash >>> 15)) >>> 0) / 4294967296;
+}
+
+//==============================================================================
+// 부드러운 결. (가로세로로 이어지는 값 잡음, 0 ~ 1)
+//==============================================================================
+function readSmoothNoise(seed, x, y, period) {
+	const column = System.Math.floor(x);
+	const row = System.Math.floor(y);
+	const blendX = (x - column) * (x - column) * (3 - 2 * (x - column));
+	const blendY = (y - row) * (y - row) * (3 - 2 * (y - row));
+	const read = (offsetX, offsetY) => readNoise(seed, (row + offsetY) % period * period + (column + offsetX) % period);
+	const upper = read(0, 0) + (read(1, 0) - read(0, 0)) * blendX;
+	const lower = read(0, 1) + (read(1, 1) - read(0, 1)) * blendX;
+	return upper + (lower - upper) * blendY;
+}
+
+//==============================================================================
+// 땅 그림. (밝기만 얼룩진 되풀이 그림, 색은 레이어의 color 가 곱한다)
+//==============================================================================
+function createGroundImage(seed, contrast) {
+	const size = 128;
+	const data = new System.Uint8Array(size * size * 4);
+	for (let index = 0; index < size * size; ++index) {
+		const x = index % size / size;
+		const y = System.Math.floor(index / size) / size;
+		const value = readSmoothNoise(seed, x * 8, y * 8, 8) * 0.5 + readSmoothNoise(seed + 1, x * 32, y * 32, 32) * 0.3 + readNoise(seed + 2, index) * 0.2;
+		const level = System.Math.floor((1 - contrast * value) * 255);
+		data.set([level, level, level, 255], index * 4);
+	}
+	return { width: size, height: size, data: data };
+}
+
+//==============================================================================
+// 잎 한 뭉치의 그림. (뾰족한 잎 여럿, 알파는 잎의 안쪽 1, 바깥 0)
+//==============================================================================
+function createLeafImage() {
+	const size = 128;
+	const data = new System.Uint8Array(size * size * 4);
+	for (let index = 0; index < size * size; ++index) {
+		data.set([120, 140, 70, 0], index * 4);
+	}
+	for (let leaf = 0; leaf < 46; ++leaf) {
+		const angle = readNoise(11, leaf) * System.Math.PI * 2;
+		const distance = System.Math.sqrt(readNoise(12, leaf)) * 0.36;
+		const centerX = 0.5 + System.Math.cos(angle) * distance;
+		const centerY = 0.5 + System.Math.sin(angle) * distance;
+		const turn = angle + (readNoise(13, leaf) - 0.5) * 2;
+		const length = 0.1 + readNoise(14, leaf) * 0.04;
+		const width = length * 0.42;
+		const brightness = 0.62 + readNoise(15, leaf) * 0.38;
+		for (let index = 0; index < size * size; ++index) {
+			const x = (index % size + 0.5) / size - centerX;
+			const y = (System.Math.floor(index / size) + 0.5) / size - centerY;
+			const along = (x * System.Math.cos(turn) + y * System.Math.sin(turn)) / length;
+			const across = (y * System.Math.cos(turn) - x * System.Math.sin(turn)) / width;
+			if (System.Math.abs(along) < 1 && System.Math.abs(across) < 1 - along * along) {
+				const vein = System.Math.abs(across) < 0.1 ? 0.86 : 1;
+				data.set([System.Math.floor(205 * brightness * vein), System.Math.floor(228 * brightness * vein), System.Math.floor(130 * brightness * vein), 255], index * 4);
+			}
+		}
+	}
+	return new System.ImageData(new System.Uint8ClampedArray(data.buffer), size, size);
+}
+
+//==============================================================================
+// 꽃 그림. (줄기 셋과 꽃잎 다섯씩)
+//==============================================================================
+function createFlowerImage() {
+	const size = 128;
+	const data = new System.Uint8Array(size * size * 4);
+	const flowers = [[0.5, 0.18, 0.13], [0.24, 0.4, 0.1], [0.78, 0.46, 0.09]];
+	for (let index = 0; index < size * size; ++index) {
+		const x = (index % size + 0.5) / size;
+		const y = (System.Math.floor(index / size) + 0.5) / size;
+		let color = [96, 128, 60, 0];
+		for (const [centerX, centerY, radius] of flowers) {
+			const stemX = 0.5 + (centerX - 0.5) * System.Math.min(1, (1 - y) / (1 - centerY));
+			if (y > centerY && System.Math.abs(x - stemX) < 0.012) {
+				color = [96, 128, 60, 255];
+			}
+		}
+		for (const [centerX, centerY, radius] of flowers) {
+			const offsetX = x - centerX;
+			const offsetY = y - centerY;
+			const distance = System.Math.sqrt(offsetX * offsetX + offsetY * offsetY) / radius;
+			const petal = 0.72 + 0.28 * System.Math.cos(System.Math.atan2(offsetY, offsetX) * 5);
+			if (distance < 0.3) {
+				color = [244, 200, 70, 255];
+			}
+			else if (distance < petal) {
+				color = [250, 236 - System.Math.floor(distance * 40), 240, 255];
+			}
+		}
+		data.set(color, index * 4);
+	}
+	return new System.ImageData(new System.Uint8ClampedArray(data.buffer), size, size);
+}
+
+//==============================================================================
+// 줄기의 메시. (위로 가늘어지는 통)
+//==============================================================================
+function createTrunkArrays(radius, height, segments, colorText) {
+	const builder = new MeshBuilder();
+	builder.addPart(createCylinderGeometry(radius * 0.45, radius, height, segments), Matrix4.createTranslation(0, height * 0.5 - 0.15, 0), colorText);
+	return builder.readArrays();
+}
+
+//==============================================================================
+// 잎의 메시. (잎 그림을 붙인 판을 덩이의 겉에 흩고, 노멀은 덩이의 가운데에서 바깥으로 두어 하나의 둥근 덩이로 빛난다)
+//==============================================================================
+function createCanopyArrays(clumps, cardCount, cardSize, seed) {
+	const positions = [];
+	const normals = [];
+	const uvs = [];
+	const colors = [];
+	const indices = [];
+	let cardIndex = 0;
+	for (const [clumpX, clumpY, clumpZ, radiusX, radiusY] of clumps) {
+		for (let card = 0; card < cardCount; ++card, ++cardIndex) {
+			// 구 위에 고르게. (피보나치 나선)
+			const vertical = 1 - (card + 0.5) / cardCount * 1.75;
+			const angle = card * 2.399963 + readNoise(seed, cardIndex) * 0.8;
+			const ring = System.Math.sqrt(1 - vertical * vertical);
+			const outward = [System.Math.cos(angle) * ring, vertical, System.Math.sin(angle) * ring];
+			const shrink = 0.72 + readNoise(seed + 1, cardIndex) * 0.28;
+			const center = [clumpX + outward[0] * radiusX * shrink, clumpY + outward[1] * radiusY * shrink, clumpZ + outward[2] * radiusX * shrink];
+			// 판의 두 축. (바깥을 대강 보되 아무렇게나 기운다)
+			const yaw = readNoise(seed + 2, cardIndex) * System.Math.PI * 2;
+			const tilt = [outward[0] + (readNoise(seed + 3, cardIndex) - 0.5) * 1.3, outward[1] * 0.4 + (readNoise(seed + 4, cardIndex) - 0.5) * 0.9 + 0.1, outward[2] + (readNoise(seed + 5, cardIndex) - 0.5) * 1.3];
+			const facing = Vector3.create(tilt[0], tilt[1], tilt[2]).normalize();
+			const helper = System.Math.abs(facing.y) < 0.9 ? Vector3.create(0, 1, 0) : Vector3.create(1, 0, 0);
+			const side = helper.cross(facing).normalize();
+			const up = facing.cross(side);
+			const half = cardSize * (0.8 + readNoise(seed + 6, cardIndex) * 0.4) * 0.5;
+			const shade = 0.5 + 0.5 * System.Math.min(1, System.Math.max(0, (center[1] - clumpY) / radiusY * 0.5 + 0.5));
+			const firstVertex = positions.length / 3;
+			for (const [cornerX, cornerY] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+				const alongX = (cornerX * System.Math.cos(yaw) - cornerY * System.Math.sin(yaw)) * half;
+				const alongY = (cornerX * System.Math.sin(yaw) + cornerY * System.Math.cos(yaw)) * half;
+				const position = [center[0] + side.x * alongX + up.x * alongY, center[1] + side.y * alongX + up.y * alongY, center[2] + side.z * alongX + up.z * alongY];
+				const normal = Vector3.create((position[0] - clumpX) / radiusX, (position[1] - clumpY) / radiusY + 0.35, (position[2] - clumpZ) / radiusX).normalize();
+				positions.push(position[0], position[1], position[2]);
+				normals.push(normal.x, normal.y, normal.z);
+				uvs.push(cornerX * 0.5 + 0.5, 0.5 - cornerY * 0.5);
+				colors.push(shade, shade, shade);
+			}
+			// 앞뒤 두 벌. (양쪽이 같은 노멀이라 어느 쪽에서도 같은 밝기)
+			indices.push(firstVertex, firstVertex + 1, firstVertex + 2, firstVertex, firstVertex + 2, firstVertex + 3);
+			indices.push(firstVertex, firstVertex + 2, firstVertex + 1, firstVertex, firstVertex + 3, firstVertex + 2);
+		}
+	}
+	const builder = new MeshBuilder();
+	builder.addTriangles(positions, normals, indices, Matrix4.createIdentity(), [1, 1, 1], 0, false, null, null, uvs);
+	builder.writeVertexColors(0, colors);
+	return builder.readArrays();
+}
+
+//==============================================================================
+// 바위의 메시. (각진 돌덩이 둘을 겹친다)
+//==============================================================================
+function createRockArrays() {
+	const builder = new MeshBuilder();
+	const vertexScales = [1, 0.82, 1.12, 0.9, 1.06, 0.78, 1, 0.94, 1.16, 0.88, 1, 0.84];
+	builder.addPart(createFacetedChunkGeometry(0.6, vertexScales, [1.25, 0.8, 1]), Matrix4.createTranslation(0, 0.22, 0), "#8d877c");
+	builder.addPart(createFacetedChunkGeometry(0.34, vertexScales.slice().reverse(), [1, 0.8, 1.2]), Matrix4.createTranslation(0.62, 0.08, 0.3), "#7e796f");
+	return builder.readArrays();
+}
+
+//==============================================================================
+// 지형 자료. (완만한 언덕, 먼 산, 가운데를 지나는 흙길)
+//==============================================================================
+function createTerrainData() {
+	const terrainData = TerrainData.create({ resolution: 257, width: TERRAIN_SIZE, depth: TERRAIN_SIZE, layerCount: 3 });
+	const everywhere = { x: 128, z: 128, radius: 400, falloff: 0 };
+	terrainData.addHeightNoise({ ...everywhere, strength: 9 }, 70, 3);
+	terrainData.addHeightNoise({ ...everywhere, strength: 1.2 }, 14, 8);
+	terrainData.raiseHeights({ x: 60, z: 10, radius: 85, strength: 42, falloff: 1 });
+	terrainData.raiseHeights({ x: 215, z: 20, radius: 80, strength: 34, falloff: 1 });
+	for (let step = 0; step <= 60; ++step) {
+		const z = 250 - step * 4;
+		const x = 128 + System.Math.sin(step * 0.16) * 14;
+		terrainData.paintLayer({ x: x, z: z, radius: 3.2, strength: 0.9, falloff: 0.7 }, 1);
+	}
+	return terrainData;
+}
+
+//==============================================================================
+// 심기. (나무는 온 지형에, 풀과 꽃은 카메라가 지나는 가운데에)
+//==============================================================================
+function createFoliageData(terrainData) {
+	const foliageData = FoliageData.create({ cellSize: 16 });
+	const grassLayer = { layerIndex: 0, minimumLayerWeight: 0.6 };
+	foliageData.addType({ name: "Broadleaf", levels: [{ endDistance: 32 }, { endDistance: 75 }, { endDistance: 260 }], shadowDistance: 90, density: 0.02, minimumSpacing: 4.2, minimumScale: 0.8, maximumScale: 1.35, heightVariation: 0.12, maximumSlope: 0.6, minimumTint: [0.78, 0.86, 0.7], maximumTint: [1, 1, 0.9], windInfluence: 0.12, ...grassLayer });
+	foliageData.addType({ name: "Conifer", levels: [{ endDistance: 32 }, { endDistance: 75 }, { endDistance: 260 }], shadowDistance: 90, density: 0.022, minimumSpacing: 3.6, minimumScale: 0.75, maximumScale: 1.4, heightVariation: 0.15, maximumSlope: 0.9, minimumTint: [0.8, 0.88, 0.85], maximumTint: [1, 1, 1], windInfluence: 0.08, ...grassLayer });
+	foliageData.addType({ name: "Short grass", levels: [{ endDistance: 22 }, { endDistance: 60 }], fadeRatio: 0.3, shadowDistance: 0, density: 5.2, minimumScale: 0.7, maximumScale: 1.3, heightVariation: 0.2, surfaceAlign: 1, minimumTint: [0.82, 0.86, 0.75], maximumTint: [1, 1, 1], windInfluence: 1, isDensityScaled: true, ...grassLayer });
+	foliageData.addType({ name: "Tall grass", levels: [{ endDistance: 26 }, { endDistance: 65 }], fadeRatio: 0.3, shadowDistance: 14, density: 0.9, minimumScale: 0.7, maximumScale: 1.2, heightVariation: 0.25, surfaceAlign: 0.6, minimumTint: [0.85, 0.85, 0.75], maximumTint: [1, 1, 1], windInfluence: 1, isDensityScaled: true, ...grassLayer });
+	foliageData.addType({ name: "Flower", levels: [{ endDistance: 45 }], fadeRatio: 0.3, shadowDistance: 0, density: 0.22, minimumScale: 0.7, maximumScale: 1.1, surfaceAlign: 0.5, minimumTint: [0.85, 0.7, 0.95], maximumTint: [1, 1, 1], windInfluence: 0.8, isDensityScaled: true, ...grassLayer });
+	foliageData.addType({ name: "Rock", levels: [{ endDistance: 140 }], shadowDistance: 60, density: 0.006, minimumSpacing: 3, minimumScale: 0.4, maximumScale: 1.8, heightVariation: 0.3, surfaceAlign: 1, verticalOffset: -0.05 });
+	foliageData.scatter(BROADLEAF, { x: 128, z: 128, radius: 180, seed: 1 }, terrainData);
+	foliageData.scatter(CONIFER, { x: 128, z: 128, radius: 180, seed: 2 }, terrainData);
+	// 길가의 빈터. (카메라 앞을 가리는 나무를 걷어 낸다)
+	foliageData.erase({ x: 128, z: 196, radius: 15 }, [BROADLEAF, CONIFER]);
+	foliageData.erase({ x: 130, z: 172, radius: 13 }, [BROADLEAF, CONIFER]);
+	foliageData.scatter(SHORT_GRASS, { x: 128, z: 175, radius: 38, falloff: 0.2, seed: 3 }, terrainData);
+	foliageData.scatter(TALL_GRASS, { x: 128, z: 175, radius: 42, falloff: 0.2, seed: 4 }, terrainData);
+	foliageData.scatter(FLOWER, { x: 128, z: 178, radius: 32, falloff: 0.3, seed: 5 }, terrainData);
+	foliageData.scatter(ROCK, { x: 128, z: 150, radius: 90, seed: 6 }, terrainData);
+	return foliageData;
+}
+
+//==============================================================================
+// 잎이 달린 재질. (그림과 알파 시험)
+//==============================================================================
+function createCutoutMaterial(renderer, image, color) {
+	const material = new LitMaterial({ roughnessFactor: 0.85, baseColorFactor: color });
+	material.setBaseColorTexture(renderer.createTexture(image));
+	material.setAlphaCutoff(0.5);
+	return material;
+}
+
+//==============================================================================
+// 종류마다 단계의 메시와 재질 주기.
+//==============================================================================
+function createFoliage(renderer) {
+	const foliage = new Foliage3D(renderer);
+	const plainMaterial = new LitMaterial({ roughnessFactor: 0.9 });
+	const leafImage = createLeafImage();
+	const broadleafMaterial = createCutoutMaterial(renderer, leafImage, [0.42, 0.55, 0.3]);
+	const coniferMaterial = createCutoutMaterial(renderer, leafImage, [0.2, 0.34, 0.24]);
+	const flowerMaterial = createCutoutMaterial(renderer, createFlowerImage(), [1, 1, 1]);
+	const broadleafClumps = [[0, 4.6, 0, 1.7, 1.45], [1.15, 3.7, 0.35, 1.15, 0.95], [-0.95, 3.8, 0.7, 1.15, 0.95], [-0.1, 3.6, -1.1, 1.15, 0.9]];
+	const coniferClumps = [[0, 1.75, 0, 1.45, 0.75], [0, 2.85, 0, 1.15, 0.75], [0, 3.95, 0, 0.82, 0.72], [0, 4.95, 0, 0.45, 0.75]];
+	const createLevel = (arraysList) => arraysList.map(([arrays, material]) => ({ mesh: renderer.createMesh(arrays), material: material }));
+	foliage.setTypeLevels(BROADLEAF, [
+		createLevel([[createTrunkArrays(0.24, 4, 10, "#6b5540"), plainMaterial], [createCanopyArrays(broadleafClumps, 52, 1.15, 21), broadleafMaterial]]),
+		createLevel([[createTrunkArrays(0.24, 4, 6, "#6b5540"), plainMaterial], [createCanopyArrays(broadleafClumps, 20, 1.75, 21), broadleafMaterial]]),
+		createLevel([[createTrunkArrays(0.24, 4, 3, "#6b5540"), plainMaterial], [createCanopyArrays([[0, 4.2, 0, 2, 1.7]], 16, 2.9, 21), broadleafMaterial]]),
+	]);
+	foliage.setTypeLevels(CONIFER, [
+		createLevel([[createTrunkArrays(0.2, 4.8, 10, "#5a4636"), plainMaterial], [createCanopyArrays(coniferClumps, 44, 0.9, 41), coniferMaterial]]),
+		createLevel([[createTrunkArrays(0.2, 4.8, 6, "#5a4636"), plainMaterial], [createCanopyArrays(coniferClumps, 17, 1.4, 41), coniferMaterial]]),
+		createLevel([[createTrunkArrays(0.2, 4.8, 3, "#5a4636"), plainMaterial], [createCanopyArrays([[0, 2.1, 0, 1.3, 1], [0, 4.2, 0, 0.7, 1.2]], 9, 2, 41), coniferMaterial]]),
+	]);
+	foliage.setTypeLevels(SHORT_GRASS, [
+		createLevel([[createGrassTuftArrays({ bladeCount: 26, height: 0.32, bladeWidth: 0.022, radius: 0.26, bend: 0.5, seed: 1 }), plainMaterial]]),
+		createLevel([[createGrassTuftArrays({ bladeCount: 11, height: 0.32, bladeWidth: 0.05, radius: 0.28, bend: 0.5, segmentCount: 1, seed: 1 }), plainMaterial]]),
+	]);
+	foliage.setTypeLevels(TALL_GRASS, [
+		createLevel([[createGrassTuftArrays({ bladeCount: 18, height: 0.75, bladeWidth: 0.026, radius: 0.16, bend: 0.55, segmentCount: 4, rootColor: "#44602a", tipColor: "#b9b765", seed: 2 }), plainMaterial]]),
+		createLevel([[createGrassTuftArrays({ bladeCount: 8, height: 0.75, bladeWidth: 0.055, radius: 0.18, bend: 0.55, segmentCount: 2, rootColor: "#44602a", tipColor: "#b9b765", seed: 2 }), plainMaterial]]),
+	]);
+	foliage.setTypeLevels(FLOWER, [createLevel([[createCrossPlaneArrays({ width: 0.42, height: 0.5, segmentCount: 2 }), flowerMaterial]])]);
+	foliage.setTypeLevels(ROCK, [createLevel([[createRockArrays(), plainMaterial]])]);
+	return foliage;
+}
+
+//==============================================================================
+// 뿌리기를 띄우는 씬.
+//==============================================================================
+class FoliageScene extends Scene {
+	/** @private @type { TerrainData | null } */ #terrainData = null;
+	/** @private @type { FoliageData | null } */ #foliageData = null;
+	/** @private @type { object | null } */ #resources = null; // 렌더러로 지은 것들. (처음 그릴 때)
+	/** @private @type { Text | null } */ #statisticsText = null;
+	/** @private @type { boolean } */ #isWindy = true;
+	/** @private @type { number } */ #elapsedSeconds = 0;
+
+	//==============================================================================
+	// 초기화. (3D 노드와 제목)
+	//==============================================================================
+	initialize(engine) {
+		super.initialize(engine);
+		this.#terrainData = createTerrainData();
+		this.#foliageData = createFoliageData(this.#terrainData);
+		const viewNode = new WorldNode();
+		this.getRoot().addChild(viewNode);
+		viewNode.setPivot(Pivot.topLeft);
+		viewNode.setContentSizeXY(VIEW_WIDTH, VIEW_HEIGHT);
+		const view = viewNode.addComponent(ToonView3D);
+		view.getCamera().setPerspective(0.9, 0.1, 600);
+		view.setDrawCallback((renderer, camera, screenRect, webGL2RenderingContext, output) => this.#draw(renderer, camera, webGL2RenderingContext, output));
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, 44), "FOLIAGE", 34);
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, 76), "click to turn the wind on and off", 17);
+		this.#statisticsText = this.#createText(Vector2.create(VIEW_WIDTH / 2, 100), "", 15);
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, VIEW_HEIGHT - 28), "VANILLAPUNCH.COM", 17);
+		System.addEventListener("pointerdown", () => {
+			this.#isWindy = !this.#isWindy;
+		});
+		System.foliageScene = this;
+	}
+
+	//==============================================================================
+	// 글 노드.
+	//==============================================================================
+	#createText(position, textValue, fontSize) {
+		const node = new WorldNode();
+		this.getRoot().addChild(node);
+		node.setPivot(Pivot.middleCenter);
+		node.setLocalPosition(position);
+		node.setContentSize(Vector2.create(900, fontSize * 1.4));
+		const text = node.addComponent(Text);
+		text.setText(textValue);
+		text.setFontSize(fontSize);
+		text.setTextColor("#ffffff");
+		text.setTextAlign(TextAlign.center);
+		return text;
+	}
+
+	//==============================================================================
+	// 렌더러로 지을 것. (지형, 뿌리기, 하늘, 그림자, 후처리)
+	//==============================================================================
+	#createResources(renderer, webGL2RenderingContext) {
+		const layerSet = new TerrainLayerSet(renderer, { layerCount: 3, textureSize: 128 });
+		layerSet.setLayer(0, { color: [0.16, 0.24, 0.07], roughness: 1, tileSize: 5 });
+		layerSet.setLayer(1, { color: [0.36, 0.27, 0.17], roughness: 1, tileSize: 4 });
+		layerSet.setLayer(2, { color: [0.32, 0.31, 0.29], roughness: 0.9, tileSize: 8 });
+		layerSet.setLayerColorImages(0, createGroundImage(50, 0.55), null);
+		layerSet.setLayerColorImages(1, createGroundImage(60, 0.4), null);
+		layerSet.setLayerColorImages(2, createGroundImage(70, 0.4), null);
+		const terrain = new Terrain3D(renderer, this.#terrainData, { material: new TerrainMaterial(layerSet) });
+		const environmentMap = EnvironmentMap.createFromSky(webGL2RenderingContext, new ProceduralSky());
+		const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+		lightEnvironment.setEnvironmentMap(environmentMap);
+		lightEnvironment.setSkyVisible(true);
+		lightEnvironment.setFog([0.55, 0.66, 0.8], 40, 420);
+		renderer.setLight(SUN_DIRECTION, [2.6, 2.35, 1.95], [0.5, 0.6, 0.75], [0.25, 0.24, 0.18]);
+		const shadowMap = new ShadowMap(webGL2RenderingContext, 2048);
+		renderer.setShadow(shadowMap, 1);
+		return { terrain: terrain, foliage: createFoliage(renderer), shadowMap: shadowMap, drawQueue: new DrawQueue3D(), postProcess: null };
+	}
+
+	//==============================================================================
+	// 3D 그리기. (고르고, 담고, 그림자, 몸, 후처리)
+	//==============================================================================
+	#draw(renderer, camera, webGL2RenderingContext, output) {
+		if (this.#resources === null) {
+			this.#resources = this.#createResources(renderer, webGL2RenderingContext);
+		}
+		const { terrain, foliage, shadowMap, drawQueue } = this.#resources;
+		const [, , width, height] = output.outputViewport;
+		if (this.#resources.postProcess === null) {
+			this.#resources.postProcess = new PostProcessStack(webGL2RenderingContext, width, height, { sampleCount: 4 });
+			this.#resources.postProcess.setExposure(0.95);
+		}
+		const postProcess = this.#resources.postProcess;
+		postProcess.resize(width, height);
+		// 길을 따라 천천히 걷는 카메라.
+		const eyeZ = 200 - System.Math.min(this.#elapsedSeconds, 60) * 0.8;
+		const eyeX = 128 + System.Math.sin((250 - eyeZ) / 4 * 0.16) * 14;
+		const lookX = 128 + System.Math.sin((250 - eyeZ + 24) / 4 * 0.16) * 14;
+		const eyeY = this.#terrainData.readHeight(eyeX, eyeZ) + 1.9;
+		camera.lookAt(Vector3.create(eyeX, eyeY, eyeZ), Vector3.create(lookX, eyeY - 0.6, eyeZ - 24), Vector3.create(0, 1, 0));
+		foliage.setWind(this.#isWindy ? { direction: 0.6, strength: 0.55, speed: 1.6 } : null);
+		foliage.setTime(this.#elapsedSeconds);
+		foliage.update(this.#foliageData, camera);
+		drawQueue.clear();
+		terrain.addToDrawQueue(drawQueue, camera, height);
+		foliage.addToDrawQueue(drawQueue);
+		shadowMap.updateLightMatrix(Vector3.create(eyeX, eyeY, eyeZ - SHADOW_EXTENT * 0.75), Vector3.create(SUN_DIRECTION[0], SUN_DIRECTION[1], SUN_DIRECTION[2]), SHADOW_EXTENT, 1, 300);
+		renderer.clearScreenRect();
+		drawQueue.drawShadows(renderer, shadowMap);
+		renderer.setHdrOutput(postProcess.getUseFloatColor());
+		postProcess.begin([0.55, 0.66, 0.8]);
+		drawQueue.draw(renderer, camera);
+		postProcess.end(output.outputFramebuffer, output.outputViewport);
+		const statistics = foliage.getStatistics();
+		this.#statisticsText.setText(this.#foliageData.getInstanceCount() + " placed, " + statistics.instanceCount + " submitted in " + statistics.drawCount + " draws");
+	}
+
+	//==============================================================================
+	// 심은 수와 통계. (확인용)
+	//==============================================================================
+	readReport() {
+		const counts = [BROADLEAF, CONIFER, SHORT_GRASS, TALL_GRASS, FLOWER, ROCK].map((typeIndex) => this.#foliageData.getInstanceCount(typeIndex));
+		return { counts: counts, statistics: this.#resources.foliage.getStatistics() };
+	}
+
+	//==============================================================================
+	// 갱신.
+	//==============================================================================
+	tick(timeDelta) {
+		super.tick(timeDelta);
+		this.#elapsedSeconds += timeDelta;
+	}
+}
+
+//==============================================================================
+// 시작.
+//==============================================================================
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.title = "뿌리기 (바닐라엔진)";
+engineConfiguration.canvasId = "mainCanvas";
+engineConfiguration.referenceResolutionSize = Vector2.create(VIEW_WIDTH, VIEW_HEIGHT);
+engineConfiguration.autoResizeOnWindowResize = true;
+engineConfiguration.colorSpace = ColorSpace.linear;
+const engine = new Engine(engineConfiguration);
+engine.run(new FoliageScene());
+</script>
+</body>
+</html>

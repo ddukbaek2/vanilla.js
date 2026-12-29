@@ -3,17 +3,22 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { checkAccessorByteSize, checkGltfModel, checkIndexRange, checkNodeHierarchy } from "./modelfilecheck.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
+import { retargetFbxMorphChannel, splitFbxMorphTargets } from "./fbxblendshape.js";
 import { FbxLoader } from "./fbxloader.js";
+import { mapFbxNodeNames, retargetFbxChannels } from "./fbxpivot.js";
 import { LitMaterial } from "./litmaterial.js";
 import { readContextLossCount, SkinnedModelAsset } from "./skinnedmodelasset.js";
 import { readEngineColorSpace } from "../core/graphic/colorspace.js";
-import { attachConstantAttributes, attachVertexColors, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, encodeVertexColors, readJointBounds, readMorphReach, readVertexColors, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
+import { attachConstantAttributes, attachVertexColors, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, createOutlineShellData, encodeVertexColors, readJointBounds, readMorphReach, readVertexColors, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { readGltfSurfaceDescription } from "./surfacedescription.js";
+import { readSkinBindScale } from "./toon/glbmeshreader.js";
+import { isMtoonOutlined, readMtoonDescription, readMtoonMaterials } from "./toon/mtoonmaterial.js";
 
 
 //==============================================================================
@@ -163,8 +168,39 @@ function createInstanceDrawable(templateDrawable, constantAttributeBuffer, probe
 		isMorphDirty: false,
 	};
 	drawable.mesh = createDrawableMesh(drawable, constantAttributeBuffer, readUvComponentCount(drawable.meshDescription), probeBounds);
+	drawable.mesh.attachBody = (webGL2RenderingContext) => {
+		attachDrawableAttributes(webGL2RenderingContext, drawable, readStandardVertexAttributeList());
+		attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+		if (drawable.mesh.hasVertexColor) {
+			attachVertexColors(webGL2RenderingContext, drawable.vertexBufferList[drawable.vertexBufferList.length - 1]);
+		}
+	};
+	drawable.mesh.attachOutline = (webGL2RenderingContext) => {
+		attachOutlineShell(webGL2RenderingContext, drawable, drawable.outlineBuffer, drawable.outlineIndexBuffer, constantAttributeBuffer);
+	};
 	syncDrawableMesh(drawable);
 	return drawable;
+}
+
+//==============================================================================
+// 노드의 쉬는 월드 행렬. (바인드 값의 자리, 돌림, 크기를 뿌리까지 곱한다, 애니메이션을 걸지 않은 자세의 worldMatrix 와 같다)
+//==============================================================================
+/**
+ * @param { object[] } nodeList 노드 목록.
+ * @param { number } nodeIndex 노드 번호.
+ * @returns { Matrix4 }
+ */
+function readRestWorldMatrix(nodeList, nodeIndex) {
+	let worldMatrix = Matrix4.createIdentity();
+	for (let index = nodeIndex; index >= 0; index = nodeList.findIndex((node) => node.childIndices.includes(index))) {
+		const node = nodeList[index];
+		const matrix = Matrix4.createTranslation(node.baseTranslation[0], node.baseTranslation[1], node.baseTranslation[2]);
+		matrix.multiply(Matrix4.createRotationFromQuaternion(node.baseRotation));
+		matrix.scale(node.baseScale[0], node.baseScale[1], node.baseScale[2]);
+		matrix.multiply(worldMatrix);
+		worldMatrix = matrix;
+	}
+	return worldMatrix;
 }
 
 //==============================================================================
@@ -272,6 +308,47 @@ function attachDrawableAttributes(webGL2RenderingContext, drawable, attributeLis
 }
 
 //==============================================================================
+// 바깥선 껍데기를 지금 묶인 버텍스 어레이에 붙이기. (자리와 미는 쪽과 번호는 껍데기의 버퍼, UV 와 관절과 가중치는 몸의 버퍼)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext
+ * @param { object } drawable 드로어블. (vertexBufferList, meshDescription)
+ * @param { WebGLBuffer } outlineBuffer 꼭짓점마다 [바탕 자리 3, 미는 쪽 3].
+ * @param { WebGLBuffer } outlineIndexBuffer 껍데기의 번호 버퍼.
+ * @param { WebGLBuffer } constantAttributeBuffer 값 하나짜리 버퍼.
+ */
+function attachOutlineShell(webGL2RenderingContext, drawable, outlineBuffer, outlineIndexBuffer, constantAttributeBuffer) {
+	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, outlineBuffer);
+	webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
+	webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
+	webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexNormal);
+	webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
+	const sharedAttributeList = readStandardVertexAttributeList().filter((attribute) => attribute.name !== "vertexPosition" && attribute.name !== "vertexNormal");
+	attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: drawable.vertexBufferList, meshDescription: drawable.meshDescription, indexBuffer: outlineIndexBuffer }, sharedAttributeList);
+	attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+}
+
+//==============================================================================
+// 모프 델타 텍스처 올리기. (RGBA32F, 거르기 없음)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext
+ * @param { WebGLTexture } texture
+ * @param { number } width
+ * @param { number } height
+ * @param { Float32Array } texelData 텍셀마다 넷.
+ */
+function writeMorphTexture(webGL2RenderingContext, texture, width, height, texelData) {
+	webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+	webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA32F, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, texelData);
+	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+	webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+}
+
+//==============================================================================
 // 값 그대로 올린 색 그림인지. (그림이 있고 isColorData 를 켜지 않은 것, 파일의 sRGB 값이 RGBA8 텍스처에 그대로 든다)
 //==============================================================================
 /**
@@ -303,21 +380,16 @@ export function createQuaternionFromFbxEuler(xDegree, yDegree, zDegree) {
 
 //==============================================================================
 // FBX 애니메이션 채널 변환. (회전 = 오일러 도 → 사전회전 합성 쿼터니언 4성분)
-// - resolveNodeIndex 로 대상 노드 인덱스를 재지정한다. (본 이름 매칭 리타게팅용)
+// - 채널마다 대상 노드 인덱스를 따로 받는다. (본 이름 매칭 리타게팅용)
 //==============================================================================
 /**
  * @param { object } sceneData
- * @param { object } fbxAnimation
- * @param { function(number): (number | undefined) } resolveNodeIndex
+ * @param { Array<{ nodeIndex: number, channel: object }> } targetList 대상 노드 인덱스와 FBX 채널.
  * @returns { object[] }
  */
-function convertFbxAnimationChannels(sceneData, fbxAnimation, resolveNodeIndex) {
+function convertFbxAnimationChannels(sceneData, targetList) {
 	const channels = [];
-	for (const fbxChannel of fbxAnimation.channels) {
-		const targetNodeIndex = resolveNodeIndex(fbxChannel.nodeIndex);
-		if (targetNodeIndex === undefined) {
-			continue;
-		}
+	for (const { nodeIndex: targetNodeIndex, channel: fbxChannel } of targetList) {
 		if (fbxChannel.path === "rotation") {
 			const sourceFbxNode = sceneData.nodeList[fbxChannel.nodeIndex];
 			const preRotationQuaternion = createQuaternionFromFbxEuler(sourceFbxNode.preRotationDegrees[0], sourceFbxNode.preRotationDegrees[1], sourceFbxNode.preRotationDegrees[2]);
@@ -373,6 +445,7 @@ export function readAccessorArray(json, binaryBuffer, accessorIndex) {
 	const accessor = json.accessors[accessorIndex];
 	const componentCount = TYPE_COMPONENT_COUNT_TABLE[accessor.type];
 	const ArrayConstructor = COMPONENT_ARRAY_TABLE[accessor.componentType];
+	checkAccessorByteSize(accessor.count, componentCount * ArrayConstructor.BYTES_PER_ELEMENT, binaryBuffer.byteLength);
 	let resultArray = null;
 	if (accessor.bufferView === undefined) {
 		resultArray = new ArrayConstructor(accessor.count * componentCount);
@@ -475,7 +548,7 @@ function readVertexColorArray(json, binaryBuffer, accessorIndex) {
 //==============================================================================
 // 텍스처 정보의 KHR_texture_transform 을 텍스처 좌표에 구워 넣기. (변환이 없거나 다른 좌표 묶음의 것이면 그대로 둔다)
 // - 명세의 차례대로 크기, 돌림(시계 반대, 라디안), 자리를 건다. uv' = offset + R(rotation) x (scale x uv)
-//   R 은 명세의 GLSL mat3(cos, sin, 0, -sin, cos, 0, 0, 0, 1) 이다. (열 차례)
+//   R 은 u' = cos u + sin v, v' = -sin u + cos v 다. (명세의 GLSL 예는 부호가 반대지만 크로노스의 시험 모형 TextureTransformTest 와 공식 뷰어, three.js 가 이 방향이다)
 //==============================================================================
 /**
  * @param { Float32Array } textureCoordinates 꼭짓점마다 둘. (그 자리에서 바꾼다)
@@ -500,8 +573,8 @@ function applyTextureTransform(textureCoordinates, textureInfo, texCoordIndex) {
 	for (let valueIndex = 0; valueIndex + 1 < textureCoordinates.length; valueIndex += 2) {
 		const scaledU = textureCoordinates[valueIndex] * scale[0];
 		const scaledV = textureCoordinates[valueIndex + 1] * scale[1];
-		textureCoordinates[valueIndex] = offset[0] + cosine * scaledU - sine * scaledV;
-		textureCoordinates[valueIndex + 1] = offset[1] + sine * scaledU + cosine * scaledV;
+		textureCoordinates[valueIndex] = offset[0] + cosine * scaledU + sine * scaledV;
+		textureCoordinates[valueIndex + 1] = offset[1] - sine * scaledU + cosine * scaledV;
 	}
 }
 
@@ -674,6 +747,8 @@ export class SkinnedModel extends Object {
 	/** @private @type { number } */ #fadeDuration;
 	/** @private @type { number } */ #fadeElapsed;
 	/** @private @type { number } */ #timeScale;
+	/** @private @type { boolean } */ #isLooped; // 지금 클립의 되풀이.
+	/** @private @type { boolean } */ #isPreviousLooped; // 넘어가며 섞는 앞 클립의 되풀이.
 	/** @private @type { Map<number, Quaternion> } */ #jointRotationOffsets;
 	/** @private @type { SkinnedModelAsset | null } */ #asset; // 나눠 쓰는 자산. (올리기 전이나 destroy 뒤에는 null)
 	/** @private @type { Material[] } */ #instanceMaterialList; // getMaterial 로 갈라진 이 인스턴스의 머티리얼. (destroy 가 지운다)
@@ -706,6 +781,8 @@ export class SkinnedModel extends Object {
 		this.#fadeDuration = 0;
 		this.#fadeElapsed = 0;
 		this.#timeScale = 1;
+		this.#isLooped = true;
+		this.#isPreviousLooped = true;
 		this.#jointRotationOffsets = new System.Map();
 		this.#asset = null;
 		this.#instanceMaterialList = [];
@@ -893,6 +970,8 @@ export class SkinnedModel extends Object {
 	 * @param { ArrayBuffer } arrayBuffer GLB 파일 바이트.
 	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
 	 * @param { string } [colorSpace] 파일의 꼭짓점 색을 담을 색 공간. (ColorSpace, 그릴 ToonRenderer 의 getColorSpace 와 같은 값, 기본은 엔진의 색 공간)
+	 * @param { object | null } [readOptions] 읽기 꼴. ({ isMtoonFollowed }, 기본 null, readGlbArrays 의 읽기 꼴과 같은 이름)
+	 *   isMtoonFollowed (기본 false) 가 true 면 VRM 의 툰 재질(MToon, 1.0 과 0.x)을 따라 읽는다. 바깥선이 있는 재질의 프리미티브마다 readGlbArrays 와 같은 껍데기를 지어 뼈대와 모프를 따르게 하고, UV 의 옮김을 재질의 것(0.x 의 _MainTex 포함)으로 굽고, 그 재질의 꼭짓점 색은 명세대로 읽지 않는다.
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델. (GLB 가 아니면 오류를 던진다)
 	 * @example <caption>이미 받은 바이트로 모델 짓기</caption>
 	 * import { SkinnedModel } from "./build/vanilla.js";
@@ -905,11 +984,21 @@ export class SkinnedModel extends Object {
 	 * const drawableList = skinnedModel.getDrawableList();
 	 * console.log(drawableList.length);
 	 * skinnedModel.destroy();
+	 * @example <caption>VRM 의 툰 재질을 따라 바깥선 껍데기까지 짓기</caption>
+	 * import { SkinnedModel, ToonRenderer } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const arrayBuffer = await (await fetch("examples/toonshading/assets/VRM1_Constraint_Twist_Sample.vrm")).arrayBuffer();
+	 * const skinnedModel = await SkinnedModel.loadFromBytes(webGL2RenderingContext, arrayBuffer, null, renderer.getColorSpace(), { isMtoonFollowed: true });
+	 * const outlinedList = skinnedModel.getDrawableList().filter((drawable) => drawable.mesh.outlineIndexCount > 0);
+	 * console.log(outlinedList.length > 0);
+	 * skinnedModel.destroy();
 	 */
-	static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null, colorSpace = readEngineColorSpace()) {
+	static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null, colorSpace = readEngineColorSpace(), readOptions = null) {
 		const model = new SkinnedModel(webGL2RenderingContext, readRendererShaderProgram(skinnedModelRenderer));
 		model.#colorSpace = colorSpace;
-		await model.parseBinary(arrayBuffer);
+		await model.parseBinary(arrayBuffer, readOptions);
 		return model;
 	}
 
@@ -997,10 +1086,11 @@ export class SkinnedModel extends Object {
 	//==============================================================================
 	/**
 	 * @param { ArrayBuffer } arrayBuffer GLB 파일 바이트.
+	 * @param { object | null } [readOptions] 읽기 꼴. (loadFromBytes 와 같다)
 	 */
-	async parseBinary(arrayBuffer) {
+	async parseBinary(arrayBuffer, readOptions = null) {
 		const glbChunks = SkinnedModel.readGlbChunks(arrayBuffer);
-		await this.parseContent(glbChunks.json, glbChunks.binaryBuffer);
+		await this.parseContent(glbChunks.json, glbChunks.binaryBuffer, readOptions);
 	}
 
 	//==============================================================================
@@ -1009,9 +1099,10 @@ export class SkinnedModel extends Object {
 	/**
 	 * @param { object } json glTF JSON.
 	 * @param { ArrayBuffer } binaryBuffer GLB 의 BIN 청크.
+	 * @param { object | null } [readOptions] 읽기 꼴. (loadFromBytes 와 같다)
 	 */
-	async parseContent(json, binaryBuffer) {
-		const interpretation = this.interpretContent(json, binaryBuffer);
+	async parseContent(json, binaryBuffer, readOptions = null) {
+		const interpretation = this.interpretContent(json, binaryBuffer, readOptions);
 		await this.uploadMeshesAndMaterials(interpretation.meshDescriptionList, interpretation.materialDescriptionList);
 	}
 
@@ -1023,12 +1114,20 @@ export class SkinnedModel extends Object {
 	/**
 	 * @param { object } json glTF JSON.
 	 * @param { ArrayBuffer } binaryBuffer GLB 의 BIN 청크.
+	 * @param { object | null } [readOptions] 읽기 꼴. (loadFromBytes 와 같다, isMtoonFollowed 를 켜면 바깥선이 있는 메시 서술에 outlineShell { width, matrix } 가 붙고 uploadMeshesAndMaterials 가 껍데기를 짓는다)
 	 * @returns { { meshDescriptionList: object[], materialDescriptionList: object[] } } 중립 메시 서술 목록과 중립 머티리얼 서술 목록. (uploadMeshesAndMaterials 에 넘긴다)
 	 */
-	interpretContent(json, binaryBuffer) {
+	interpretContent(json, binaryBuffer, readOptions = null) {
 		checkRequiredExtensions(json);
+		const isMtoonFollowed = readOptions !== null && readOptions.isMtoonFollowed === true;
+		if (isMtoonFollowed) {
+			// VRM 0.x 의 재질을 1.0 꼴로. (받은 JSON 은 고치지 않는다)
+			json = System.Object.assign({}, json, { materials: readMtoonMaterials(json) });
+		}
+		const skinBindScaleTable = new System.Map(); // 스킨 번호 → 메시 좌표 1 의 모형 좌표 크기. (바깥선 굵기를 메시 좌표로 바꾼다)
 
 		// 노드 구성.
+		checkGltfModel(json);
 		this.#nodeList = json.nodes.map((node) => {
 			const rotation = node.rotation ? Quaternion.create(node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]) : Quaternion.identity();
 			return {
@@ -1134,11 +1233,13 @@ export class SkinnedModel extends Object {
 				const textureCoordinates = primitive.attributes.TEXCOORD_0 !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_0) : null;
 				// 2 번 UV. (라이트맵 UV, TEXCOORD_0 이 있을 때만 읽는다, glTF 2.0 명세: TEXCOORD_n 번호는 0 부터 이어진다)
 				const secondTextureCoordinates = textureCoordinates !== null && primitive.attributes.TEXCOORD_1 !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_1) : null;
-				const vertexColors = readVertexColorArray(json, binaryBuffer, primitive.attributes.COLOR_0);
 				const primitiveMaterial = primitive.material !== undefined && json.materials ? json.materials[primitive.material] : undefined;
+				const mtoon = isMtoonFollowed && primitiveMaterial ? readMtoonDescription(json, primitiveMaterial) : null;
+				const vertexColors = mtoon === null ? readVertexColorArray(json, binaryBuffer, primitive.attributes.COLOR_0) : null; // MToon 은 명세대로 꼭짓점 색을 읽지 않는다.
 				if (textureCoordinates !== null && primitiveMaterial) {
 					const pbrMetallicRoughness = primitiveMaterial.pbrMetallicRoughness || {};
-					const transformedTextureInfo = pbrMetallicRoughness.baseColorTexture || primitiveMaterial.normalTexture || primitiveMaterial.emissiveTexture;
+					const surfaceTextureInfo = pbrMetallicRoughness.baseColorTexture || primitiveMaterial.normalTexture || primitiveMaterial.emissiveTexture;
+					const transformedTextureInfo = mtoon !== null && mtoon.uvTextureInfo !== null ? mtoon.uvTextureInfo : surfaceTextureInfo;
 					applyTextureTransform(textureCoordinates, transformedTextureInfo, 0);
 					if (secondTextureCoordinates !== null) {
 						applyTextureTransform(secondTextureCoordinates, transformedTextureInfo, 1);
@@ -1171,6 +1272,7 @@ export class SkinnedModel extends Object {
 				let indices = null;
 				if (primitive.indices !== undefined) {
 					const indexSource = readAccessorArray(json, binaryBuffer, primitive.indices);
+					checkIndexRange(indexSource, positions.length / 3);
 					indices = indexSource instanceof System.Uint8Array ? new System.Uint16Array(indexSource) : indexSource;
 				}
 
@@ -1198,6 +1300,19 @@ export class SkinnedModel extends Object {
 					primitiveArrays = createFlatNormalArrays(primitiveArrays);
 				}
 
+				// 바깥선 껍데기. (readGlbArrays 처럼 스킨 메시의 굵기는 쉬는 자세의 크기로 나눈 메시 좌표, 스킨 없는 메시는 쉬는 자세의 월드 길이)
+				let outlineShell = null;
+				if (mtoon !== null && isMtoonOutlined(mtoon) && (primitive.mode === undefined || primitive.mode === 4)) {
+					let outlineWidth = mtoon.outlineWidthFactor;
+					if (!isStaticMesh) {
+						if (!skinBindScaleTable.has(node.skinIndex)) {
+							skinBindScaleTable.set(node.skinIndex, readSkinBindScale(json, binaryBuffer, json.skins[node.skinIndex]));
+						}
+						outlineWidth /= skinBindScaleTable.get(node.skinIndex);
+					}
+					outlineShell = { width: outlineWidth, matrix: isStaticMesh ? readRestWorldMatrix(this.#nodeList, nodeIndex) : Matrix4.createIdentity() };
+				}
+
 				const materialName = primitiveMaterial && primitiveMaterial.name ? primitiveMaterial.name : "";
 				meshDescriptionList.push({
 					positions: primitiveArrays.positions,
@@ -1214,6 +1329,7 @@ export class SkinnedModel extends Object {
 					nodeIndex: nodeIndex,
 					morphTargets: primitiveArrays.morphTargets,
 					morphWeights: morphWeights,
+					outlineShell: outlineShell,
 				});
 			}
 		}
@@ -1265,6 +1381,7 @@ export class SkinnedModel extends Object {
 	//==============================================================================
 	// FBX 중간 표현 해석. (GL 무관, 노드 / 스킨 / 애니메이션을 채우고 중립 메시 / 머티리얼 서술을 돌려준다)
 	// - 본이 없는 클러스터는 단위 조인트, 배열 밖 정점 번호는 건너뛴다. 원본처럼 스킨이 붙은 메시만 담는다.
+	// - 블렌드 셰이프는 GLB 의 것과 같은 모프 타깃이다. (이름은 채널의 이름, 처음 가중치는 DeformPercent)
 	//==============================================================================
 	/**
 	 * @param { object } sceneData FbxLoader 가 읽은 중간 표현.
@@ -1272,6 +1389,7 @@ export class SkinnedModel extends Object {
 	 */
 	interpretFbxContent(sceneData) {
 		// 노드 구성. (오일러 도 → 쿼터니언, 사전회전 우측 누적)
+		checkNodeHierarchy(sceneData.nodeList.map((fbxNode) => fbxNode.childIndices));
 		this.#nodeList = sceneData.nodeList.map((fbxNode) => {
 			const rotationQuaternion = createQuaternionFromFbxEuler(fbxNode.rotationEulerDegrees[0], fbxNode.rotationEulerDegrees[1], fbxNode.rotationEulerDegrees[2]);
 			const preRotationQuaternion = createQuaternionFromFbxEuler(fbxNode.preRotationDegrees[0], fbxNode.preRotationDegrees[1], fbxNode.preRotationDegrees[2]);
@@ -1434,6 +1552,7 @@ export class SkinnedModel extends Object {
 			const ownerNode = findNodeByGeometryId(skinDeformer.geometryId);
 			const ownerMaterialIds = ownerNode ? ownerNode.materialIds : [];
 			const nodeIndex = ownerNode ? sceneData.nodeList.indexOf(ownerNode) : -1;
+			const morphTargets = geometry.morphTargets ?? [];
 			const subMeshList = SkinnedModel.splitFbxCornersByMaterial(geometry.materialIndexPerTriangle, {
 				positions: geometry.positions,
 				normals: geometry.normals,
@@ -1457,15 +1576,15 @@ export class SkinnedModel extends Object {
 					materialIndex: materialIndex,
 					materialName: materialIndex !== -1 ? sceneData.materialById.get(materialId).name : "",
 					nodeIndex: nodeIndex,
-					morphTargets: [],
-					morphWeights: new System.Float32Array(0),
+					morphTargets: splitFbxMorphTargets(morphTargets, geometry.materialIndexPerTriangle, subMesh.localMaterialIndex),
+					morphWeights: System.Float32Array.from(morphTargets, (morphTarget) => morphTarget.weight),
 				});
 			}
 		}
 
 		// 애니메이션 구성. (회전 채널은 오일러 도 → 사전회전 합성 쿼터니언 4성분으로 변환)
 		this.#animationList = sceneData.animationList.map((fbxAnimation) => {
-			const channels = convertFbxAnimationChannels(sceneData, fbxAnimation, (nodeIndex) => nodeIndex);
+			const channels = convertFbxAnimationChannels(sceneData, fbxAnimation.channels.map((channel) => ({ nodeIndex: channel.nodeIndex, channel: channel })));
 			return { name: fbxAnimation.name, duration: fbxAnimation.duration, channels: channels };
 		});
 
@@ -1571,19 +1690,22 @@ export class SkinnedModel extends Object {
 	 * @param { boolean } ignoreTranslation 참이면 이동 채널을 버린다. (기본 false)
 	 */
 	addAnimationsFromFbxSceneData(sceneData, clipName, ignoreTranslation = false) {
-		const nodeList = this.getNodeList();
-		const nodeIndexByName = new System.Map();
-		for (let nodeIndex = 0; nodeIndex < nodeList.length; ++nodeIndex) {
-			nodeIndexByName.set(nodeList[nodeIndex].name, nodeIndex);
-		}
+		const nodeIndexByName = mapFbxNodeNames(this.getNodeList());
 		// 채널이 있는 스택만 클립이 된다. (스택이 여럿이면 스택마다 제 이름의 클립)
 		const channelAnimationList = sceneData.animationList.filter((fbxAnimation) => fbxAnimation.channels.length > 0);
 		for (let stackIndex = 0; stackIndex < channelAnimationList.length; ++stackIndex) {
 			const fbxAnimation = channelAnimationList[stackIndex];
-			let channels = convertFbxAnimationChannels(sceneData, fbxAnimation, (nodeIndex) => {
-				const sourceNode = sceneData.nodeList[nodeIndex];
-				return sourceNode ? nodeIndexByName.get(sourceNode.name) : undefined;
-			});
+			let channels = convertFbxAnimationChannels(sceneData, retargetFbxChannels(sceneData, fbxAnimation, nodeIndexByName).flatMap((target) => {
+				if (target.channel.path !== "weights") {
+					return [target];
+				}
+				// 모프 가중치는 타깃의 이름으로 다시 맞춘다. (이 모형의 그 노드에 같은 이름의 타깃이 없으면 뺀다)
+				const drawable = this.#drawableList.find((candidate) => candidate.nodeIndex === target.nodeIndex);
+				const sourceGeometry = sceneData.geometryById.get(sceneData.nodeList[target.channel.nodeIndex].geometryId);
+				const readNames = (morphTargetList) => (morphTargetList ?? []).map((morphTarget) => morphTarget.name);
+				const channel = drawable !== undefined && sourceGeometry !== undefined ? retargetFbxMorphChannel(target.channel, readNames(sourceGeometry.morphTargets), readNames(drawable.morphTargetList)) : null;
+				return channel !== null ? [{ nodeIndex: target.nodeIndex, channel: channel }] : [];
+			}));
 			if (ignoreTranslation) {
 				channels = channels.filter((channel) => channel.path !== "translation");
 			}
@@ -1621,15 +1743,23 @@ export class SkinnedModel extends Object {
 		const contextLossCount = readContextLossCount(webGL2RenderingContext);
 		this.destroy();
 		const materialList = [];
-		for (const materialDescription of materialDescriptionList) {
-			const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
-			// 모형 파일의 바탕색과 빛남 그림은 sRGB 다. 값 그대로 올린 것(isColorData 를 켜지 않은 것)은 공통 길의 셰이더가 푼다. (전용 길은 값 그대로 읽는다)
-			material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
-			materialList.push(material);
+		let defaultMaterial = null;
+		try {
+			for (const materialDescription of materialDescriptionList) {
+				const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
+				// 모형 파일의 바탕색과 빛남 그림은 sRGB 다. 값 그대로 올린 것(isColorData 를 켜지 않은 것)은 공통 길의 셰이더가 푼다. (전용 길은 값 그대로 읽는다)
+				material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
+				materialList.push(material);
+			}
+			const defaultDescription = LitMaterial.createDefaultDescription();
+			defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
+			defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
 		}
-		const defaultDescription = LitMaterial.createDefaultDescription();
-		defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
-		const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
+		catch (error) {
+			// 그림 하나를 풀지 못하면 앞서 지은 재질의 텍스처도 남기지 않는다.
+			materialList.forEach((material) => material.destroy());
+			throw error;
+		}
 		const assetMaterialList = materialList.concat([defaultMaterial]);
 
 		// 공통 길의 셰이더가 읽지만 스킨 모형의 꼭짓점에 없는 어트리뷰트의 값. (드로어블이 모두 같이 쓰는 작은 버퍼 하나)
@@ -1688,6 +1818,25 @@ export class SkinnedModel extends Object {
 			}
 			webGL2RenderingContext.bindVertexArray(null);
 
+			// 바깥선 껍데기. (서술에 있는 메시만, 자리와 번호 버퍼만 더 올리고 UV, 관절, 가중치는 몸의 버퍼를 같이 읽는다)
+			const outlineShellData = meshDescription.outlineShell ? createOutlineShellData(meshDescription, normals) : null;
+			let outlineVertexArray = null;
+			let outlineBuffer = null;
+			let outlineIndexBuffer = null;
+			if (outlineShellData !== null) {
+				outlineVertexArray = webGL2RenderingContext.createVertexArray();
+				webGL2RenderingContext.bindVertexArray(outlineVertexArray);
+				outlineBuffer = webGL2RenderingContext.createBuffer();
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, outlineBuffer);
+				webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, outlineShellData.vertexData, webGL2RenderingContext.STATIC_DRAW);
+				outlineIndexBuffer = webGL2RenderingContext.createBuffer();
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, outlineIndexBuffer);
+				webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, outlineShellData.indexData, webGL2RenderingContext.STATIC_DRAW);
+				attachOutlineShell(webGL2RenderingContext, { vertexBufferList: vertexBufferList, meshDescription: meshDescription }, outlineBuffer, outlineIndexBuffer, constantAttributeBuffer);
+				webGL2RenderingContext.bindVertexArray(null);
+				bufferByteCount += outlineShellData.vertexData.byteLength + outlineShellData.indexData.byteLength;
+			}
+
 			const material = meshDescription.materialIndex >= 0 && materialList[meshDescription.materialIndex] ? materialList[meshDescription.materialIndex] : defaultMaterial;
 			const morphTargetList = meshDescription.morphTargets ? meshDescription.morphTargets.slice() : [];
 			templateDrawableList.push({
@@ -1714,6 +1863,11 @@ export class SkinnedModel extends Object {
 				morphTextureWidth: 0,
 				isMorphTextureShared: false,
 				isMorphDirty: morphTargetList.length > 0,
+				outlineVertexArray: outlineVertexArray,
+				outlineBuffer: outlineBuffer,
+				outlineIndexBuffer: outlineIndexBuffer,
+				outlineIndexCount: outlineShellData !== null ? outlineShellData.indexData.length : 0,
+				outlineMorphTexture: null,
 				jointBounds: readJointBounds(meshDescription),
 				morphReach: readMorphReach(morphTargetList, meshDescription.positions.length / 3),
 				mesh: null,
@@ -1725,7 +1879,7 @@ export class SkinnedModel extends Object {
 			if (templateDrawable.isMorphDirty) {
 				this.uploadMorphTargets(templateDrawable);
 				if (templateDrawable.morphTexture) {
-					bufferByteCount += templateDrawable.morphTextureWidth * templateDrawable.morphRowsPerTarget * 2 * templateDrawable.morphTargetList.length * 16;
+					bufferByteCount += templateDrawable.morphTextureWidth * templateDrawable.morphRowsPerTarget * 2 * templateDrawable.morphTargetList.length * 16 * (templateDrawable.outlineMorphTexture !== null ? 2 : 1);
 				}
 			}
 		}
@@ -1820,6 +1974,7 @@ export class SkinnedModel extends Object {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		if (drawable.isMorphTextureShared) {
 			drawable.morphTexture = null;
+			drawable.outlineMorphTexture = null;
 			drawable.isMorphTextureShared = false;
 		}
 		const targetCount = drawable.morphTargetList.length;
@@ -1828,6 +1983,10 @@ export class SkinnedModel extends Object {
 			if (drawable.morphTexture) {
 				webGL2RenderingContext.deleteTexture(drawable.morphTexture);
 				drawable.morphTexture = null;
+			}
+			if (drawable.outlineMorphTexture) {
+				webGL2RenderingContext.deleteTexture(drawable.outlineMorphTexture);
+				drawable.outlineMorphTexture = null;
 			}
 			drawable.isMorphDirty = false;
 			this.#syncDrawable(drawable);
@@ -1841,13 +2000,18 @@ export class SkinnedModel extends Object {
 		if (!drawable.morphTexture) {
 			drawable.morphTexture = webGL2RenderingContext.createTexture();
 		}
-		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, drawable.morphTexture);
-		webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA32F, textureWidth, textureHeight, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, texelData);
-		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
-		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
-		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
-		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
-		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		writeMorphTexture(webGL2RenderingContext, drawable.morphTexture, textureWidth, textureHeight, texelData);
+		// 껍데기의 노멀 칸은 미는 쪽이라 노멀 델타를 더하지 않는다. (노멀 델타가 없으면 몸의 텍스처를 같이 읽는다)
+		if (drawable.outlineVertexArray && drawable.morphTargetList.some((morphTarget) => Boolean(morphTarget.normalDeltas))) {
+			const blockLength = rowsPerTarget * textureWidth * 4;
+			for (let targetIndex = 0; targetIndex < targetCount; ++targetIndex) {
+				texelData.fill(0, (targetIndex * 2 + 1) * blockLength, (targetIndex * 2 + 2) * blockLength);
+			}
+			if (!drawable.outlineMorphTexture) {
+				drawable.outlineMorphTexture = webGL2RenderingContext.createTexture();
+			}
+			writeMorphTexture(webGL2RenderingContext, drawable.outlineMorphTexture, textureWidth, textureHeight, texelData);
+		}
 		drawable.morphRowsPerTarget = rowsPerTarget;
 		drawable.morphTextureWidth = textureWidth;
 		drawable.isMorphDirty = false;
@@ -2305,8 +2469,10 @@ export class SkinnedModel extends Object {
 		}
 		this.#previousAnimation = this.#currentAnimation;
 		this.#previousTime = this.#currentTime;
+		this.#isPreviousLooped = this.#isLooped;
 		this.#currentAnimation = foundAnimation;
 		this.#currentTime = 0;
+		this.#isLooped = true;
 		this.#fadeDuration = fadeDuration;
 		this.#fadeElapsed = 0;
 	}
@@ -2316,7 +2482,7 @@ export class SkinnedModel extends Object {
 	// - 자세는 update 가 셈한다. 멈춘 자세 하나를 보려면 이것을 부른 뒤 update(0) 을 부른다. 크로스페이드 중이면 앞 클립을 놓고 이 클립의 자세만 남긴다.
 	//==============================================================================
 	/**
-	 * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다)
+	 * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다, 되풀이를 껐으면 끝 자세다)
 	 * @example <caption>걷는 클립의 0.4 초 자세로 멈추기</caption>
 	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
@@ -2338,6 +2504,43 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
+	// 돌리는 클립의 되풀이 설정. (끄면 클립의 끝에서 그 자세로 멈춘다, 문 열기나 쓰러지기처럼 한 번만 도는 것)
+	// - playAnimation 으로 다른 클립을 걸면 다시 되풀이한다. 끄려면 걸고 나서 부른다. 앞 클립은 제 되풀이대로 넘어가며 섞인다.
+	// - 끝났는지는 getAnimationTime 이 클립의 길이에 닿았는지로 안다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isLoop 되풀이할지. (처음 true)
+	 * @example <caption>한 번만 돌고 끝 자세로 멈추기</caption>
+	 * import { SkinnedModel } from "./build/vanilla.js";
+	 *
+	 * const response = await fetch("examples/ancientmountain/assets/fox.glb");
+	 * const arrayBuffer = await response.arrayBuffer();
+	 * const glbChunks = SkinnedModel.readGlbChunks(arrayBuffer);
+	 * const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	 * skinnedModel.interpretContent(glbChunks.json, glbChunks.binaryBuffer);
+	 * skinnedModel.playAnimation("Survey", 0);
+	 * skinnedModel.setAnimationLoop(false);
+	 * skinnedModel.update(60);
+	 * const clip = skinnedModel.getAnimationList().find((animation) => animation.name === "Survey");
+	 * if (skinnedModel.getAnimationTime() !== clip.duration) {
+	 * 	throw new Error("the clip did not stop at its end");
+	 * }
+	 */
+	setAnimationLoop(isLoop) {
+		this.#isLooped = isLoop;
+	}
+
+	//==============================================================================
+	// 돌리는 클립이 되풀이하는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 되풀이하면 true.
+	 */
+	isAnimationLoop() {
+		return this.#isLooped;
+	}
+
+	//==============================================================================
 	// 돌리는 클립의 시각 반환.
 	//==============================================================================
 	/**
@@ -2355,10 +2558,11 @@ export class SkinnedModel extends Object {
 	 * @param { object } animation 애니메이션 클립. ({ name, duration, channels })
 	 * @param { number } time 클립 시간. (초, 클립 길이로 되감는다)
 	 * @param { number } blendWeight 지금 포즈에 섞을 가중치. (1 이면 덮어쓴다)
+	 * @param { boolean } [isLoop] 되감아 읽을지. (기본 true, false 면 클립의 처음과 끝에서 멈춘다)
 	 */
-	sampleAnimation(animation, time, blendWeight) {
+	sampleAnimation(animation, time, blendWeight, isLoop = true) {
 		const nodeList = this.getNodeList();
-		const loopedTime = animation.duration > 0 ? time % animation.duration : 0;
+		const loopedTime = animation.duration > 0 ? (isLoop ? time % animation.duration : System.Math.max(0, System.Math.min(animation.duration, time))) : 0;
 		for (const channel of animation.channels) {
 			const node = nodeList[channel.nodeIndex];
 			if (!node) {
@@ -2486,6 +2690,9 @@ export class SkinnedModel extends Object {
 		const currentAnimation = this.#currentAnimation;
 		if (currentAnimation) {
 			this.#currentTime += deltaTime * this.#timeScale;
+			if (!this.#isLooped) {
+				this.#currentTime = System.Math.max(0, System.Math.min(currentAnimation.duration, this.#currentTime));
+			}
 			if (this.#previousAnimation) {
 				this.#previousTime += deltaTime * this.#timeScale;
 				this.#fadeElapsed += deltaTime;
@@ -2510,12 +2717,12 @@ export class SkinnedModel extends Object {
 		// 2. 이전/현재 클립 샘플링. (크로스페이드)
 		if (currentAnimation) {
 			if (this.#previousAnimation) {
-				this.sampleAnimation(this.#previousAnimation, this.#previousTime, 1);
+				this.sampleAnimation(this.#previousAnimation, this.#previousTime, 1, this.#isPreviousLooped);
 				const blendWeight = System.Math.min(this.#fadeElapsed / System.Math.max(this.#fadeDuration, 0.0001), 1);
-				this.sampleAnimation(currentAnimation, this.#currentTime, blendWeight);
+				this.sampleAnimation(currentAnimation, this.#currentTime, blendWeight, this.#isLooped);
 			}
 			else {
-				this.sampleAnimation(currentAnimation, this.#currentTime, 1);
+				this.sampleAnimation(currentAnimation, this.#currentTime, 1, this.#isLooped);
 			}
 		}
 		this.#updateMatrices();
@@ -2829,6 +3036,7 @@ export class SkinnedModel extends Object {
 				}
 				if (drawable.morphTexture && !drawable.isMorphTextureShared) {
 					webGL2RenderingContext.deleteTexture(drawable.morphTexture);
+					webGL2RenderingContext.deleteTexture(drawable.outlineMorphTexture);
 				}
 			}
 			for (const material of this.#instanceMaterialList) {

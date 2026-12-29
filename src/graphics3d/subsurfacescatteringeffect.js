@@ -59,8 +59,8 @@ void main() {
 	vec3 color = centerSample.rgb * kernel[0].rgb;
 	for (int sampleIndex = 1; sampleIndex < ${KERNEL_SAMPLE_COUNT}; ++sampleIndex) {
 		vec2 sampleCoordinate = fragmentTextureCoordinate + kernel[sampleIndex].w * finalStep;
-		vec4 sampleColor = texture(sourceTexture, sampleCoordinate);
-		float sampleDepth = linearizeDepth(texture(depthTexture, sampleCoordinate).r);
+		vec4 sampleColor = textureLod(sourceTexture, sampleCoordinate, 0.0);
+		float sampleDepth = linearizeDepth(textureLod(depthTexture, sampleCoordinate, 0.0).r);
 		float depthDelta = abs(centerDepth - sampleDepth);
 		float surfaceBreak = smoothstep(0.0, scatterWidth * 2.0, depthDelta);
 		surfaceBreak = max(surfaceBreak, 1.0 - sampleColor.a);

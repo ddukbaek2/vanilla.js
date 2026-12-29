@@ -1,21 +1,21 @@
 //==============================================================================
-// 3D 물리 초안의 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
+// 3D 물리 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
 // - 실행: node tools/physics3dcompare.mjs                     장면을 돌려 덤프를 찍는다.
-//         node tools/physics3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/experimental/physics3d/comparison.txt)
+//         node tools/physics3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/physics3d/comparison.txt)
 //         node tools/physics3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
 // - 장면: 물결치는 메시 땅과 높이판, 상자 벽, 공과 캡슐과 다면체 비, 합친 몸, 관성이 다른 몸, 센서, 운동학 발판, 총알과 얇은 벽, 축 잠금,
 //   이음매 여섯 가지(사슬, 용수철 추, 문, 서랍, 고정, 수레), 걷고 뛰는 캐릭터 넷, 충격과 순간 이동과 없애기.
-//   마지막에 구름 저항이 다른 공과 캡슐이 평지, 비탈, 메시를 구르는 작은 장면을 하나 더 돌린다.
+//   마지막에 구름 저항이 다른 공과 캡슐이 평지, 비탈, 메시를 구르는 작은 장면과, 쓸 수 없는 값(NaN, 무한, 아주 큰 수)을 넣는 장면을 더 돌린다.
 //   400 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 50 걸음마다 질의(광선, 쓸기, 겹침, 가장 가까운 점)와 접점 수를 적고,
 //   끝에 다면체 자료와 몸마다 자리, 돌림, 속도, 확인용 선분의 합을 f64 비트(16 진수)로 적는다.
-// - 러스트 쪽은 src/experimental/physics3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
+// - 러스트 쪽은 src/physics3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
 import { Quaternion, Vector3 } from "../import.js";
-import * as Experimental from "../src/experimental/experimental.js";
+import * as E from "../import.js";
+import { PhysicsMath2D } from "../src/base/physicsmath2d.js";
 import * as fs from "node:fs";
 
 const System = globalThis;
-const E = Experimental;
 
 //==============================================================================
 // f64 를 16 진수 비트로.
@@ -74,7 +74,7 @@ export function runComparisonScene() {
 		for (let column = 0; column <= 32; ++column) {
 			const x = (column - 16) * 1.25;
 			const z = (row - 16) * 1.25;
-			positions.push(x, 0.4 * E.PhysicsMath2D.computeSine(0.5 * x) * E.PhysicsMath2D.computeCosine(0.4 * z), z);
+			positions.push(x, 0.4 * PhysicsMath2D.computeSine(0.5 * x) * PhysicsMath2D.computeCosine(0.4 * z), z);
 		}
 	}
 	for (let row = 0; row < 32; ++row) {
@@ -379,6 +379,7 @@ export function runComparisonScene() {
 	const tree = world.getBroadPhaseTree();
 	lineList.push("tree " + tree.getProxyCount() + " " + tree.getHeight() + " " + toBits(tree.getAreaRatio()));
 	runRollingScene(lineList);
+	runBrokenScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 
@@ -440,6 +441,98 @@ function runRollingScene(lineList) {
 			const body = world.getBody(bodyId);
 			lineList.push("roll " + stepIndex + " " + bodyId.getIndex() + " " + vectorBits(body.getPosition()) + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
 		}
+	}
+}
+
+//==============================================================================
+// 쓸 수 없는 값: 몸과 모양과 이음매와 질의와 캐릭터에 넣고, 받지 않은 것과 그 뒤의 상태를 적는다. 옆의 몸은 멀쩡해야 한다.
+//==============================================================================
+function runBrokenScene(lineList) {
+	const identity = Quaternion.identity();
+	const queryFilter = new E.QueryFilter3D();
+	for (const value of [System.Number.NaN, System.Number.POSITIVE_INFINITY, System.Number.NEGATIVE_INFINITY, 1e300]) {
+		const world = new E.PhysicsWorld3D(new E.WorldDefinition3D(1));
+		const groundId = world.createBody(new E.BodyDefinition3D());
+		const shapeDefinition = new E.ShapeDefinition3D();
+		world.createShape(groundId, shapeDefinition, E.Box3D.makeOffsetBox(20, 0.5, 20, Vector3.create(0, -0.5, 0), identity));
+		const bodyIdList = [];
+		for (let index = 0; index < 5; ++index) {
+			bodyIdList.push(createDynamicBody(world, Vector3.create(index * 2 - 4, 1, 0), identity, shapeDefinition, E.Box3D.makeBox(0.5, 0.5, 0.5)));
+		}
+		const brokenDefinition = new E.BodyDefinition3D();
+		brokenDefinition.type = E.BodyType3D.dynamic;
+		brokenDefinition.position = Vector3.create(value, 1, 0);
+		brokenDefinition.linearVelocity = Vector3.create(0, value, 0);
+		brokenDefinition.linearDamping = value;
+		const brokenId = world.createBody(brokenDefinition);
+		const brokenShapeDefinition = new E.ShapeDefinition3D();
+		brokenShapeDefinition.density = value;
+		brokenShapeDefinition.friction = value;
+		const geometryList = [
+			E.Sphere3D.create(Vector3.create(0, 0, 0), value),
+			E.Sphere3D.create(Vector3.create(value, 0, 0), 1),
+			E.Capsule3D.create(Vector3.create(0, value, 0), Vector3.create(0, 1, 0), 0.5),
+			E.Box3D.makeBox(value, 1, 1),
+			E.HeightField3D.create(2, 2, [0, 0, 0, 0], value, 1),
+			E.HeightField3D.create(2, 2, [0, value, 0, 0], 1, 1),
+			E.TriangleMesh3D.create([0, 0, 0, 0, value, 1, 1, 0, 0], [0, 1, 2]),
+			E.ConvexHull3D.makeHull([Vector3.create(0, 0, 0), Vector3.create(value, 0, 0), Vector3.create(0, 1, 0), Vector3.create(0, 0, 1)]),
+		];
+		lineList.push("broken shapes " + geometryList.map((geometry) => geometry === null ? "-" : world.createShape(brokenId, brokenShapeDefinition, geometry) === null ? 0 : 1).join(" "));
+		world.createShape(brokenId, brokenShapeDefinition, E.Sphere3D.create(Vector3.create(0, 0, 0), 0.5));
+		const [first, second, third, fourth] = bodyIdList.map((bodyId) => world.getBody(bodyId));
+		first.setLinearVelocity(Vector3.create(value, 0, 0));
+		first.setAngularVelocity(Vector3.create(0, value, 0));
+		second.applyForce(Vector3.create(0, value, 0), Vector3.create(1, 1, 1), true);
+		second.applyLinearImpulse(Vector3.create(0, 1, 0), Vector3.create(value, 1, 1), true);
+		third.setTransform(Vector3.create(0, value, 0), identity);
+		third.setTransform(Vector3.create(0, 3, 0), Quaternion.create(value, 0, 0, 1));
+		third.setTargetTransform(Vector3.create(0, 3, value), identity, 1 / 60);
+		fourth.setGravityScale(value);
+		fourth.setLinearDamping(value);
+		const shape = world.getShape(fourth.getShapeIds()[0]);
+		shape.setFriction(value);
+		shape.setRestitution(value);
+		shape.setRollingResistance(value);
+		const jointDefinition = new E.HingeJointDefinition3D();
+		jointDefinition.bodyIdA = bodyIdList[3];
+		jointDefinition.bodyIdB = bodyIdList[4];
+		jointDefinition.localAnchorA = Vector3.create(1, 0, 0);
+		jointDefinition.localAnchorB = Vector3.create(value, 0, 0);
+		const brokenJointId = world.createHingeJoint(jointDefinition);
+		jointDefinition.localAnchorB = Vector3.create(-1, 0, 0);
+		jointDefinition.motorSpeed = value;
+		jointDefinition.enableMotor = true;
+		jointDefinition.maxMotorTorque = 5;
+		const jointId = world.createHingeJoint(jointDefinition);
+		world.getJoint(jointId).setMotorSpeed(value);
+		lineList.push("broken joints " + (brokenJointId === null ? 0 : 1) + " " + (jointId === null ? 0 : 1));
+		world.setGravity(Vector3.create(0, value, 0));
+		const controller = new E.CharacterController3D(value, value);
+		controller.setSkinWidth(value);
+		controller.setStepHeight(value);
+		controller.setSlopeLimit(value);
+		controller.setGroundSnapDistance(value);
+		controller.setUpDirection(Vector3.create(0, value, 0));
+		controller.setFootPosition(Vector3.create(0, 0.1, 5));
+		controller.setFootPosition(Vector3.create(value, 0.1, 5));
+		for (let stepIndex = 0; stepIndex < 90; ++stepIndex) {
+			world.step(stepIndex === 10 ? value : 1 / 60, 4);
+			controller.moveBy(world, Vector3.create(stepIndex === 20 ? value : 0.02, -0.05, 0));
+		}
+		lineList.push("broken walker " + (controller.isGrounded() ? 1 : 0) + " " + vectorBits(controller.getPosition()));
+		for (const bodyId of [...bodyIdList, brokenId]) {
+			const body = world.getBody(bodyId);
+			lineList.push("broken body " + bodyId.getIndex() + " " + vectorBits(body.getPosition()) + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()));
+		}
+		const sphere = E.Sphere3D.create(Vector3.create(0, 0, 0), 0.5);
+		const resultList = [
+			world.castRayClosest(Vector3.create(value, 5, 0), Vector3.create(0, -10, 0), queryFilter),
+			world.castRayClosest(Vector3.create(0, 5, 0), Vector3.create(0, value, 0), queryFilter),
+			world.castShapeClosest(sphere, Vector3.create(0, 5, 0), identity, Vector3.create(0, value, 0), queryFilter),
+			world.findClosestPoint(Vector3.create(0, value, 0), 10, queryFilter),
+		];
+		lineList.push("broken queries " + resultList.map((result) => result === null ? 0 : 1).join(" "));
 	}
 }
 

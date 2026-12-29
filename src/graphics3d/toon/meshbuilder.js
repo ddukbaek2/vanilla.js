@@ -113,6 +113,7 @@ export function createPartMatrix(parentMatrix, position, rotation, scale) {
 //   - uvs 는 점마다 텍스처 좌표 둘이다. (기본 도형은 모두 짓는다, 직접 지은 도형은 없어도 된다)
 //     v 는 위가 0 이다. (그림의 첫 줄이 v 0, GLB 의 TEXCOORD_0 과 같은 방향, 엔진은 그림을 뒤집지 않고 올린다)
 //   - 정석: 업계 기본 도형(three.js 의 원기둥, 돌려 깎기, 캡슐, 고리, 다면체)의 펼침 자리를 따르고 v 만 1 - v 로 뒤집었다. (같은 그림이 같은 쪽으로 붙는다)
+//   - 세모는 노멀 쪽에서 보아 시계 반대로 감는다. (GL 의 앞면, 뒷면 가리기와 한쪽만 부딪히는 충돌 메시에 그대로 쓴다)
 //   - Y 축을 도는 도형(원기둥, 구, 돌려 깎기, 캡슐)의 u 는 +Z 에서 0 이고 +X 쪽으로 늘어 한 바퀴에 1 이다. 이음매(u 0 과 1)에는 원래부터 점이 겹쳐 있다.
 //   - 다면체(팔면체, 각진 돌덩이)는 면마다 점이 따로라 구와 같은 경도와 위도로 펼친다. 도형마다의 약속은 각 함수 설명에 있다.
 //==============================================================================
@@ -151,7 +152,13 @@ export function createBoxGeometry(width, height, depth) {
 				geometry.normals.push(normal[0], normal[1], normal[2]);
 				geometry.uvs.push((firstSign + 1) * 0.5, (1 - secondSign) * 0.5);
 			}
-			geometry.indices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
+			// 감는 방향은 노멀 쪽이다. (- 쪽 면은 거꾸로 돈다)
+			if (sign > 0) {
+				geometry.indices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
+			}
+			else {
+				geometry.indices.push(startIndex, startIndex + 2, startIndex + 1, startIndex, startIndex + 3, startIndex + 2);
+			}
 		}
 	}
 	return geometry;
@@ -227,7 +234,12 @@ export function createRoundedBoxGeometry(width, height, depth, segments, radius)
 			for (let secondIndex = 0; secondIndex < secondSamples.length - 1; ++secondIndex) {
 				for (let firstIndex = 0; firstIndex < rowLength - 1; ++firstIndex) {
 					const corner = startIndex + secondIndex * rowLength + firstIndex;
-					geometry.indices.push(corner, corner + 1, corner + rowLength + 1, corner, corner + rowLength + 1, corner + rowLength);
+					if (sign > 0) {
+						geometry.indices.push(corner, corner + 1, corner + rowLength + 1, corner, corner + rowLength + 1, corner + rowLength);
+					}
+					else {
+						geometry.indices.push(corner, corner + rowLength + 1, corner + 1, corner, corner + rowLength, corner + rowLength + 1);
+					}
 				}
 			}
 		}
@@ -294,7 +306,12 @@ export function createCylinderGeometry(radiusTop, radiusBottom, height, radialSe
 			geometry.uvs.push(0.5 + cosine * 0.5, 0.5 - sine * 0.5 * sign);
 		}
 		for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
-			geometry.indices.push(centerIndex, centerIndex + 1 + segmentIndex, centerIndex + 2 + segmentIndex);
+			if (sign > 0) {
+				geometry.indices.push(centerIndex, centerIndex + 1 + segmentIndex, centerIndex + 2 + segmentIndex);
+			}
+			else {
+				geometry.indices.push(centerIndex, centerIndex + 2 + segmentIndex, centerIndex + 1 + segmentIndex);
+			}
 		}
 	}
 	return geometry;
@@ -489,8 +506,285 @@ export function createTorusGeometry(radius, tube, radialSegments, tubularSegment
 	for (let radialIndex = 0; radialIndex < radialSegments; ++radialIndex) {
 		for (let tubularIndex = 0; tubularIndex < tubularSegments; ++tubularIndex) {
 			const corner = radialIndex * rowLength + tubularIndex;
-			geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
+			geometry.indices.push(corner, corner + rowLength + 1, corner + rowLength, corner, corner + 1, corner + rowLength + 1);
 		}
+	}
+	return geometry;
+}
+
+//==============================================================================
+// 평평한 면 하나 담기. (점은 면마다 따로 두고, UV 는 면 위에서 잰 실제 길이라 1 이 길이 1 이다)
+//   - 밖에서 바로 선 채 본 꼴로 펼친다. u 는 오른쪽, v 는 아래쪽이고 면을 두르는 네모의 왼쪽 위가 (0, 0) 이다.
+//     윗면은 u 가 +X, v 가 +Z 이고 밑면은 u 가 +X, v 가 -Z 다. (씬의 plane 과 같은 쪽)
+//   - 세모는 노멀 쪽으로 감고, 넓이가 없는 세모는 뺀다.
+//==============================================================================
+/**
+ * @param { object } geometry - 담을 도형.
+ * @param { Array<Array<number>> } corners - 면의 점 [x, y, z] 들.
+ * @param { Array<number> } triangles - 세모마다 점 번호 셋. (감는 방향은 상관없다)
+ * @param { Array<number> } normal - 면의 단위 노멀.
+ */
+function pushFlatFace(geometry, corners, triangles, normal) {
+	const horizontal = System.Math.sqrt(normal[0] * normal[0] + normal[2] * normal[2]);
+	const right = horizontal > 1e-9 ? [normal[2] / horizontal, 0, -normal[0] / horizontal] : [1, 0, 0];
+	// 아래쪽은 오른쪽과 노멀의 외적이다.
+	const down = [right[1] * normal[2] - right[2] * normal[1], right[2] * normal[0] - right[0] * normal[2], right[0] * normal[1] - right[1] * normal[0]];
+	const readLength = (corner, axis) => corner[0] * axis[0] + corner[1] * axis[1] + corner[2] * axis[2];
+	let left = System.Infinity;
+	let top = System.Infinity;
+	for (const corner of corners) {
+		left = System.Math.min(left, readLength(corner, right));
+		top = System.Math.min(top, readLength(corner, down));
+	}
+	const startIndex = geometry.positions.length / 3;
+	for (const corner of corners) {
+		geometry.positions.push(corner[0], corner[1], corner[2]);
+		geometry.normals.push(normal[0], normal[1], normal[2]);
+		geometry.uvs.push(readLength(corner, right) - left, readLength(corner, down) - top);
+	}
+	for (let index = 0; index < triangles.length; index += 3) {
+		const [first, second, third] = [corners[triangles[index]], corners[triangles[index + 1]], corners[triangles[index + 2]]];
+		const [x, y, z] = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
+		const [otherX, otherY, otherZ] = [third[0] - first[0], third[1] - first[1], third[2] - first[2]];
+		const facing = (y * otherZ - z * otherY) * normal[0] + (z * otherX - x * otherZ) * normal[1] + (x * otherY - y * otherX) * normal[2];
+		if (facing > 0) {
+			geometry.indices.push(startIndex + triangles[index], startIndex + triangles[index + 1], startIndex + triangles[index + 2]);
+		}
+		else if (facing < 0) {
+			geometry.indices.push(startIndex + triangles[index], startIndex + triangles[index + 2], startIndex + triangles[index + 1]);
+		}
+	}
+}
+
+//==============================================================================
+// 쐐기. (경사로, 앞(+Z)의 바닥에서 뒤(-Z)의 꼭대기로 오른다)
+//==============================================================================
+/**
+ * @param { number } width - X 축 길이.
+ * @param { number } height - Y 축 길이.
+ * @param { number } depth - Z 축 길이.
+ * @returns { object } { positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다)
+ * @example <caption>올라가는 경사로</caption>
+ * import { MeshBuilder, createWedgeGeometry, Matrix4 } from "./vanilla.js";
+ * const builder = new MeshBuilder();
+ * builder.addPart(createWedgeGeometry(2, 1, 4), Matrix4.createTranslation(0, 0.5, 0), "#a0a0a0");
+ * console.log(builder.getIndexCount() / 3);
+ */
+export function createWedgeGeometry(width, height, depth) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+	const [x, y, z] = [width * 0.5, height * 0.5, depth * 0.5];
+	const slopeLength = System.Math.sqrt(height * height + depth * depth);
+	const quad = [0, 1, 2, 0, 2, 3];
+	pushFlatFace(geometry, [[-x, y, -z], [-x, -y, z], [x, -y, z], [x, y, -z]], quad, [0, depth / slopeLength, height / slopeLength]);
+	pushFlatFace(geometry, [[-x, y, -z], [x, y, -z], [x, -y, -z], [-x, -y, -z]], quad, [0, 0, -1]);
+	pushFlatFace(geometry, [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]], quad, [0, -1, 0]);
+	for (const sign of [-1, 1]) {
+		pushFlatFace(geometry, [[x * sign, y, -z], [x * sign, -y, -z], [x * sign, -y, z]], [0, 1, 2], [sign, 0, 0]);
+	}
+	return geometry;
+}
+
+//==============================================================================
+// 삼각기둥. (박공지붕, 마루가 Z 축을 따라 놓인다)
+//==============================================================================
+/**
+ * @param { number } width - X 축 길이. (바닥의 폭)
+ * @param { number } height - Y 축 길이. (바닥에서 마루까지)
+ * @param { number } depth - Z 축 길이. (마루의 길이)
+ * @returns { object } { positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다, 지붕면의 v 는 비탈을 따라 잰 길이)
+ * @example <caption>상자 위에 박공지붕</caption>
+ * import { MeshBuilder, createBoxGeometry, createPrismGeometry, Matrix4 } from "./vanilla.js";
+ * const builder = new MeshBuilder();
+ * builder.addPart(createBoxGeometry(4, 2.5, 6), Matrix4.createTranslation(0, 1.25, 0), "#e0d0b0");
+ * builder.addPart(createPrismGeometry(4.6, 1.6, 6.6), Matrix4.createTranslation(0, 3.3, 0), "#a04030");
+ * console.log(builder.getIndexCount() / 3);
+ */
+export function createPrismGeometry(width, height, depth) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+	const [x, y, z] = [width * 0.5, height * 0.5, depth * 0.5];
+	const slopeLength = System.Math.sqrt(height * height + x * x);
+	const quad = [0, 1, 2, 0, 2, 3];
+	for (const sign of [-1, 1]) {
+		pushFlatFace(geometry, [[0, y, -z], [0, y, z], [x * sign, -y, z], [x * sign, -y, -z]], quad, [height / slopeLength * sign, x / slopeLength, 0]);
+	}
+	pushFlatFace(geometry, [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]], quad, [0, -1, 0]);
+	for (const sign of [-1, 1]) {
+		pushFlatFace(geometry, [[0, y, z * sign], [-x, -y, z * sign], [x, -y, z * sign]], [0, 1, 2], [0, 0, sign]);
+	}
+	return geometry;
+}
+
+//==============================================================================
+// 피라미드. (모임지붕, 바닥이 네모이고 꼭대기가 가운데)
+//==============================================================================
+/**
+ * @param { number } width - X 축 길이.
+ * @param { number } height - Y 축 길이.
+ * @param { number } depth - Z 축 길이.
+ * @returns { object } { positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다, 옆면의 v 는 비탈을 따라 잰 길이)
+ * @example <caption>모임지붕을 얹은 탑</caption>
+ * import { MeshBuilder, createBoxGeometry, createPyramidGeometry, Matrix4 } from "./vanilla.js";
+ * const builder = new MeshBuilder();
+ * builder.addPart(createBoxGeometry(2, 5, 2), Matrix4.createTranslation(0, 2.5, 0), "#c0b8a8");
+ * builder.addPart(createPyramidGeometry(2.6, 1.8, 2.6), Matrix4.createTranslation(0, 5.9, 0), "#405070");
+ * console.log(builder.getIndexCount() / 3);
+ */
+export function createPyramidGeometry(width, height, depth) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+	const [x, y, z] = [width * 0.5, height * 0.5, depth * 0.5];
+	const sideLength = System.Math.sqrt(height * height + x * x);
+	const frontLength = System.Math.sqrt(height * height + z * z);
+	for (const sign of [-1, 1]) {
+		pushFlatFace(geometry, [[0, y, 0], [x * sign, -y, -z], [x * sign, -y, z]], [0, 1, 2], [height / sideLength * sign, x / sideLength, 0]);
+	}
+	for (const sign of [-1, 1]) {
+		pushFlatFace(geometry, [[0, y, 0], [-x, -y, z * sign], [x, -y, z * sign]], [0, 1, 2], [0, z / frontLength, height / frontLength * sign]);
+	}
+	pushFlatFace(geometry, [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]], [0, 1, 2, 0, 2, 3], [0, -1, 0]);
+	return geometry;
+}
+
+//==============================================================================
+// 계단. (앞(+Z)의 바닥에서 뒤(-Z)의 꼭대기로 오르고 속이 찬 덩어리, 마지막 디딤면이 꼭대기)
+//==============================================================================
+/**
+ * @param { number } width - X 축 길이. (디딤면의 폭)
+ * @param { number } height - Y 축 길이. (단 하나의 높이는 height / stepCount)
+ * @param { number } depth - Z 축 길이. (디딤면 하나의 깊이는 depth / stepCount)
+ * @param { number } stepCount - 단 수. (1 이상의 정수)
+ * @returns { object } { positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다)
+ * @example <caption>한 단이 20 센티미터인 계단</caption>
+ * import { MeshBuilder, createStairsGeometry, Matrix4 } from "./vanilla.js";
+ * const builder = new MeshBuilder();
+ * builder.addPart(createStairsGeometry(1.5, 2, 3, 10), Matrix4.createTranslation(0, 1, 0), "#b0a898");
+ * console.log(builder.getIndexCount() / 3);
+ */
+export function createStairsGeometry(width, height, depth, stepCount) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+	const [x, y, z] = [width * 0.5, height * 0.5, depth * 0.5];
+	const quad = [0, 1, 2, 0, 2, 3];
+	const readHeight = (step) => -y + height * step / stepCount;
+	const readDepth = (step) => z - depth * step / stepCount;
+	// 옆에서 본 꼴. (뒤 바닥에서 부채꼴로 나눈다, 계단의 모든 점이 거기서 보이고 이웃한 면과 점을 나눠 써 틈이 없다)
+	const profile = [[-y, -z], [-y, z]];
+	for (let step = 0; step < stepCount; ++step) {
+		pushFlatFace(geometry, [[-x, readHeight(step + 1), readDepth(step)], [-x, readHeight(step), readDepth(step)], [x, readHeight(step), readDepth(step)], [x, readHeight(step + 1), readDepth(step)]], quad, [0, 0, 1]);
+		pushFlatFace(geometry, [[-x, readHeight(step + 1), readDepth(step + 1)], [-x, readHeight(step + 1), readDepth(step)], [x, readHeight(step + 1), readDepth(step)], [x, readHeight(step + 1), readDepth(step + 1)]], quad, [0, 1, 0]);
+		profile.push([readHeight(step + 1), readDepth(step)], [readHeight(step + 1), readDepth(step + 1)]);
+	}
+	pushFlatFace(geometry, [[-x, y, -z], [x, y, -z], [x, -y, -z], [-x, -y, -z]], quad, [0, 0, -1]);
+	pushFlatFace(geometry, [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]], quad, [0, -1, 0]);
+	const fan = [];
+	for (let index = 1; index + 1 < profile.length; ++index) {
+		fan.push(0, index, index + 1);
+	}
+	for (const sign of [-1, 1]) {
+		pushFlatFace(geometry, profile.map(([pointY, pointZ]) => [x * sign, pointY, pointZ]), fan, [sign, 0, 0]);
+	}
+	return geometry;
+}
+
+//==============================================================================
+// 문이나 창이 뚫린 벽. (벽은 XY 평면에 서고 뚫린 자리는 가로의 가운데, 위를 아치로 둥글릴 수 있다)
+//==============================================================================
+/**
+ * @param { number } width - 벽의 X 축 길이.
+ * @param { number } height - 벽의 Y 축 길이.
+ * @param { number } depth - 벽의 두께. (Z 축)
+ * @param { number } openingWidth - 뚫린 자리의 폭. (벽보다 넓으면 벽의 폭)
+ * @param { number } openingHeight - 뚫린 자리의 높이. (아치의 꼭대기까지, 벽을 넘으면 벽의 위까지)
+ * @param { number } [openingBottom] - 벽의 밑에서 뚫린 자리까지. (기본 0 이면 문, 0 보다 크면 창)
+ * @param { number } [archHeight] - 뚫린 자리의 위쪽 가운데 아치인 높이. (기본 0 이면 네모, openingWidth / 2 면 반원, 뚫린 높이를 넘지 않는다)
+ * @param { number } [archSegments] - 아치의 마디 수. (기본 12)
+ * @returns { object } { positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다, 아치 안쪽의 v 는 왼쪽부터 호를 따라 잰 길이)
+ * @example <caption>문 하나와 아치 창 하나</caption>
+ * import { MeshBuilder, createDoorwayGeometry, Matrix4 } from "./vanilla.js";
+ * const builder = new MeshBuilder();
+ * builder.addPart(createDoorwayGeometry(3, 2.6, 0.2, 1, 2.1), Matrix4.createTranslation(0, 1.3, 0), "#d8d0c0");
+ * builder.addPart(createDoorwayGeometry(3, 2.6, 0.2, 1.2, 1.4, 0.8, 0.6, 16), Matrix4.createTranslation(3, 1.3, 0), "#d8d0c0");
+ * console.log(builder.getIndexCount() / 3);
+ */
+export function createDoorwayGeometry(width, height, depth, openingWidth, openingHeight, openingBottom = 0, archHeight = 0, archSegments = 12) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+	const [x, y, z] = [width * 0.5, height * 0.5, depth * 0.5];
+	const quad = [0, 1, 2, 0, 2, 3];
+	const side = System.Math.min(System.Math.max(openingWidth, 0), width) * 0.5;
+	const bottom = -y + System.Math.min(System.Math.max(openingBottom, 0), height);
+	const top = System.Math.min(bottom + System.Math.max(openingHeight, 0), y);
+	const arch = System.Math.min(System.Math.max(archHeight, 0), top - bottom);
+	const spring = top - arch; // 아치가 시작하는 높이.
+	// 뚫린 자리의 위쪽 테두리. (왼쪽부터)
+	const rim = [{ x: -side, y: spring, angle: System.Math.PI }];
+	if (arch > 0) {
+		for (let segmentIndex = 1; segmentIndex < archSegments; ++segmentIndex) {
+			const angle = System.Math.PI * (1 - segmentIndex / archSegments);
+			rim.push({ x: System.Math.cos(angle) * side, y: spring + System.Math.sin(angle) * arch, angle: angle });
+		}
+	}
+	rim.push({ x: side, y: spring, angle: 0 });
+	// 앞과 뒤. (0 ~ 3 은 벽의 네 귀, 4 와 5 는 뚫린 자리의 밑, 6 부터 위쪽 테두리. 이웃한 면과 점을 나눠 써 틈이 없다)
+	const middle = System.Math.floor(rim.length / 2);
+	const faceTriangles = [0, 4, 6, 0, 6, 3, 1, 2, 5 + rim.length, 1, 5 + rim.length, 5];
+	if (bottom > -y) {
+		faceTriangles.push(0, 1, 5, 0, 5, 4);
+	}
+	for (let index = 0; index + 1 < rim.length; ++index) {
+		faceTriangles.push(index < middle ? 3 : 2, 6 + index, 7 + index);
+	}
+	faceTriangles.push(3, 6 + middle, 2);
+	for (const sign of [-1, 1]) {
+		const corners = [[-x, -y], [x, -y], [x, y], [-x, y], [-side, bottom], [side, bottom], ...rim.map((point) => [point.x, point.y])];
+		pushFlatFace(geometry, corners.map(([pointX, pointY]) => [pointX, pointY, z * sign]), faceTriangles, [0, 0, sign]);
+	}
+	// 벽의 양옆과 위와 밑. (뚫린 자리가 벽의 옆이나 위까지 닿으면 그 자리는 막 없이 트인다)
+	const isSideOpen = side >= x;
+	const isTopOpen = !(arch > 0) && top >= y;
+	for (const sign of [-1, 1]) {
+		for (const [upper, lower] of isSideOpen ? [[y, spring], [bottom, -y]] : [[y, -y]]) {
+			pushFlatFace(geometry, [[x * sign, upper, -z], [x * sign, upper, z], [x * sign, lower, z], [x * sign, lower, -z]], quad, [sign, 0, 0]);
+		}
+	}
+	for (const [left, right] of isTopOpen ? [[-x, -side], [side, x]] : [[-x, x]]) {
+		pushFlatFace(geometry, [[left, y, -z], [left, y, z], [right, y, z], [right, y, -z]], quad, [0, 1, 0]);
+	}
+	if (bottom > -y) {
+		pushFlatFace(geometry, [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]], quad, [0, -1, 0]);
+		pushFlatFace(geometry, [[-side, bottom, -z], [-side, bottom, z], [side, bottom, z], [side, bottom, -z]], quad, [0, 1, 0]);
+	}
+	else {
+		pushFlatFace(geometry, [[-x, -y, -z], [-side, -y, -z], [-side, -y, z], [-x, -y, z]], quad, [0, -1, 0]);
+		pushFlatFace(geometry, [[side, -y, -z], [x, -y, -z], [x, -y, z], [side, -y, z]], quad, [0, -1, 0]);
+	}
+	// 뚫린 자리의 양옆.
+	for (const sign of isSideOpen ? [] : [-1, 1]) {
+		pushFlatFace(geometry, [[side * sign, spring, -z], [side * sign, spring, z], [side * sign, bottom, z], [side * sign, bottom, -z]], quad, [-sign, 0, 0]);
+	}
+	// 뚫린 자리의 위. (네모면 평평한 면, 아치면 호를 따라 매끈한 노멀)
+	if (!(arch > 0)) {
+		if (!isTopOpen) {
+			pushFlatFace(geometry, [[-side, top, -z], [side, top, -z], [side, top, z], [-side, top, z]], quad, [0, -1, 0]);
+		}
+		return geometry;
+	}
+	const startIndex = geometry.positions.length / 3;
+	let length = 0;
+	rim.forEach((point, index) => {
+		if (index > 0) {
+			const [deltaX, deltaY] = [point.x - rim[index - 1].x, point.y - rim[index - 1].y];
+			length += System.Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+		}
+		// 타원의 안쪽 노멀.
+		const [normalX, normalY] = index === 0 ? [1, 0] : index === rim.length - 1 ? [-1, 0] : [-System.Math.cos(point.angle) * arch, -System.Math.sin(point.angle) * side];
+		const normalLength = System.Math.sqrt(normalX * normalX + normalY * normalY);
+		for (const [pointZ, u] of [[z, 0], [-z, depth]]) {
+			geometry.positions.push(point.x, point.y, pointZ);
+			geometry.normals.push(normalLength > 0 ? normalX / normalLength : 0, normalLength > 0 ? normalY / normalLength : -1, 0);
+			geometry.uvs.push(u, length);
+		}
+	});
+	for (let index = 0; index + 1 < rim.length; ++index) {
+		const corner = startIndex + index * 2;
+		geometry.indices.push(corner, corner + 1, corner + 3, corner, corner + 3, corner + 2);
 	}
 	return geometry;
 }
@@ -526,7 +820,12 @@ export function createOctahedronGeometry(radius) {
 				for (const uv of readFaceSphereUvs(corners)) {
 					geometry.uvs.push(uv[0], uv[1]);
 				}
-				geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
+				if (signX * signY * signZ > 0) {
+					geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
+				}
+				else {
+					geometry.indices.push(startIndex, startIndex + 2, startIndex + 1);
+				}
 			}
 		}
 	}
@@ -2126,6 +2425,9 @@ export class MeshBuilder {
 				const combinedRange = System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset });
 				if (range.drawOptions !== undefined) {
 					combinedRange.drawOptions = System.Object.assign({}, range.drawOptions, { indexStart: combinedRange.indexStart });
+					if (range.drawOptions.outlineIndexStart !== undefined) {
+						combinedRange.drawOptions.outlineIndexStart = range.drawOptions.outlineIndexStart + outlineIndexOffset;
+					}
 				}
 				materialRanges.push(combinedRange);
 			}

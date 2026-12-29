@@ -1,5 +1,5 @@
 //==============================================================================
-// 씬 뷰어 단일 HTML 빌드. (서버 없이 file:// 로 바로 실행 가능한 한 파일, 기본 씬 셋까지 든다)
+// 씬 에디터 단일 HTML 빌드. (서버 없이 file:// 로 바로 실행 가능한 한 파일, 시작 틀과 그 그림까지 든다)
 // - 실행: node tools/sceneviewer/build.mjs
 //==============================================================================
 import { execFileSync } from "child_process";
@@ -11,7 +11,7 @@ const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const bundlePath = join(scriptDirectory, "sceneviewer.bundle.js");
 const outputPath = join(scriptDirectory, "sceneviewer.html");
 
-// 뷰어 + 엔진을 IIFE 로 번들. (file:// 에서는 ES 모듈 import 가 막히므로 인라인이 필요, 기본 씬은 글 그대로 넣는다)
+// 뷰어 + 엔진을 IIFE 로 번들. (file:// 에서는 ES 모듈 import 가 막히므로 인라인이 필요, 씬은 글 그대로, 그림은 주소로 넣는다)
 execFileSync("esbuild", [
 	join(scriptDirectory, "sceneviewer.js"),
 	"--bundle",
@@ -19,6 +19,8 @@ execFileSync("esbuild", [
 	"--format=iife",
 	"--keep-names",
 	"--loader:.json=text",
+	"--loader:.webp=dataurl",
+	"--loader:.png=dataurl",
 ], { stdio: "inherit", shell: true });
 
 // 엔진 라이선스 한 줄. (묶음 build/vanilla.js, vanilla.min.js 머리와 같은 글, README 의 esbuild 명령)
@@ -29,10 +31,10 @@ const htmlText = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vanilla.js - Scene Viewer</title>
+<title>vanilla.js - Scene Editor</title>
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
 <style>
-	html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: #1e1e1e; color: #ccc; font-family: sans-serif; }
+	html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #161617; color: #e9e7e2; }
 </style>
 </head>
 <body>

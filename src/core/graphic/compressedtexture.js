@@ -659,10 +659,12 @@ export class CompressedTexture extends Object {
 	 * import { CompressedTexture } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const response = await fetch("assets/rock.bc7.ktx2");
-	 * const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
-	 * if (CompressedTexture.isFormatSupported(webGL2RenderingContext, compressedTexture.getFormat())) {
-	 * 	webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.createTexture());
-	 * 	compressedTexture.uploadToBoundTexture(webGL2RenderingContext, compressedTexture.isColorData());
+	 * if (response.ok) {
+	 * 	const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
+	 * 	if (CompressedTexture.isFormatSupported(webGL2RenderingContext, compressedTexture.getFormat())) {
+	 * 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.createTexture());
+	 * 		compressedTexture.uploadToBoundTexture(webGL2RenderingContext, compressedTexture.isColorData());
+	 * 	}
 	 * }
 	 */
 	uploadToBoundTexture(webGL2RenderingContext, isColorData) {

@@ -82,7 +82,7 @@ const SKIN_SHADOW_FACTOR_GLSL = `float sampleShadowFactor(float normalDotLight) 
 			break;
 		}
 		vec2 tapOffset = rotation * POISSON_DISK[sampleIndex] * radius;
-		shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias));
+		shadowSum += textureLod(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias), 0.0);
 	}
 	return shadowSum / float(max(shadowSampleCount, 1));
 #endif
@@ -114,9 +114,9 @@ const SKIN_SHADOW_REGION_FACTOR_GLSL = composeSkinnedShadowRegionGlsl("float sam
 		}
 		vec2 coordinate = readShadowRegionCoordinate(projected.xy + rotation * POISSON_DISK[sampleIndex] * radius, region, texelSize);
 #ifdef TOON_SHADOW_EXTINCTION
-		shadowSum += readShadowDepthLight(texture(shadowMapTexture, coordinate).r, projected.z, receiverDepth, extinctionScale);
+		shadowSum += readShadowDepthLight(textureLod(shadowMapTexture, coordinate, 0.0).r, projected.z, receiverDepth, extinctionScale);
 #else
-		shadowSum += texture(shadowMapTexture, vec3(coordinate, projected.z));
+		shadowSum += textureLod(shadowMapTexture, vec3(coordinate, projected.z), 0.0);
 #endif
 	}
 	return shadowSum / float(max(shadowSampleCount, 1));

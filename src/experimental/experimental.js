@@ -30,28 +30,117 @@ export { SpatialAudioListener } from "./spatialaudio/spatialaudiolistener.js";
 export { AudioSource2D } from "./spatialaudio/audiosource2d.js";
 export { AudioListener2D } from "./spatialaudio/audiolistener2d.js";
 export * from "./skeleton2d/skeleton2dexports.js";
-export { AABB2D } from "./spatial/aabb2d.js";
-export { DynamicTree } from "./spatial/dynamictree.js";
-export { PhysicsMath2D, Rotation2D } from "./physics2d/physicsmath2d.js";
-export { ShapeType2D, Circle2D, Capsule2D, Segment2D, Polygon2D, PHYSICS2D_MAXIMUM_POLYGON_VERTICES } from "./physics2d/geometry2d.js";
-export { BodyId2D, ShapeId2D, JointId2D } from "./physics2d/physicsid2d.js";
-export { BodyType2D, BodyDefinition2D, Body2D } from "./physics2d/body2d.js";
-export { CollisionFilter2D, QueryFilter2D, ShapeDefinition2D, ChainDefinition2D, Shape2D } from "./physics2d/shape2d.js";
-export { JointType2D, DistanceJointDefinition2D, RevoluteJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, Joint2D } from "./physics2d/joint2d.js";
-export { WorldDefinition2D, ContactEvent2D, SensorEvent2D, RayResult2D, PhysicsWorld2D } from "./physics2d/physicsworld2d.js";
-export { PhysicsDebugDraw2D } from "./physics2d/physicsdebugdraw2d.js";
-export { RigidBody2D } from "./physics2d/rigidbody2d.js";
-export { AABB3D } from "./spatial/aabb3d.js";
-export { DynamicTree3D } from "./spatial/dynamictree3d.js";
-export { PhysicsMath3D, InertiaTensor3D } from "./physics3d/physicsmath3d.js";
-export { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D, PHYSICS3D_MAXIMUM_HULL_VERTICES } from "./physics3d/geometry3d.js";
-export { BodyId3D, ShapeId3D, JointId3D } from "./physics3d/physicsid3d.js";
-export { BodyType3D, MotionLock3D, BodyDefinition3D, Body3D } from "./physics3d/body3d.js";
-export { CollisionFilter3D, QueryFilter3D, ShapeDefinition3D, Shape3D } from "./physics3d/shape3d.js";
-export { JointType3D, DistanceJointDefinition3D, BallJointDefinition3D, HingeJointDefinition3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, Joint3D } from "./physics3d/joint3d.js";
-export { WorldDefinition3D, ContactEvent3D, ContactHitEvent3D, SensorEvent3D, RayResult3D, ShapeCastResult3D, ClosestPointResult3D, PhysicsWorld3D } from "./physics3d/physicsworld3d.js";
-export { PhysicsDebugLine3D, PhysicsDebugContact3D, PhysicsDebugDraw3D } from "./physics3d/physicsdebugdraw3d.js";
-export { CharacterCollision3D, CharacterHit3D, CharacterController3D } from "./physics3d/charactercontroller3d.js";
 export * from "./animation3d/animation3dexports.js";
-export * from "./navigation3d/navigation3dexports.js";
+
+// 정식이 된 이름. (0.4.5 부터 import.js 가 바로 내보낸다. 초안 때의 이름으로 부르던 쪽이 그대로 돌게 같은 클래스를 다시 내보낸다)
+export {
+	AABB2D,
+	DynamicTree2D,
+	PhysicsMath2D,
+	Rotation2D,
+	ShapeType2D,
+	Circle2D,
+	Capsule2D,
+	Segment2D,
+	Polygon2D,
+	PHYSICS2D_MAXIMUM_POLYGON_VERTICES,
+	BodyId2D,
+	ShapeId2D,
+	JointId2D,
+	BodyType2D,
+	MotionLock2D,
+	BodyDefinition2D,
+	Body2D,
+	CollisionFilter2D,
+	QueryFilter2D,
+	ShapeDefinition2D,
+	ChainDefinition2D,
+	Shape2D,
+	JointType2D,
+	DistanceJointDefinition2D,
+	HingeJointDefinition2D,
+	SliderJointDefinition2D,
+	WeldJointDefinition2D,
+	WheelJointDefinition2D,
+	Joint2D,
+	WorldDefinition2D,
+	ContactEvent2D,
+	ContactHitEvent2D,
+	SensorEvent2D,
+	RayResult2D,
+	ShapeCastResult2D,
+	ClosestPointResult2D,
+	PhysicsWorld2D,
+	PhysicsDebugDraw2D,
+	RigidBody2D,
+	CharacterCollision2D,
+	CharacterHit2D,
+	CharacterController2D,
+	DynamicTree2D as DynamicTree,
+	HingeJointDefinition2D as RevoluteJointDefinition2D,
+	AABB3D,
+	DynamicTree3D,
+	PhysicsMath3D,
+	InertiaTensor3D,
+	ShapeType3D,
+	Sphere3D,
+	Capsule3D,
+	Box3D,
+	ConvexHull3D,
+	TriangleMesh3D,
+	HeightField3D,
+	PHYSICS3D_MAXIMUM_HULL_VERTICES,
+	BodyId3D,
+	ShapeId3D,
+	JointId3D,
+	BodyType3D,
+	MotionLock3D,
+	BodyDefinition3D,
+	Body3D,
+	CollisionFilter3D,
+	QueryFilter3D,
+	ShapeDefinition3D,
+	Shape3D,
+	JointType3D,
+	DistanceJointDefinition3D,
+	BallJointDefinition3D,
+	HingeJointDefinition3D,
+	SliderJointDefinition3D,
+	WeldJointDefinition3D,
+	WheelJointDefinition3D,
+	Joint3D,
+	WorldDefinition3D,
+	ContactEvent3D,
+	ContactHitEvent3D,
+	SensorEvent3D,
+	RayResult3D,
+	ShapeCastResult3D,
+	ClosestPointResult3D,
+	PhysicsWorld3D,
+	PhysicsDebugLine3D,
+	PhysicsDebugContact3D,
+	PhysicsDebugDraw3D,
+	CharacterCollision3D,
+	CharacterHit3D,
+	CharacterController3D,
+	NAVIGATION3D_MAXIMUM_AREAS,
+	NavigationArea3D,
+	NavigationMeshSettings3D,
+	NavigationMeshSource3D,
+	NavigationQueryFilter3D,
+	NavigationPoint3D,
+	NavigationPathStatus3D,
+	NavigationPathPoint3D,
+	NavigationPath3D,
+	NavigationRaycastResult3D,
+	NavigationEdgeResult3D,
+	NavigationLinkDefinition3D,
+	NavigationMesh3D,
+	NavigationMeshBuilder3D,
+	NavigationAgentState3D,
+	NavigationAgentDefinition3D,
+	NavigationAgent3D,
+	NavigationCrowd3D,
+	NavigationDebugDraw3D,
+} from "../../import.js";
 export {};

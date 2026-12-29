@@ -271,7 +271,7 @@ export const SKINNED_SHADOW_FACTOR_GLSL = `float sampleShadowFactor() {
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
 			vec2 tapOffset = vec2(float(offsetX), float(offsetY)) * shadowTexelSize;
-			shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - 0.0018));
+			shadowSum += textureLod(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - 0.0018), 0.0);
 		}
 	}
 	return shadowSum / 9.0;

@@ -1,0 +1,77 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Pine",
+	"colorSpace": "linear",
+	"objects": [
+		{
+			"name": "trunk",
+			"mesh": {
+				"type": "cylinder",
+				"radiusTop": 0.13,
+				"radiusBottom": 0.2,
+				"height": 1.6,
+				"radialSegments": 10
+			},
+			"material": "bark",
+			"position": [0, 0.6, 0],
+			"collider": {
+				"type": "capsule",
+				"radius": 0.22,
+				"height": 3,
+				"center": [0, 0.9, 0]
+			}
+		},
+		{
+			"name": "lower",
+			"mesh": {
+				"type": "cylinder",
+				"radiusTop": 0.3,
+				"radiusBottom": 1.25,
+				"height": 1.4,
+				"radialSegments": 9
+			},
+			"material": "needles",
+			"position": [0, 1.8, 0]
+		},
+		{
+			"name": "middle",
+			"mesh": {
+				"type": "cylinder",
+				"radiusTop": 0.2,
+				"radiusBottom": 0.98,
+				"height": 1.3,
+				"radialSegments": 9
+			},
+			"material": "needles",
+			"position": [0, 2.7, 0],
+			"rotation": [0, 0.309, 0, 0.951]
+		},
+		{
+			"name": "upper",
+			"mesh": {
+				"type": "cylinder",
+				"radiusTop": 0,
+				"radiusBottom": 0.7,
+				"height": 1.3,
+				"radialSegments": 9
+			},
+			"material": "needles",
+			"position": [0, 3.6, 0]
+		}
+	],
+	"materials": [
+		{
+			"name": "bark",
+			"type": "lit",
+			"baseColorFactor": [0.16, 0.085, 0.045],
+			"roughnessFactor": 0.95
+		},
+		{
+			"name": "needles",
+			"type": "lit",
+			"baseColorFactor": [0.05, 0.16, 0.06],
+			"roughnessFactor": 0.95
+		}
+	]
+}

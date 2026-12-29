@@ -5,10 +5,11 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MATERIAL, LINE_VARIANT_MATERIAL_TARGET, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
 import { isMirroredMesh, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_CULL_MODE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_CULL_MODE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, DRAW_STATE_UV_MOTION, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
 import { readItemRenderQueue } from "./materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
+import { readUvMotionMaskTexture, UV_MOTION_FLOAT_COUNT, writeUvMotionUniformValues } from "./toon/toonuvmotion.js";
 import { DISSOLVE_SHAPE_FLOAT_COUNT, isDissolvableMaterial, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
 import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, readCompareFunctionIndex } from "./stencilstate.js";
@@ -81,6 +82,7 @@ const DRAW_PART_BODY = 2; // 몸.
 const DRAW_PART_ALL = 3; // 둘 다. (그림자 패스면 깊이)
 const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // addMeshInstanceBuffer 의 경계 구 칸. (다시 쓴다)
 const DISSOLVE_SHAPE_VALUES = new System.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT); // 드리우개 기록에 넣을 디졸브 값 칸. (다시 쓴다)
+const UV_MOTION_VALUES = new System.Float64Array(UV_MOTION_FLOAT_COUNT); // 드리우개 기록이 견줄 텍스처 좌표 움직임의 값 칸.
 const HIDDEN_DEPTH_COMPARE_INDEX_LIST = ["never", "greater", "notEqual", "greaterEqual"].map(readCompareFunctionIndex); // 보이는 앞면을 그리지 않는 깊이 비교. (선의 판에서 뺀다)
 const SORT_KEY_COUNT = 6; // 불투명한 것 하나의 정렬 열쇠 수. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처, 재질 블록)
 // 재질 추가 패스. (불투명한 몸을 다 그리고 단계 afterOpaque 뒤에 이 차례로 패스마다 몸과 같은 묶음을 그린다, 유니티 URP 가 LightMode 패스마다 그리는 꼴, 툰 바깥선 껍데기가 첫 쓰임)
@@ -125,10 +127,13 @@ function writeCasterRecord(record, item) {
 	// 디졸브를 켠 드리우개는 녹은 자리가 그림자 모양이다. (모드, 진행, 부드러움, 원점, 방향, 잡음, 마스크의 텍스처 좌표 옮김, 마스크 텍스처)
 	const isDissolved = state[DRAW_STATE_DISSOLVE_AMOUNT] > 0;
 	const dissolveTexture = isDissolved ? readDissolveMaskTexture(item.options) : null;
-	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0) + (isDissolved ? DISSOLVE_SHAPE_FLOAT_COUNT : 0);
+	// 알파 시험 드리우개의 텍스처 좌표 움직임도 그림자 모양이다. (돌림, 중심, 축, 마스크 텍스처, 옮김은 재질 블록에 있다)
+	const uvMotion = alphaTestBlock !== null ? state[DRAW_STATE_UV_MOTION] : null;
+	const uvMotionTexture = uvMotion !== null ? readUvMotionMaskTexture(uvMotion) : null;
+	const valueCount = (uvMotion !== null ? UV_MOTION_FLOAT_COUNT : 0) + 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0) + (isDissolved ? DISSOLVE_SHAPE_FLOAT_COUNT : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
 	const cullMode = state[DRAW_STATE_CULL_MODE]; // 뒷면도 드리우는지. (재질의 값이 바뀐 것도 여기서 본다)
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.cullMode !== cullMode || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.cullMode !== cullMode || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture || record.uvMotionTexture !== uvMotionTexture;
 	record.mesh = item.mesh;
 	record.material = material;
 	record.cullMode = cullMode;
@@ -137,6 +142,7 @@ function writeCasterRecord(record, item) {
 	record.alphaTestBlock = alphaTestBlock;
 	record.alphaTestTexture = alphaTestTexture;
 	record.dissolveTexture = dissolveTexture;
+	record.uvMotionTexture = uvMotionTexture;
 	if (record.values.length !== valueCount) {
 		record.values = new System.Float32Array(valueCount);
 		isChanged = true;
@@ -186,6 +192,11 @@ function writeCasterRecord(record, item) {
 	if (isDissolved) {
 		writeDissolveShapeValues(DISSOLVE_SHAPE_VALUES, item.options);
 		isChanged = writeRecordValues(values, index, DISSOLVE_SHAPE_VALUES, DISSOLVE_SHAPE_FLOAT_COUNT) || isChanged;
+		index += DISSOLVE_SHAPE_FLOAT_COUNT;
+	}
+	if (uvMotion !== null) {
+		writeUvMotionUniformValues(UV_MOTION_VALUES, uvMotion);
+		isChanged = writeRecordValues(values, index, UV_MOTION_VALUES, UV_MOTION_FLOAT_COUNT) || isChanged;
 	}
 	isChanged = writeCasterWorldOffsets(record, item) || isChanged;
 	return isChanged;
@@ -757,6 +768,7 @@ export class DrawQueue3D {
 	/** @private @type { number } */ #lineGroupCount; // 지금 쓰는 묶음 칸 수.
 	/** @private @type { number } */ #lineBatchSlotCount; // 이 프레임 선의 판에서 지금까지 쓴 묶음 자리 수. (프레임마다 같은 차례로 자리를 준다)
 	/** @private @type { number } */ #lineGroupSerial; // 묶음을 비울 때마다 오르는 번호. (모형마다 기억한 첫 묶음이 지금 것인지)
+	/** @private @type { Map<Float32Array, number> } */ #lineJointCounts; // 뼈대 행렬 → 선의 판에 그릴 자리의 수. (countLineJoints)
 	/** @private @type { WeakMap<object, object> } */ #lineGroupOfMesh; // 모형 → { serial, firstIndex, lastIndex } (모형마다 한 번 짓는다)
 	/** @private @type { Array<object> } */ #skinnedOptionsPool; // 스킨 모형의 드로어블을 그릴 꼴. (담은 차례 번호마다 하나, 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentPool; // 비치는 것 덩어리 칸. ({ depthSum, itemList, isDepthPrepassed, group }, 다시 쓴다)
@@ -819,6 +831,7 @@ export class DrawQueue3D {
 		this.#lineGroupSerial = 0;
 		this.#lineBatchSlotCount = 0;
 		this.#lineGroupOfMesh = new System.WeakMap();
+		this.#lineJointCounts = new System.Map();
 		this.#skinnedOptionsPool = [];
 		this.#transparentPool = [];
 		this.#transparentList = [];
@@ -870,13 +883,13 @@ export class DrawQueue3D {
 			item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
 			// 가려진 자리만 그리는 깊이 비교를 준 것은 뺀다. (선의 판은 LEQUAL 이라 화면에 없는 자리에 선이 생긴다)
-			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			item.drawsDepthNormals = item.options.isShadowOnly !== true && !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
 			// 표면 아래 흐림을 받는지. (불투명한 몸이고 셰이더가 subsurface 패스를 내는 재질)
 			item.isSubsurfaceScattered = !item.isTransparent && !item.isAfterPostProcess && material !== null && item.shader.hasPass(ShaderPass.subsurface) && state[DRAW_STATE_IS_BODY_DRAWN] && material.isSubsurfaceScattered();
 			isSubsurfaceFound = isSubsurfaceFound || item.isSubsurfaceScattered;
 			// 앞머리 그림자를 드리우는지와 받는지. (불투명하고 후처리 뒤 그리기가 아닌 것만, 받는 것은 몸이 화면에 그려지는 것)
 			const isHairShadowDrawable = !item.isTransparent && !item.isAfterPostProcess;
-			item.castsHairShadow = state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
+			item.castsHairShadow = item.options.isShadowOnly !== true && state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
 			item.receivesHairShadow = state[DRAW_STATE_RECEIVES_HAIR_SHADOW] && isHairShadowDrawable && state[DRAW_STATE_IS_BODY_DRAWN] && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
 			isHairCasterFound = isHairCasterFound || item.castsHairShadow;
 			isHairReceiverFound = isHairReceiverFound || item.receivesHairShadow;
@@ -983,7 +996,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
-	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자와 앞머리 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 선의 판 { lineSource (ScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자와 앞머리 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isPointLightListed (물체마다의 점광 번호 목록을 도는 몸), isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 선의 판 { lineSource (ScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
 	 * @private
 	 */
 	readProgramRequests(renderer, isDissolvePaired = false) {
@@ -1059,15 +1072,16 @@ export class DrawQueue3D {
 					const featureMask = variantMasks.featureMask;
 					const outlineFeatureMask = variantMasks.outlineFeatureMask;
 					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null, isAmbientOcclusionColored || renderer.isAmbientOcclusionColored()), renderer.isShadowEnabled()) : 0;
-					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}`;
+					const isPointLightListed = isBodyDrawn && renderer.isPointLightListedDraw(lightSet, lightFeatureMask);
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}/${isPointLightListed ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
 					}
 					keySet.add(key);
-					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested, isShadowDissolved: isShadowDissolved, outlineFeatureMask: outlineFeatureMask });
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isPointLightListed: isPointLightListed, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested, isShadowDissolved: isShadowDissolved, outlineFeatureMask: outlineFeatureMask });
 				}
 				// 선의 판 주인은 갈래를 쓰는 것(모프 모형, 디졸브, 양면 재질, 알파 시험)을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모두 없는 장면은 예전 그대로)
-				if (item.drawsDepthNormals) {
+				if (item.drawsDepthNormals && (instanceLayout === null || instanceLayout.getMatrixChunk() === "")) {
 					const surfaceVariant = readLineSurfaceVariant(item.options, this.#isReflectorTextureFound);
 					for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
 						for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
@@ -1942,7 +1956,7 @@ export class DrawQueue3D {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, uvMotionTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;
@@ -2083,7 +2097,7 @@ export class DrawQueue3D {
 	 */
 	isCasterChanged(record, item) {
 		const drawItem = item.drawItem;
-		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock && record.cullMode === item.state[DRAW_STATE_CULL_MODE]) {
+		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && item.state[DRAW_STATE_UV_MOTION] === null && record.alphaTestBlock === item.alphaTestBlock && record.cullMode === item.state[DRAW_STATE_CULL_MODE]) {
 			return false;
 		}
 		const isChanged = writeCasterRecord(record, item);
@@ -2770,6 +2784,7 @@ export class DrawQueue3D {
 			this.#lineGroupSerial += 1;
 			this.#lineBatchSlotCount = 0;
 			const itemList = this.#itemList;
+			this.countLineJoints();
 			for (let itemIndex = 1; itemIndex <= this.#itemCount; ++itemIndex) {
 				const item = itemList[itemIndex - 1];
 				if (!item.drawsDepthNormals) {
@@ -2793,8 +2808,9 @@ export class DrawQueue3D {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				// 뼈대와 모프 가중치를 준 것, 디졸브를 켠 것, 스킨 모형의 드로어블(섞어 담은 꼭짓점 버퍼가 없는 것)은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
-				if (item.mesh.vertexBuffer === null || item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0) {
+				// 모프 가중치를 준 것, 디졸브를 켠 것, 텍스처 좌표의 움직임을 준 것, 저만의 뼈대를 쓰는 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
+				const jointMatrices = item.state[DRAW_STATE_JOINT_MATRICES];
+				if ((jointMatrices !== null && this.#lineJointCounts.get(jointMatrices) < 2) || (item.mesh.vertexBuffer === null && jointMatrices === null) || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 || item.state[DRAW_STATE_UV_MOTION] !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
@@ -2829,7 +2845,7 @@ export class DrawQueue3D {
 				let group = null;
 				for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
 					const candidate = groupPool[groupIndex];
-					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
+					if (candidate.lineFlags === lineFlags && candidate.item.state[DRAW_STATE_JOINT_MATRICES] === jointMatrices && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
 						group = candidate;
 						break;
 					}
@@ -2872,6 +2888,29 @@ export class DrawQueue3D {
 		}
 		screenOutline.setJointBlockRenderer(null);
 		webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	}
+
+	//==============================================================================
+	// 뼈대 행렬마다 모형 행렬이 다른 그리기의 수 세기. (둘 이상이면 같은 자세를 여러 자리에 세운 것이라 선의 판에서 묶는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	countLineJoints() {
+		const lineJointCounts = this.#lineJointCounts;
+		lineJointCounts.clear();
+		let previousMatrix = null;
+		let previousJoints = null;
+		for (let itemIndex = 0; itemIndex < this.#itemCount; ++itemIndex) {
+			const item = this.#itemList[itemIndex];
+			const jointMatrices = item.state[DRAW_STATE_JOINT_MATRICES];
+			if (jointMatrices === null || !item.drawsDepthNormals || (item.modelMatrix === previousMatrix && jointMatrices === previousJoints)) {
+				continue;
+			}
+			previousMatrix = item.modelMatrix;
+			previousJoints = jointMatrices;
+			lineJointCounts.set(jointMatrices, (lineJointCounts.get(jointMatrices) ?? 0) + 1);
+		}
 	}
 
 	//==============================================================================
@@ -2977,6 +3016,9 @@ export class DrawQueue3D {
 		while (itemIndex < opaqueItemList.length) {
 			const item = opaqueItemList[itemIndex];
 			itemIndex += 1;
+			if (item.options.isShadowOnly === true) {
+				continue;
+			}
 			if (isReflectionShareFrame) {
 				renderer.setReflectionShareWritten(item.isReflectionShare);
 			}
@@ -3293,7 +3335,8 @@ export class DrawQueue3D {
 	 * @private
 	 */
 	collectBatch(renderer, itemList, itemIndex, item) {
-		if (item.materialBlock === null || item.mesh.vertexBuffer === null) {
+		// 뼈대를 주지 않은 드로어블은 모형이 없이 메시만 담은 것이라 하나씩 그린다.
+		if (item.materialBlock === null || (item.mesh.vertexBuffer === null && item.state[DRAW_STATE_JOINT_MATRICES] === null)) {
 			return itemIndex;
 		}
 		let probeKey = null; // 받는 프로브의 열쇠. (묶을 것이 처음 나올 때 읽는다, 0 은 프로브를 받지 않는 그리기라 견주지 않고, 0 보다 작으면 묶지 않는다)

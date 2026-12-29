@@ -30,14 +30,18 @@ src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, 
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
                            #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
                            #     ReflectionProbeGroup, LightProbeGroup(probecapture), Lightmap 과 LightmapBake(구운 빛), LightBakeScene(굽는 도구에 줄 자료),
-                           #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds)
+                           #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds, sceneerror3d)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
+src/physics2d/             # 2D 강체 물리: PhysicsWorld2D, Body2D, Shape2D(원, 캡슐, 선분, 다각형, 사슬), Joint2D, CharacterController2D, RigidBody2D(노드에 잇는 컴포넌트), PhysicsDebugDraw2D
+src/physics3d/             # 3D 강체 물리: PhysicsWorld3D, Body3D, Shape3D(공, 캡슐, 상자, 다면체, 메시, 높이판), Joint3D, CharacterController3D, PhysicsDebugDraw3D
+src/navigation3d/          # 3D 길 찾기: NavigationMeshSource3D, NavigationMesh3D, NavigationMeshBuilder3D(나눠 굽기), NavigationCrowd3D, NavigationDebugDraw3D
+src/scenecollision3d/      # 씬 파일의 충돌과 길 찾기: ScenePhysics3D(Scene3D 의 collider 를 PhysicsWorld3D 에), SceneNavigation3D(같은 모양으로 굽고 저장하고 읽기)
 src/experimental/          # 0.4.0 뒤 기능의 초안 (import.js 와 묶음에 들지 않고 experimental.js 를 직접 불러온다, API 가 바뀔 수 있다)
 src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, Camera2D 가 덮는다), 죽은 코드 aabb, transform2d, gl2d, webgl2
 ```
 
-레이어 방향은 아래에서 위로만 의존한다: `base` ← `core` ← (`resource`, `effect`, `ui`, `game`, `misc`, `animation`, `graphics3d`, `experimental`). `src/web` 은 엔진 노드 트리와 무관한 DOM 세계다.
+레이어 방향은 아래에서 위로만 의존한다: `base` ← `core` ← (`resource`, `effect`, `ui`, `game`, `misc`, `animation`, `graphics3d`) ← (`physics2d`, `physics3d`) ← `navigation3d` ← `scenecollision3d` ← `experimental`. `graphics3d` 의 씬은 물리를 모르고 물리는 씬을 모른다. 둘을 잇는 것은 `scenecollision3d` 에만 둔다. `physics3d` 가 위층에서 쓰는 것은 `misc` 의 FixedStepper 뿐이고, 지형(TerrainData)은 값만 읽는다. `physics2d` 는 `misc` 의 FixedStepper 와, RigidBody2D 가 상속하는 `core` 의 Component, 디버그 그리기가 받는 Graphic 만 쓰고 `physics3d` 와 서로 부르지 않는다. (`ui` 의 UIDocument 만 저장할 컴포넌트를 등록하느라 RigidBody2D 를 거꾸로 부른다) `src/web` 은 엔진 노드 트리와 무관한 DOM 세계다.
 
 ---
 
@@ -213,8 +217,9 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 툰 3D (graphics3d/toon)
 ├── MeshBuilder, readGlbArrays ── 꼭짓점 배열 짓기와 GLB 읽기 (UV, 재질 범위 포함, GL 무관)
 ├── ToonRenderer ── 몸, 바깥선 껍데기, 그림자 깊이 프로그램 + 머티리얼과 인스턴스 꼴마다 지은 프로그램
-│   ├── ToonLightSet (기본 빛 묶음: 해, 채움 빛, 점광과 스포트라이트 8 개, 그늘 램프나 램프 텍스처, 하이라이트, 림, 빛 꼴)
+│   ├── ToonLightSet (기본 빛 묶음: 해, 채움 빛, 점광과 스포트라이트 512 개까지(물체마다 센 것 8 개), 그늘 램프나 램프 텍스처, 하이라이트, 림, 빛 꼴)
 │   └── ToonMaterial (참조, 셰이더 조각: uniform, surface, light, vertex)
+├── MtoonMaterialSet ── readGlbArrays 의 isMtoonFollowed 로 읽은 VRM 툰 재질(MToon)의 그리기 꼴, 텍스처, 재질마다의 ToonLightSet (셈은 GL 무관인 mtoonmaterial.js)
 ├── ToonDrawQueue ── 한 프레임에 그릴 모형을 담아 불투명, 바깥선, 비치는 것 차례로 + 단계 콜백
 ├── ToonScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이로 화면 공간 바깥선 (경계 잡기, 점프 플러딩, 거리로 섞기)
 ├── ToonVfx ── 코드로 짓는 아틀라스와 인스턴스 GPU 효과 (파티클, 불덩이, 충격파, 자국, 기둥, 빔, 리본, 번개, 빛 점)
@@ -271,6 +276,9 @@ engine.run(scene)  → 기본 폰트 로드 + sceneManager.loadScene(scene) + rA
 
 ```
 mannequin.fbx ──> FbxLoader.parse ──> FBX IR (노드/지오메트리/스킨/머티리얼/애니 원본 구조)
+                  ├── fbxblendshape.js ── 블렌드 셰이프를 코너마다의 모프 타깃과 가중치 클립으로
+                  ├── fbxpivot.js ── 노드의 회전 차례, 앞뒤 회전, 회전과 크기의 중심을 이동, 회전, 크기로 (담기지 않는 것만 보조 노드)
+                  └── fbxproperty.js ── 레코드의 이름과 Properties70 읽기
                                      │
 mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
                                      │
@@ -325,6 +333,8 @@ rim        = 색 x mix(0.5 를 가른 pow(1 - N.V, 거듭제곱), 그대로, 부
 
 - 그늘 색이 해의 색으로 물들고 그림자가 그늘 색으로 들어가는 것은 유니티 툰 셰이더의 바탕, 1 차, 2 차 그늘과 System Shadows 의 꼴이다. 다른 빛이 등진 면을 밝히지 않게 단계만 받는 것은 고도 diffuse_toon 처럼 빛마다 툰 경계를 거는 꼴이다.
 - 노멀은 모형 행렬과 본 행렬의 역행렬의 전치로 옮긴다.
+- 장면의 점광이 8 개 이하면 모든 물체가 유니폼 배열 8 칸을 돌며 닿지 않는 빛은 비트로 건너뛴다. 8 개를 넘으면 셰이더가 물체마다의 빛 번호 목록을 돈다(PointLightList, 유니티 URP 포워드의 물체마다 빛 목록과 같은 꼴). 빛 값은 장면마다 유니폼 블록 둘(빛 256 개씩)에 한 번 올리고, 번호는 보통 그리기면 유니폼 하나, 묶어 그린 인스턴스면 인스턴스 어트리뷰트 하나(vec4, 번호 둘씩)로 준다. 그래서 받는 빛이 달라도 같은 묶음으로 그린다.
+- 고르기는 물체의 경계 구에 닿는 빛 가운데 밝기 x 범위 창 x 거리 감쇠가 큰 것부터다. 영구 인스턴스 버퍼와 지형 조각은 통째로 물체 하나다. 재질 조각이 점광 유니폼을 직접 읽거나 프로그램을 짓는 동안은 고른 빛을 옛 유니폼 8 칸에 모아 올린다.
 - 점광과 스포트라이트 그림자(setLocalShadows, ShadowAtlas)는 그 빛의 x 에 그림자를 곱한다. 셰이더가 빛에서 면으로의 쪽의 가장 큰 축으로 점광의 큐브 면을 고르고, 앞쪽, 위쪽, 오른쪽 바탕과 가까운 거리, 먼 거리로 칸 안 자리와 깊이를 셈해 3x3 PCF 로 견준다.
 - 색마다 빛 색을 곱할지(setLightColorUsage), 빛 세기 막기(setLightIntensityLimited, 해는 채널마다 1, 점광과 스포트라이트는 세기 1), 그늘 쪽 림, 천사 고리(보기 노멀 x 와 2 번 UV 의 y, 카메라 기울임을 되돌림), 매트캡은 유니티 툰 셰이더 소스의 식이다.
 - 그림자 아틀라스 칸은 유니티 URP 기본처럼 칸마다 1024 를 바라고 2048 아틀라스에 다 들어갈 때까지 반씩 줄인다.
@@ -364,6 +374,8 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 ├── scene3ddocument.js ── 꼴의 표, 살피기, 글 쓰기, 상대 경로 (GL 없음)
 ├── scene3dsettings.js ── 씬 파일의 값을 엔진 객체에 거는 자리 (처음 값은 갓 지은 엔진 객체에서 읽는다)
 ├── scene3dbounds.js ── 경계 상자와 저절로 맞추기 (GL 없음)
+├── sceneerror3d.js ── 던지는 오류(SceneError3D). 글은 한국어 그대로이고, 코드와 이름과 칸의 자리로 다른 언어의 글을 짓는다
+├── scene3dfbx.js ── 모형 파일의 꼴 가르기, FBX 의 단위와 축과 스킨 없는 메시와 바깥 텍스처를 씬의 약속으로 (GL 없음)
 ├── ToonRenderer, DrawQueue3D, Camera3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, LightmapBake, LightProbeGroup, ReflectionProbeGroup
 └── SceneObject3D ── 물체의 손잡이 (모형은 SkinnedModel 인스턴스, 기본 도형은 MeshBuilder)
 ```
@@ -379,7 +391,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 |---|---|
 | `kind`, `version`, `name`, `colorSpace` | `"scene3d"`, `1`, 이름, `"gamma"` 나 `"linear"`(적지 않으면 gamma, 엔진의 색 공간과 다르면 한 번 알린다) |
 | `cameras[]`, `activeCamera` | name, isOrthographic, fieldOfView(세로, 라디안), orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, fit { object, margin } |
-| `light` | sunDirection(빛이 나아가는 쪽), sunColor, skyColor, groundColor, fillDirection, fillColor, pointLights[](direction 을 주면 스포트라이트), pointLightLimit, isEnergyNormalized, sunBakeMode, fillBakeMode, isLightmapDirectional, isLightmapBicubic |
+| `light` | sunDirection(빛이 나아가는 쪽), sunColor, skyColor, groundColor, fillDirection, fillColor, pointLights[](512 개까지, direction 을 주면 스포트라이트), pointLightLimit(물체마다 받는 수, 0 ~ 8), isEnergyNormalized, sunBakeMode, fillBakeMode, isLightmapDirectional, isLightmapBicubic |
 | `environment` | file(.hdr 이나 정거 원통 그림)이나 faceFiles[6] 이나 sky { zenithColor, horizonColor, groundColor, sunsetColor, sun, sunDirection }, reflectionResolution, rotation, exposure, reflectionIntensity, indirectMode, isReflectionEnabled, isSkyVisible, skyBlur, backgroundColor(선형), backgroundAlpha, 반사 프로브의 섞기와 상자 투영과 해상도 |
 | `fog` | color, startDistance, endDistance (셋 다 적는다) |
 | `shadow` | resolution, filter, strength, depthBias, normalBias, lightAngularRadius, characterResolution, updateMode, updateInterval, focusStep, 덮는 자리 focusPosition, extent, nearDistance, farDistance(extent 를 적지 않으면 드리우는 물체에 저절로 맞춘다, 여유는 margin), 점광 그림자 atlas |
@@ -394,7 +406,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 - 빈 자리(isSlot)의 `fit` 은 모형의 기본 자세를 size 로 맞춰 바닥 가운데를 물체의 자리에 놓는다. 카메라의 `fit` 은 보는 쪽을 두고 거리와 보는 곳을 물체에 맞춘다. 둘과 그림자의 덮는 자리는 기본 자세와 클립 전체의 경계로 셈해, 돌리는 동안 흔들리지 않고 저장했다 다시 읽어도 같다.
 - glTF 2.0 과 같은 뜻: 좌표축, 쿼터니언, 라디안, 선형 색, 세로 시야각(yfov), 스포트라이트의 안팎 각과 창, Lit 재질의 인자. 다른 것: 이름이 겹치지 않아야 한다(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이다, 바탕색의 알파는 opacity 다, orthographicHeight 는 ymag 의 두 배다, 빛의 세기는 칸델라가 아니라 엔진의 배다(isEnergyNormalized 면 칸델라와 같은 셈).
 - 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따르고, 적은 것(depthRim, screenReflection 처럼 낮은 단계가 끄는 효과까지)은 단계와 상관없이 그린다.
-- 도구: tools/sceneviewer (씬 뷰어, 기본 씬 셋). 예제: examples/scene3d.
+- 도구: tools/sceneviewer (씬 에디터, 씬 템플릿 일곱). 예제: examples/scene3d.
 
 ---
 

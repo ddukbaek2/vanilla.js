@@ -2,8 +2,10 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { Matrix4 } from "../base/matrix4.js";
 import { ColorSpace } from "../core/graphic/colorspace.js";
-import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
+import { ATTRIBUTE_LOCATIONS_3D, readOutlineVertexData } from "./renderer3d.js";
+import { MeshBuilder } from "./toon/meshbuilder.js";
 
 
 //==============================================================================
@@ -14,6 +16,8 @@ import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 //   툰, Lit, Unlit 이 모두 바탕색에 곱하고, 알파는 Lit 과 Unlit 만 읽는다. (재질 키워드 vertexColor)
 // - 경계 구는 지금 자세의 것이다. 관절마다 그 관절을 따르는 꼭짓점의 바인드 자세 구를 한 번 셈해 두고(readJointBounds), 자세가 바뀔 때마다 관절 행렬로 옮긴 구들을 두른다(writePoseBounds).
 //   스킨 꼭짓점은 관절마다 옮긴 자리의 가중 평균이라 옮긴 구들을 두른 구 안에 늘 든다.
+// - 바깥선 껍데기는 메시 서술에 outlineShell 이 있는 드로어블만 짓는다. (MToon 을 따르며 읽은 바깥선 재질, createOutlineShellData)
+//   껍데기의 점은 몸의 꼭짓점과 같은 차례라 관절, 가중치, UV 는 몸의 버퍼를 같이 읽고 자리와 번호 버퍼만 더 올린다.
 // - 그리기 꼴은 모형 전체의 꼴 위에 드로어블마다의 꼴을 덮고 재질과 관절 행렬을 채운 것이다. (writeSkinnedDrawOptions)
 //==============================================================================
 
@@ -43,6 +47,9 @@ export const CONSTANT_ATTRIBUTE_BYTE_COUNT = CONSTANT_FLOAT_COUNT * 4;
 // 관절 하나의 경계 칸 수. (관절 번호, 가운데 x, y, z, 반지름)
 const JOINT_BOUNDS_FLOAT_COUNT = 5;
 
+// 값 하나짜리 버퍼 → 담은 줄 수. (늘린 것만, 없으면 한 줄)
+const constantRowCounts = new System.WeakMap();
+
 // 자세 경계를 셈할 때 다시 쓰는 칸. (옮긴 구마다 x, y, z, 반지름, 가장 많은 것에 맞춰 는다)
 let poseSphereValues = new System.Float64Array(4 * 96);
 
@@ -66,6 +73,31 @@ export function createConstantAttributeBuffer(webGL2RenderingContext) {
 	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
 	webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, values, webGL2RenderingContext.STATIC_DRAW);
 	return buffer;
+}
+
+//==============================================================================
+// 값 하나짜리 버퍼를 인스턴스 수만큼 늘리기. (같은 값을 줄마다 되풀이해 담는다, 버퍼 객체는 그대로라 지어 둔 버텍스 어레이도 그대로 쓴다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { WebGLBuffer } buffer - createConstantAttributeBuffer 의 결과.
+ * @param { number } instanceCount - 한 번에 그릴 인스턴스 수.
+ * @private
+ */
+export function reserveConstantAttributes(webGL2RenderingContext, buffer, instanceCount) {
+	const rowCount = constantRowCounts.get(buffer) ?? 1;
+	if (instanceCount <= rowCount) {
+		return;
+	}
+	const nextRowCount = System.Math.max(instanceCount, rowCount * 2);
+	const row = CONSTANT_ATTRIBUTE_LIST.flatMap((attribute) => attribute[2]);
+	const values = new System.Float32Array(nextRowCount * CONSTANT_FLOAT_COUNT);
+	for (let rowIndex = 0; rowIndex < nextRowCount; ++rowIndex) {
+		values.set(row, rowIndex * CONSTANT_FLOAT_COUNT);
+	}
+	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+	webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, values, webGL2RenderingContext.STATIC_DRAW);
+	constantRowCounts.set(buffer, nextRowCount);
 }
 
 //==============================================================================
@@ -237,6 +269,43 @@ export function readVertexColors(meshDescription) {
 }
 
 //==============================================================================
+// 메시 서술의 몸으로 바깥선 껍데기의 자료 짓기. (readGlbArrays 가 짓는 껍데기와 같은 셈 MeshBuilder.addTriangleShell, 점은 몸의 꼭짓점과 같은 차례)
+// - 굵기는 outlineShell.matrix 를 곱한 뒤의 길이다. (스킨 없는 메시는 노드의 쉬는 월드 행렬, 스킨 메시는 단위 행렬) 미는 쪽은 메시 좌표로 되돌려 담는다.
+//==============================================================================
+/**
+ * @param { object } meshDescription - 중립 메시 서술. ({ positions, indices, outlineShell: { width, matrix } })
+ * @param { ArrayLike<number> } normals - 올릴 노멀. (꼭짓점마다 셋)
+ * @returns { { vertexData: Float32Array, indexData: Uint32Array } | null } 꼭짓점마다 [바탕 자리 3, 미는 쪽 3] 과 껍데기 번호. (남은 세모가 없으면 null)
+ * @private
+ */
+export function createOutlineShellData(meshDescription, normals) {
+	const positions = meshDescription.positions;
+	const matrix = meshDescription.outlineShell.matrix;
+	const indices = meshDescription.indices !== null ? meshDescription.indices : System.Array.from({ length: positions.length / 3 }, (value, index) => {
+		return index;
+	});
+	const builder = new MeshBuilder();
+	builder.addTriangleShell(positions, normals, indices, matrix, meshDescription.outlineShell.width, null, null);
+	const arrays = builder.readArrays();
+	if (arrays.outlineIndexData.length === 0) {
+		return null;
+	}
+	const vertexData = readOutlineVertexData(arrays.outlineVertexData, arrays.outlineBaseData);
+	const inverseElements = Matrix4.createInverse(matrix).getElements();
+	for (let vertexIndex = 0; vertexIndex < positions.length / 3; ++vertexIndex) {
+		const offset = vertexIndex * 6;
+		const pushX = vertexData[offset + 3];
+		const pushY = vertexData[offset + 4];
+		const pushZ = vertexData[offset + 5];
+		for (let axis = 0; axis < 3; ++axis) {
+			vertexData[offset + axis] = positions[vertexIndex * 3 + axis];
+			vertexData[offset + 3 + axis] = inverseElements[axis] * pushX + inverseElements[4 + axis] * pushY + inverseElements[8 + axis] * pushZ;
+		}
+	}
+	return { vertexData: vertexData, indexData: arrays.outlineIndexData };
+}
+
+//==============================================================================
 // 드로어블의 공통 길 모형 짓기. (인스턴스마다, Renderer3D.createMesh 의 결과와 같은 칸, 버퍼와 버텍스 어레이는 자산의 것이라 지우지 않는다)
 //==============================================================================
 /**
@@ -251,8 +320,8 @@ export function createDrawableMesh(drawable, constantAttributeBuffer, uvComponen
 	return {
 		bodyVertexArray: drawable.vertexArray,
 		bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount,
-		outlineVertexArray: null,
-		outlineIndexCount: 0,
+		outlineVertexArray: drawable.outlineVertexArray,
+		outlineIndexCount: drawable.outlineIndexCount,
 		instanceBuffer: constantAttributeBuffer,
 		buffers: [],
 		isSkinned: true,
@@ -262,7 +331,10 @@ export function createDrawableMesh(drawable, constantAttributeBuffer, uvComponen
 		isPoseMirrored: false, // 지금 자세의 관절 행렬이 거울인지. (writePoseBounds)
 		boundingCenter: [0, 0, 0],
 		boundingRadius: 0,
-		vertexBuffer: null, // 섞어 담은 몸 꼭짓점 버퍼가 없다. (인스턴스로 묶지 않는다)
+		vertexBuffer: null, // 섞어 담은 몸 꼭짓점 버퍼가 없다. (attachBody 가 드로어블의 버퍼를 붙인다)
+		attachBody: null, // 드로어블의 꼭짓점과 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이는 함수. (자동 인스턴싱의 묶음 자리, 스킨 모형이 채운다)
+		attachOutline: null, // 바깥선 껍데기를 붙이는 함수. (attachBody 와 같다)
+		reserveInstances: (webGL2RenderingContext, instanceCount) => reserveConstantAttributes(webGL2RenderingContext, constantAttributeBuffer, instanceCount), // 묶음의 인스턴스마다 값 하나짜리 칸을 둔다.
 		vertexDataCopy: null,
 		skinBuffer: null,
 		uvBuffer: null,
@@ -296,6 +368,7 @@ export function syncDrawableMesh(drawable) {
 	mesh.morphWeights = drawable.morphWeights;
 	if (drawable.morphTexture === null) {
 		mesh.morph = null;
+		mesh.outlineMorph = null;
 		return;
 	}
 	const targetCount = drawable.morphTargetList.length;
@@ -303,6 +376,10 @@ export function syncDrawableMesh(drawable) {
 		return;
 	}
 	mesh.morph = { texture: drawable.morphTexture, textureWidth: drawable.morphTextureWidth, rowsPerTarget: drawable.morphRowsPerTarget, firstVertex: 0, vertexCount: drawable.vertexCount, targetCount: targetCount };
+	if (mesh.outlineVertexArray !== null) {
+		// 껍데기의 점은 몸의 꼭짓점과 같은 차례다. (노멀 델타가 있으면 그것을 뺀 텍스처로, 껍데기의 노멀 칸은 미는 쪽이다)
+		mesh.outlineMorph = drawable.outlineMorphTexture !== null ? System.Object.assign({}, mesh.morph, { texture: drawable.outlineMorphTexture }) : mesh.morph;
+	}
 	mesh.morphTargetNames = drawable.morphTargetList.map((morphTarget) => morphTarget.name);
 }
 

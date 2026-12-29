@@ -85,6 +85,7 @@
 	"objects": [
 		{
 			"name": "ground",
+			"collider": {},
 			"mesh": {
 				"type": "plane",
 				"width": 60,

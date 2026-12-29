@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene Walk</title>
+<link rel="icon" href="../assets/favicon.svg">
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000000; }
+#mainCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="mainCanvas"></canvas>
+<script type="module">
+"use strict";
+const System = globalThis;
+
+//==============================================================================
+// 씬 파일로 만든 맵을 걷는 예제. (ruins.scene3d.json 하나를 읽어 바로 걷는다, 러스트 예제 scenewalk 와 같은 장면)
+// - 맵의 충돌은 씬 파일의 collider 칸에 있다. ScenePhysics3D 가 그것을 물리에 넣고, 맞은 모양에서 씬의 물체를 되찾는다.
+// - 길 찾기 메시는 씬 에디터에서 미리 구운 walk.navigation 을 SceneNavigation3D 가 읽는다. 켤 때 굽지 않는다.
+// - 주인공, 목표 고리, 도는 자리(tour 태그)도 씬 파일의 물체다. 이 코드는 옮기기만 한다.
+// - 땅을 누르면 그 자리까지 길을 찾아 간다. 누르기 전에는 도는 자리들을 돈다. 늪(비용 4 의 구역)은 돌아가고 물은 지나지 않는다.
+// - 같은 씬 파일을 씬 에디터 도구로도 연다. tools/sceneviewer/sceneviewer.html?scene=../../examples/scenewalk/ruins.scene3d.json
+// - 화면 저장: ?capture=60 (러스트 VANILLA_CAPTURE_FRAMES=60)
+//==============================================================================
+import { CharacterController3D, ColorSpace, Engine, EngineConfiguration, FixedStepper, NavigationAgentDefinition3D, NavigationAgentState3D, NavigationCrowd3D, PhysicsWorld3D, Pivot, Quaternion, QueryFilter3D, Rect, Scene, Scene3D, SceneNavigation3D, ScenePhysics3D, Text, TextAlign, ToonView3D, Vector2, Vector3, WorldDefinition3D, WorldNode } from "../../import.js";
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+const VIEW_WIDTH = 1280;
+const VIEW_HEIGHT = 720;
+const SCENE_FILE_PATH = "ruins.scene3d.json";
+const GRAVITY = 10;
+const DOT_SPACING = 0.8; // 길을 보이는 점의 간격. (미터)
+
+//==============================================================================
+// 씬 파일의 맵을 걷는 것. (물리, 길 찾기 메시, 무리와 캐릭터)
+//==============================================================================
+class MapWalk {
+	/** @private @type { Scene3D } */ #mapScene;
+	/** @private @type { number } */ #verticalSpeed = 0;
+	/** @private @type { number } */ #heading = 0;
+	/** @private @type { boolean } */ #isTouring = true;
+	/** @private @type { number } */ #tourIndex = 0;
+	/** @private @type { Array<Vector3> } */ #tourList;
+	/** @private @type { Array<object> } */ #dotList = []; // { name, position }
+	/** @private @type { number } */ #dotCount = 0;
+
+	//==============================================================================
+	// 생성. (씬 파일의 충돌로 물리를 짓고, 구워 둔 길 찾기 메시를 받는다)
+	//==============================================================================
+	constructor(mapScene, sceneNavigation, navigationMesh) {
+		this.#mapScene = mapScene;
+		this.world = new PhysicsWorld3D(new WorldDefinition3D(1));
+		this.scenePhysics = new ScenePhysics3D(mapScene, this.world);
+		this.navigationMesh = navigationMesh;
+		this.queryFilter = sceneNavigation.createQueryFilter(); // 씬 파일의 구역마다의 비용과 막음.
+		// 굽는 설정의 몸 크기로 걷는다.
+		const settings = sceneNavigation.createSettings();
+		this.controller = new CharacterController3D(settings.agentRadius, settings.agentHeight);
+		this.controller.setStepHeight(settings.stepHeight);
+		this.controller.setSlopeLimit(settings.slopeLimit);
+		const start = this.#findGround(readPosition(mapScene.findObject("hero")));
+		this.controller.setFootPosition(start);
+		const agentDefinition = new NavigationAgentDefinition3D();
+		agentDefinition.position = start;
+		agentDefinition.radius = settings.agentRadius;
+		agentDefinition.height = settings.agentHeight;
+		agentDefinition.isMovedExternally = true;
+		agentDefinition.filter = this.queryFilter;
+		this.crowd = new NavigationCrowd3D();
+		this.agent = this.crowd.getAgent(this.crowd.addAgent(agentDefinition));
+		this.#tourList = mapScene.findObjectsByTag("tour").map((object) => this.#findGround(readPosition(object)));
+		this.setTarget(this.#tourList[0]);
+	}
+
+	//==============================================================================
+	// 그 자리의 바닥. (위에서 아래로 쏜 광선이 처음 닿는 면)
+	//==============================================================================
+	#findGround(position) {
+		const hit = this.world.castRayClosest(Vector3.create(position.x, position.y + 1, position.z), Vector3.create(0, -4, 0), new QueryFilter3D());
+		return hit === null ? position : hit.point;
+	}
+
+	//==============================================================================
+	// 목표 정하기. (목표 고리를 옮기고 길을 따라 점을 놓는다, 점도 씬의 물체다)
+	//==============================================================================
+	setTarget(target) {
+		this.agent.setTarget(target);
+		this.#mapScene.findObject("target").setSettings({ position: [target.x, target.y + 0.12, target.z] });
+		this.#mapScene.removeObjectList(this.#dotList.map((dot) => dot.name));
+		this.#dotList = [];
+		const points = this.navigationMesh.findPath(this.controller.getFootPosition(), target, this.queryFilter).points;
+		let carried = DOT_SPACING;
+		for (let index = 1; index < points.length; ++index) {
+			const from = points[index - 1].position;
+			const way = points[index].position.subtract(from);
+			const length = System.Math.sqrt(way.x * way.x + way.z * way.z);
+			while (carried < length) {
+				this.#dotCount += 1;
+				this.#dotList.push({ name: "dot " + this.#dotCount, position: this.#findGround(from.add(way.multiply(carried / length))) });
+				carried += DOT_SPACING;
+			}
+			carried -= length;
+		}
+		this.#mapScene.addObjectList(this.#dotList.map(({ name, position }) => ({
+			name: name, mesh: { type: "cylinder", radiusTop: 0.13, radiusBottom: 0.13, height: 0.04, radialSegments: 14 }, material: "dot", position: [position.x, position.y + 0.06, position.z], drawOptions: { castsShadow: false },
+		})));
+	}
+
+	//==============================================================================
+	// 화면의 광선이 닿은 자리로 걷기. (닿은 씬의 물체를 돌려준다)
+	//==============================================================================
+	walkToRay(origin, translation) {
+		const hit = this.world.castRayClosest(origin, translation, new QueryFilter3D());
+		if (hit === null) {
+			return null;
+		}
+		this.#isTouring = false;
+		this.setTarget(hit.point);
+		return this.scenePhysics.findObject(hit.shapeId);
+	}
+
+	//==============================================================================
+	// 한 걸음. (무리가 정한 속도로 캐릭터를 옮기고, 옮긴 자리를 무리와 씬의 물체에 알린다)
+	//==============================================================================
+	step(stepSeconds) {
+		this.crowd.update(this.navigationMesh, stepSeconds);
+		const velocity = this.agent.getVelocity();
+		this.#verticalSpeed = (this.controller.isGrounded() ? 0 : this.#verticalSpeed) - GRAVITY * stepSeconds;
+		this.controller.moveBy(this.world, Vector3.create(velocity.x * stepSeconds, this.#verticalSpeed * stepSeconds, velocity.z * stepSeconds));
+		const foot = this.controller.getFootPosition();
+		this.agent.setPosition(foot);
+		if (velocity.x * velocity.x + velocity.z * velocity.z > 0.04) {
+			const difference = System.Math.atan2(velocity.x, velocity.z) - this.#heading;
+			this.#heading += System.Math.atan2(System.Math.sin(difference), System.Math.cos(difference)) * System.Math.min(1, stepSeconds * 10);
+		}
+		const state = this.agent.getState();
+		if (this.#isTouring && (state === NavigationAgentState3D.arrived || state === NavigationAgentState3D.unreachable)) {
+			this.#tourIndex = (this.#tourIndex + 1) % this.#tourList.length;
+			this.setTarget(this.#tourList[this.#tourIndex]);
+		}
+	}
+
+	//==============================================================================
+	// 걸은 것을 씬의 물체에 옮기기. (한 프레임에 한 번)
+	//==============================================================================
+	refreshScene() {
+		const foot = this.controller.getFootPosition();
+		const rotation = Quaternion.createFromEuler(0, this.#heading, 0);
+		this.#mapScene.findObject("hero").setSettings({ position: [foot.x, foot.y, foot.z], rotation: [rotation.x, rotation.y, rotation.z, rotation.w] });
+		const passedList = [];
+		while (this.#dotList.length > 0 && (this.#dotList[0].position.x - foot.x) * (this.#dotList[0].position.x - foot.x) + (this.#dotList[0].position.z - foot.z) * (this.#dotList[0].position.z - foot.z) < 0.25) {
+			passedList.push(this.#dotList.shift().name);
+		}
+		if (passedList.length > 0) {
+			this.#mapScene.removeObjectList(passedList);
+		}
+	}
+}
+
+//==============================================================================
+// 씬의 물체가 선 자리.
+//==============================================================================
+function readPosition(object) {
+	const [x, y, z] = object.getSettings().position;
+	return Vector3.create(x, y, z);
+}
+
+//==============================================================================
+// 맵을 띄우는 씬.
+//==============================================================================
+class WalkScene extends Scene {
+	/** @private @type { Scene3D | null } */ #mapScene = null;
+	/** @private @type { MapWalk | null } */ #mapWalk = null;
+	/** @private @type { FixedStepper } */ #stepper = new FixedStepper(1 / 60, 5);
+	/** @private @type { Vector3 } */ #focus = Vector3.zero(); // 카메라가 보는 자리. (캐릭터를 부드럽게 따라간다)
+	/** @private @type { boolean } */ #isStale = false; // 구운 뒤 맵이 바뀌었는지.
+	/** @private @type { string } */ #pressedName = "";
+	/** @private @type { Text | null } */ #statusText = null;
+
+	//==============================================================================
+	// 읽기. (씬 파일과 구운 길 찾기 메시, 낡았거나 없으면 여기서 굽는다)
+	//==============================================================================
+	async load(engine) {
+		await super.load(engine);
+		this.#mapScene = await Scene3D.loadFromUrl(engine.getGraphic().getWebGL2RenderingContext(), SCENE_FILE_PATH);
+		const sceneNavigation = new SceneNavigation3D(this.#mapScene);
+		const bakedMesh = await sceneNavigation.loadBaked();
+		this.#isStale = bakedMesh === null || sceneNavigation.isStale();
+		this.#mapWalk = new MapWalk(this.#mapScene, sceneNavigation, this.#isStale ? sceneNavigation.build() : bakedMesh);
+		this.#focus = this.#mapWalk.controller.getFootPosition();
+	}
+
+	//==============================================================================
+	// 초기화. (3D 노드와 제목)
+	//==============================================================================
+	initialize(engine) {
+		super.initialize(engine);
+		const viewNode = new WorldNode();
+		this.getRoot().addChild(viewNode);
+		viewNode.setPivot(Pivot.topLeft);
+		viewNode.setContentSizeXY(VIEW_WIDTH, VIEW_HEIGHT);
+		this.#mapScene.attachToView(viewNode.addComponent(ToonView3D));
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, 44), "SCENE WALK", 34);
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, 76), "ruins.scene3d.json, click the ground to walk there", 17);
+		this.#statusText = this.#createText(Vector2.create(VIEW_WIDTH / 2, 100), "", 15);
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, VIEW_HEIGHT - 28), "VANILLAPUNCH.COM", 17);
+		System.walkScene = this;
+	}
+
+	//==============================================================================
+	// 글 노드.
+	//==============================================================================
+	#createText(position, textValue, fontSize) {
+		const node = new WorldNode();
+		this.getRoot().addChild(node);
+		node.setPivot(Pivot.middleCenter);
+		node.setLocalPosition(position);
+		node.setContentSize(Vector2.create(900, fontSize * 1.4));
+		const text = node.addComponent(Text);
+		text.setText(textValue);
+		text.setFontSize(fontSize);
+		text.setTextColor("#ffffff");
+		text.setTextAlign(TextAlign.center);
+		return text;
+	}
+
+	//==============================================================================
+	// 화면을 누르면 그 자리까지 걷는다. (화면의 자리를 낮은 평면에 비춰 광선을 만들고 물리로 쏜다)
+	//==============================================================================
+	touchPress(viewInputPosition) {
+		const camera = this.#mapScene.getCamera();
+		const eye = camera.getEyePosition();
+		const point = camera.unprojectToPlane(viewInputPosition, eye.y - 10, Rect.create(0, 0, VIEW_WIDTH, VIEW_HEIGHT));
+		if (point !== null) {
+			const object = this.#mapWalk.walkToRay(eye, point.subtract(eye).multiply(20));
+			this.#pressedName = object !== null ? object.getName() : this.#pressedName;
+		}
+	}
+
+	//==============================================================================
+	// 캐릭터의 자리와 상태. (확인용)
+	//==============================================================================
+	readReport() {
+		const { controller, agent, navigationMesh, scenePhysics } = this.#mapWalk;
+		const foot = controller.getFootPosition();
+		return { foot: [foot.x, foot.y, foot.z], isGrounded: controller.isGrounded(), state: agent.getState(), isStale: this.#isStale, polygonCount: navigationMesh.getPolygonCount(), shapeCount: scenePhysics.getShapeCount(), pressedName: this.#pressedName };
+	}
+
+	//==============================================================================
+	// 갱신. (고정 걸음으로 걷고, 카메라가 따라간다)
+	//==============================================================================
+	tick(timeDelta) {
+		super.tick(timeDelta);
+		const mapWalk = this.#mapWalk;
+		this.#stepper.advance(timeDelta, (stepSeconds) => {
+			mapWalk.step(stepSeconds);
+			this.#focus = this.#focus.add(mapWalk.controller.getFootPosition().subtract(this.#focus).multiply(stepSeconds * 4));
+		});
+		mapWalk.refreshScene();
+		const focus = this.#focus;
+		this.#mapScene.setCameraSettings("main", { eyePosition: [focus.x - 3, focus.y + 11, focus.z + 13], targetPosition: [focus.x, focus.y + 0.5, focus.z - 1] });
+		this.#mapScene.update(timeDelta);
+		this.#statusText.setText((this.#pressedName !== "" ? this.#pressedName + ", " : "") + mapWalk.agent.getRemainingDistance().toFixed(1) + " m to go");
+	}
+}
+
+//==============================================================================
+// 시작.
+//==============================================================================
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.title = "씬 파일의 맵 걷기 (바닐라엔진)";
+engineConfiguration.canvasId = "mainCanvas";
+engineConfiguration.referenceResolutionSize = Vector2.create(VIEW_WIDTH, VIEW_HEIGHT);
+engineConfiguration.autoResizeOnWindowResize = true;
+engineConfiguration.colorSpace = ColorSpace.linear; // 씬 파일의 색 공간.
+const engine = new Engine(engineConfiguration);
+engine.run(new WalkScene());
+</script>
+</body>
+</html>

@@ -1208,6 +1208,10 @@ export class Graphic extends Object {
 	/** @private @type { Float32Array | null } */ #batchClipRectData; // 자르기 사각형 표. (칸마다 왼쪽, 위, 오른쪽, 아래 디바이스 픽셀)
 	/** @private @type { number } */ #batchClipRectCount; // 표에 적은 칸 수. (0 번 자르지 않는 칸 포함)
 	/** @private @type { number } */ #batchGeneration; // 묶음을 그릴 때마다 늘어나는 번호. (자르기 칸 번호가 지금 묶음 것인지 견준다)
+	/** @private @type { Float32Array } */ #uploadedBatchProjectionMatrixArray; // 묶음 셰이더에 마지막으로 올린 투영 행렬.
+	/** @private @type { number } */ #uploadedBatchFramebufferHeight; // 묶음 셰이더에 마지막으로 올린 드로잉 버퍼의 높이. (투영 행렬과 함께 모르면 -1)
+	/** @private @type { Float32Array | null } */ #uploadedBatchClipRectData; // 묶음 셰이더에 마지막으로 올린 자르기 사각형 표.
+	/** @private @type { number } */ #uploadedBatchClipRectCount; // 올린 칸 수. (모르면 0)
 	/** @private @type { boolean } */ #isShaderClipActive; // 축에 맞는 자르기(셰이더로 자르기)가 걸렸는지.
 	/** @private @type { Float32Array } */ #shaderClipRect; // 걸린 셰이더 자르기를 모두 겹친 사각형. (디바이스 픽셀, 왼쪽, 위, 오른쪽, 아래)
 	/** @private @type { number } */ #shaderClipSlot; // 지금 셰이더 자르기의 표 칸 번호. (#shaderClipSlotGeneration 이 지금 묶음이 아니면 다시 적는다)
@@ -1460,6 +1464,10 @@ export class Graphic extends Object {
 		this.#batchClipRectData = null;
 		this.#batchClipRectCount = 1;
 		this.#batchGeneration = 0;
+		this.#uploadedBatchProjectionMatrixArray = new Float32Array(9);
+		this.#uploadedBatchFramebufferHeight = -1;
+		this.#uploadedBatchClipRectData = null;
+		this.#uploadedBatchClipRectCount = 0;
 		this.#isShaderClipActive = false;
 		this.#shaderClipRect = new Float32Array(4);
 		this.#shaderClipSlot = 0;
@@ -1674,6 +1682,8 @@ export class Graphic extends Object {
 		// 프레임버퍼의 색 형식은 프레임 사이에 렌더 타겟을 다시 만들었을 수 있어 잊는다.
 		this.#stateStack.length = 0;
 		this.#isUploadedUniformKnown = false;
+		this.#uploadedBatchFramebufferHeight = -1;
+		this.#uploadedBatchClipRectCount = 0;
 		this.#framebufferFormatTable.clear();
 		if (this.#backdropBlurRenderer !== null) {
 			this.#backdropBlurRenderer.beginFrame();
@@ -3856,6 +3866,9 @@ export class Graphic extends Object {
 		this.#batchClipRectData[2] = BATCH_UNCLIPPED_EXTENT;
 		this.#batchClipRectData[3] = BATCH_UNCLIPPED_EXTENT;
 		this.#batchClipRectCount = 1;
+		this.#uploadedBatchFramebufferHeight = -1;
+		this.#uploadedBatchClipRectData = new Float32Array(BATCH_CLIP_SLOT_CAPACITY * 4);
+		this.#uploadedBatchClipRectCount = 0;
 		this.#batchShaderProgram = new ShaderProgram(webGL2RenderingContext, BATCH_VERTEXSHADER_SOURCE, createBatchFragmentShaderSource(textureSlotCount));
 		// 묶음 배열은 작게 지어 모자랄 때 두 배씩 늘린다. (ensureBatchVertexCapacity)
 		// 묶음 버퍼는 저장소를 미리 잡지 않는다. 그릴 때마다 bufferData 로 쓴 만큼 새 저장소를 잡는다. (flushBatch)
@@ -4449,6 +4462,47 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 묶음 셰이더의 유니폼 가운데 바뀐 것만 올리기. (묶음 셰이더를 쓰는 중에 부른다)
+	// - 유니폼은 프로그램에 남으므로 묶음마다 같은 투영 행렬과 자르기 사각형을 다시 올리지 않는다. 프레임을 시작할 때 올린 값을 잊는다.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	uploadBatchUniforms() {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const batchShaderProgram = this.#batchShaderProgram;
+		const projectionMatrixArray = this.#projectionMatrixArray;
+		const uploadedProjectionMatrixArray = this.#uploadedBatchProjectionMatrixArray;
+		let isSameProjection = this.#uploadedBatchFramebufferHeight === this.#appliedViewportHeight;
+		for (let index = 0; isSameProjection && index < 9; ++index) {
+			isSameProjection = uploadedProjectionMatrixArray[index] === projectionMatrixArray[index];
+		}
+		if (!isSameProjection) {
+			uploadedProjectionMatrixArray.set(projectionMatrixArray);
+			this.#uploadedBatchFramebufferHeight = this.#appliedViewportHeight;
+			webGL2RenderingContext.uniformMatrix3fv(batchShaderProgram.getUniformLocation("projectionMatrix"), false, projectionMatrixArray);
+			webGL2RenderingContext.uniform1f(batchShaderProgram.getUniformLocation("framebufferHeight"), this.#appliedViewportHeight);
+		}
+
+		const clipRectData = this.#batchClipRectData;
+		const uploadedClipRectData = this.#uploadedBatchClipRectData;
+		const clipRectCount = this.#batchClipRectCount;
+		const clipValueCount = clipRectCount * 4;
+		let isSameClipRect = this.#uploadedBatchClipRectCount >= clipRectCount;
+		for (let index = 0; isSameClipRect && index < clipValueCount; ++index) {
+			isSameClipRect = uploadedClipRectData[index] === clipRectData[index];
+		}
+		if (!isSameClipRect) {
+			// 앞서 더 많이 올렸으면 뒤의 칸은 그대로 남아 있다.
+			for (let index = 0; index < clipValueCount; ++index) {
+				uploadedClipRectData[index] = clipRectData[index];
+			}
+			this.#uploadedBatchClipRectCount = System.Math.max(this.#uploadedBatchClipRectCount, clipRectCount);
+			webGL2RenderingContext.uniform4fv(batchShaderProgram.getUniformLocation("clipRectList"), clipRectData, 0, clipValueCount);
+		}
+	}
+
+	//==============================================================================
 	// 쌓인 묶음 그리기. (쌓인 것이 없으면 아무것도 하지 않는다)
 	// - 묶음의 텍스처를 0 번부터의 유닛에 묶는다. 쓰지 않는 칸의 유닛에는 흰 텍스처를 묶어, 지난 그리기의 텍스처가 지금 그리는 칸(렌더 타겟)이어도 되먹임이 생기지 않게 한다.
 	//==============================================================================
@@ -4525,10 +4579,7 @@ export class Graphic extends Object {
 			this.#batchDeferredSegmentCount = 0;
 		}
 		this.#batchFlushIndex += 1;
-		const batchShaderProgram = this.#batchShaderProgram;
-		webGL2RenderingContext.uniformMatrix3fv(batchShaderProgram.getUniformLocation("projectionMatrix"), false, this.#projectionMatrixArray);
-		webGL2RenderingContext.uniform1f(batchShaderProgram.getUniformLocation("framebufferHeight"), this.#appliedViewportHeight);
-		webGL2RenderingContext.uniform4fv(batchShaderProgram.getUniformLocation("clipRectList"), this.#batchClipRectData, 0, this.#batchClipRectCount * 4);
+		this.uploadBatchUniforms();
 
 		// 텍스처 묶기. (상태 캐시가 이미 묶였다고 기억하는 유닛은 건너뛴다, 1 번 유닛은 셰이더 섞기의 떠 온 아래와 같이 쓴다)
 		const batchTextureList = this.#batchTextureList;
