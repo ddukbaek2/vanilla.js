@@ -26347,10 +26347,11 @@ var DevTools = class extends Object2 {
     const touchY = touchPosition.y;
     if (isTouchPressed) {
       this.handlePress(touchX, touchY);
-    } else if (isTouchMoved) {
-      this.handleMove(touchX, touchY);
-    } else if (isTouchReleased) {
+    }
+    if (isTouchReleased) {
       this.handleRelease(touchX, touchY);
+    } else if (isTouchMoved && !isTouchPressed) {
+      this.handleMove(touchX, touchY);
     }
   }
   startResize(mode, touchX, touchY) {
