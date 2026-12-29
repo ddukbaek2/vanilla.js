@@ -231,9 +231,20 @@ try {
 
 	// 지울 것이 없을 때의 안내. (레이어를 가리지 않는 종류뿐이면 그 까닭까지)
 	const pressUnfit = async () => {
-		await page.evaluate(() => document.querySelectorAll(".toast").forEach((element) => element.remove()));
+		// 알림은 몇 초 뒤에 사라진다. 느린 기계에서도 놓치지 않게 뜨는 순간에 적는다.
+		await page.evaluate(() => {
+			document.querySelectorAll(".toast").forEach((element) => element.remove());
+			window.toastText = null;
+			new MutationObserver((recordList, observer) => {
+				const toast = document.querySelector(".toast");
+				if (toast !== null) {
+					window.toastText = toast.textContent;
+					observer.disconnect();
+				}
+			}).observe(document.querySelector(".toastList"), { childList: true });
+		});
 		await execute(page, "clearUnfitFoliage", "foliage");
-		return page.evaluate(() => document.querySelector(".toast").textContent);
+		return page.evaluate(() => window.toastText);
 	};
 	check((await pressUnfit()).startsWith("Everything meets"), "모두 맞는다");
 	await page.evaluate(() => {

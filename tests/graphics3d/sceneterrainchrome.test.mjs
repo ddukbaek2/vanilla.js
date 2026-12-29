@@ -137,7 +137,10 @@ try {
 	await page.keyboard.down("Shift");
 	await stroke(page, [[0.5, 0.5]]);
 	await page.keyboard.up("Shift");
-	checkNear((await readBrush(page)).levelHeight, raised.center, 0.3, "Shift 와 클릭으로 높이를 집는다");
+	// 언덕의 높이와 가파르기는 누른 시간만큼이라 기계마다 다르다. 그 점이 닿는 땅의 높이와 견준다.
+	const pickedPosition = await page.evaluate((x, y) => window.sceneViewer.getViewport().readDropPosition(x, y, { bounds: null }), ...await readPoint(page, 0.5, 0.5));
+	check(pickedPosition[1] > 0.2, "언덕을 집었다");
+	checkNear((await readBrush(page)).levelHeight, pickedPosition[1], 0.02, "Shift 와 클릭으로 높이를 집는다");
 	checkEqual(await readUndoLabel(page), "terrainSculpt", "높이 집기는 되돌리기에 남지 않는다");
 	const leveledBefore = await readTerrain(page, "terrain");
 	await stroke(page, [[0.62, 0.55], [0.63, 0.55]], 700);
@@ -216,9 +219,13 @@ try {
 	await settle(page);
 	data = await readData(page);
 	const sphere = data.objects.find((object) => object.name === "sphere");
-	const ground = await page.evaluate((x, z) => window.sceneViewer.getDocument().readTerrainData("terrain").readHeight(x, z), sphere.position[0] + 32, sphere.position[2] + 24);
+	const [ground, slope] = await page.evaluate((x, z) => {
+		const terrainData = window.sceneViewer.getDocument().readTerrainData("terrain");
+		const readSlope = (moveX, moveZ) => Math.abs(terrainData.readHeight(x + moveX, z + moveZ) - terrainData.readHeight(x - moveX, z - moveZ));
+		return [terrainData.readHeight(x, z), readSlope(0.5, 0) + readSlope(0, 0.5)];
+	}, sphere.position[0] + 32, sphere.position[2] + 24);
 	check(ground > 0.2, "언덕 위에 놓았다");
-	checkNear(sphere.position[1], ground + 0.5, 0.2, "도형이 땅에 붙는다");
+	checkNear(sphere.position[1], ground + 0.5 * (1 + slope), 0.2, "도형이 땅에 붙는다"); // 도형의 상자가 비탈에 닿아 놓이므로 가파른 만큼 더 뜬다.
 	checkEqual(await readToolName(page) !== "terrain", true, "다른 것을 고르면 앞의 도구로 돌아간다");
 
 	// 저장한 파일로 다시 열기.

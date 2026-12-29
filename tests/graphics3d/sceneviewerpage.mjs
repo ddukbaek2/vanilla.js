@@ -53,7 +53,7 @@ export async function startViewer(virtualFileTable = {}) {
 	];
 	const executablePath = chromePathList.find((chromePath) => fs.existsSync(chromePath));
 	check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
-	const browser = await launchBrowser(puppeteer, { executablePath, headless: true, args: ["--mute-audio"] });
+	const browser = await launchBrowser(puppeteer, { executablePath, headless: true, args: ["--mute-audio"], protocolTimeout: 540000 }); // GPU 가 없는 기계는 한 걸음이 기본 제한(3 분)을 넘을 수 있다.
 	const pageErrorList = [];
 
 	//==============================================================================

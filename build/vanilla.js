@@ -20127,7 +20127,7 @@ var CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS = 17672688e5;
 var GPU_THROUGHPUT_WARMUP_FRAME_COUNT = 10;
 var GPU_THROUGHPUT_CHUNK_FRAME_COUNT = 30;
 var PageEvent = System51.Object.freeze({ hidden: "hidden", visible: "visible", blurred: "blurred", focused: "focused", pointerDown: "pointerDown", pointerLocked: "pointerLocked", pointerUnlocked: "pointerUnlocked", fullscreenEntered: "fullscreenEntered", fullscreenExited: "fullscreenExited", userChanged: "userChanged" });
-var WindowMode = System51.Object.freeze({ windowed: "windowed", fullscreen: "fullscreen" });
+var WindowMode = System51.Object.freeze({ windowed: "windowed", fullscreen: "fullscreen", exclusiveFullscreen: "exclusiveFullscreen" });
 var GraphicContextEvent = System51.Object.freeze({ lost: "lost", restored: "restored" });
 var GraphicErrorKind = System51.Object.freeze({ shaderBuildFailed: "shaderBuildFailed" });
 var EngineConfiguration = class extends Object2 {
@@ -21157,7 +21157,7 @@ var Engine = class extends Object2 {
       return;
     }
     const document2 = System51.document;
-    if (windowMode === WindowMode.fullscreen) {
+    if (windowMode === WindowMode.fullscreen || windowMode === WindowMode.exclusiveFullscreen) {
       if (this.#readFullscreen()) {
         return;
       }
@@ -21196,6 +21196,13 @@ var Engine = class extends Object2 {
   }
   getWindowMode() {
     return this.#isFullscreen ? WindowMode.fullscreen : WindowMode.windowed;
+  }
+  setExclusiveFullscreen(monitorMode = null) {
+    this.setWindowMode(WindowMode.fullscreen);
+    return false;
+  }
+  readMonitorModeList() {
+    return [];
   }
   setWindowSize(width, height) {
     return false;

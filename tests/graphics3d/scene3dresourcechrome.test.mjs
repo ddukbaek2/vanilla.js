@@ -123,11 +123,15 @@ async function installHelpers(encodedFileTable) {
 	window.helpers = helpers;
 }
 
-const browser = await launchBrowser(puppeteer, { executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true, args: ["--mute-audio", "--js-flags=--expose-gc"] });
+const browser = await launchBrowser(puppeteer, { executablePath: process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true, args: ["--mute-audio", "--js-flags=--expose-gc"] });
 const messageList = [];
 try {
 	const page = await browser.newPage();
-	page.on("console", (message) => messageList.push(message.text()));
+	page.on("console", (message) => {
+		if (!/GL Driver Message \(OpenGL, Performance/.test(message.text())) { // 소프트웨어 렌더러가 화소를 읽을 때마다 찍는 성능 힌트다. 엔진의 GL 오류가 아니다.
+			messageList.push(message.text());
+		}
+	});
 	page.on("pageerror", (error) => messageList.push("pageerror " + error.message));
 	await gotoPage(page, "http://127.0.0.1:" + server.address().port + "/");
 	await page.evaluate(installHelpers, Object.fromEntries(Object.entries(fileTable).map(([name, bytes]) => [name, Buffer.from(bytes).toString("base64")])));

@@ -151,6 +151,7 @@ try {
 	const fittedCamera = (await readData(page)).cameras[0];
 	check(fittedCamera.fit !== undefined && fittedCamera.fit.margin === 1.15 && fittedCamera.fit.object === "character", "모델에 맞추기는 저절로 맞추는 카메라로 적는다: " + JSON.stringify(fittedCamera));
 	await execute(page, "resetScene");
+	await waitForData(page, (data) => data.cameras[0].fit === undefined); // 씬을 다시 여는 일이라 명령보다 늦게 끝난다.
 	check((await downloadSceneText(page)).text === saved.text, "처음 값으로 되돌린다");
 
 	//==============================================================================

@@ -356,6 +356,7 @@ engine.run(new Scene());
 - On the web the whole document is made fullscreen with the Fullscreen API. The browser accepts it only when called inside a user input (click, key) handler. Called anywhere else it is rejected and nothing changes, and the engine does not retry.
 - Returning to the window (`WindowMode.windowed`) does not need user input. The user can also leave with Esc.
 - The browser's own fullscreen (F11) cannot be known by the page, so it is treated as a window.
+- Browsers have no exclusive fullscreen (`WindowMode.exclusiveFullscreen`, `setExclusiveFullscreen(mode)`), which changes the resolution and refresh rate of the monitor. On the web the call becomes borderless fullscreen and `setExclusiveFullscreen` returns `false`. `readMonitorModeList()`, the list of modes to choose from, is also empty on the web, so leave that item out of the settings screen when it is empty. On the desktop of vanilla-engine the same API really changes the resolution.
 - When it really changes, the page events `PageEvent.fullscreenEntered` and `PageEvent.fullscreenExited` are received with `addPageEventListener`.
 
 ```javascript

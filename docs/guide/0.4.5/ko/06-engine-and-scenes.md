@@ -356,6 +356,7 @@ engine.run(new Scene());
 - 웹은 Fullscreen API 로 문서 전체를 전체 화면으로 만듭니다. 브라우저는 사용자 입력(누름, 키) 처리기 안에서 부른 것만 받습니다. 그 밖에서 부르면 거절되고 아무것도 바뀌지 않으며, 엔진은 다시 시도하지 않습니다.
 - 창으로 돌아오는 것(`WindowMode.windowed`)은 사용자 입력이 없어도 됩니다. 사용자는 Esc 로도 나옵니다.
 - 브라우저 자체의 전체 화면(F11)은 페이지가 알 수 없어 창으로 봅니다.
+- 모니터의 해상도와 주사율을 바꾸는 배타 전체 화면(`WindowMode.exclusiveFullscreen`, `setExclusiveFullscreen(해상도)`)은 브라우저에 없습니다. 웹에서 부르면 경계 없는 전체 화면이 되고 `setExclusiveFullscreen` 은 `false` 를 돌려줍니다. 고를 수 있는 해상도의 목록 `readMonitorModeList()` 도 웹에서는 비어 있으니, 비어 있으면 설정 화면에서 그 항목을 빼면 됩니다. vanilla-engine 의 데스크탑에서는 같은 API 가 실제로 해상도를 바꿉니다.
 - 실제로 바뀌면 `PageEvent.fullscreenEntered`, `PageEvent.fullscreenExited` 페이지 이벤트를 `addPageEventListener` 로 받습니다.
 
 ```javascript
