@@ -377,7 +377,7 @@ export class Engine extends Object {
 		this.#appliedLodBiasQualityChangeSerial = -1;
 
 		this.#statisticsTextRect = Rect.zero();
-		this.#version = Version.create(0, 4, 4);
+		this.#version = Version.create(0, 4, 5);
 		this.#frameCaptureRequests = new System.Map();
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];

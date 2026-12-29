@@ -232,9 +232,9 @@ node tools/project.cjs stage --source build/web --destination ../deploy/mygame -
 | 그림자 깊이를 직접 그리는 코드 | `ShadowMap.updateLightMatrix` 와 `ShadowAtlas.updateLights` 를 `beginRender` 앞에서 부릅니다. 받는 쪽은 `beginRender` 를 부른 때의 빛으로 읽습니다 |
 | `decodeGlbImage` 가 준 그림을 `ImageBitmap` 만 받는 API 에 넘기기 | 사파리에서는 알파가 있는 그림을 `HTMLImageElement` 로 줍니다. `createTexture` 에 넘기는 코드는 그대로 됩니다 |
 
-지금은 그대로 돌지만 다음 판을 위해 바꿔 둘 것입니다.
+지금은 그대로 돌지만 앞으로의 판을 위해 바꿔 둘 것입니다.
 
-- PBR 재질의 이름이 `Material` 에서 `LitMaterial` 로 바뀌었습니다. 이 판에서는 두 이름이 같은 클래스입니다. 다음 판부터 `Material` 은 모든 재질의 바탕(지금의 `MaterialBase`) 이름이 되므로, PBR 재질을 짓는 코드는 `LitMaterial` 로 바꿉니다.
+- PBR 재질의 이름이 `Material` 에서 `LitMaterial` 로 바뀌었습니다. 이 판에서는 두 이름이 같은 클래스입니다. 뒤의 판에서 `Material` 은 모든 재질의 바탕(지금의 `MaterialBase`) 이름이 되므로, PBR 재질을 짓는 코드는 `LitMaterial` 로 바꿉니다.
 - `MeshBuilder.readArrays` 와 GLB 읽기가 돌려주는 배열에 `outlineColorData`, `outlineUvData`, `outlineDepthData` 가 늘었습니다. 배열을 직접 짓던 코드는 그대로 됩니다.
 
 화면이 바르게 고쳐져 앞 판과 달라 보일 수 있는 곳도 있습니다.

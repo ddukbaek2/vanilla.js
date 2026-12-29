@@ -240,9 +240,9 @@ These are the things that need a fix to run, and the things that still run but m
 | Code that draws shadow depth directly | Call `ShadowMap.updateLightMatrix` and `ShadowAtlas.updateLights` before `beginRender`. The receiving side reads the light as of when `beginRender` was called |
 | Passing the image from `decodeGlbImage` to an API that accepts only `ImageBitmap` | In Safari, an image with alpha is returned as an `HTMLImageElement`. Code that passes it to `createTexture` still works as it is |
 
-The following still run as they are, but you should change them in preparation for the next version.
+The following still run as they are, but you should change them in preparation for later versions.
 
-- The name of the PBR material changed from `Material` to `LitMaterial`. In this version the two names are the same class. From the next version, `Material` becomes the name of the base of all materials (today's `MaterialBase`), so change code that creates PBR materials to `LitMaterial`.
+- The name of the PBR material changed from `Material` to `LitMaterial`. In this version the two names are the same class. In a later version, `Material` becomes the name of the base of all materials (today's `MaterialBase`), so change code that creates PBR materials to `LitMaterial`.
 - The arrays returned by `MeshBuilder.readArrays` and by GLB loading gained `outlineColorData`, `outlineUvData`, and `outlineDepthData`. Code that builds the arrays itself still works as it is.
 
 Some places are fixed to be correct and may look different from the previous version.
