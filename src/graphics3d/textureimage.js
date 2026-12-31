@@ -27,6 +27,9 @@ const IMAGE_MAGIC_LIST = [
 const PSD_MAGIC = [0x38, 0x42, 0x50, 0x53];
 const TGA_HEADER_SIZE = 18;
 const PSD_HEADER_SIZE = 26;
+const PSD_BLOCK_MARK = 0x3842494d; // "8BIM".
+const PSD_BLOCK_MARK_64 = 0x38423634; // "8B64".
+const PSD_LAYER_16_KEY = 0x4c723136; // "Lr16".
 const MAXIMUM_SIZE = 30000; // 한 변의 한도. (PSD 의 한도)
 const RUN_LENGTH_MAXIMUM = 128; // RLE 한 덩어리의 화소 수.
 const MATTE_TOLERANCE = 2; // 흰색을 섞을 때의 반올림 차이.
@@ -232,8 +235,7 @@ function decodePsd(bytes) {
 		if ((section === 0 && mode === 2 && size !== 768) || cursor + 4 + size + 2 > bytes.length) {
 			return null;
 		}
-		// 레이어의 수가 음수면 색 다음의 채널이 합친 그림의 투명도다.
-		hasTransparency = section === 2 && size >= 6 && view.getUint32(cursor + 4) >= 2 && view.getInt16(cursor + 8) < 0;
+		hasTransparency = section === 2 && hasPsdTransparency(view, cursor + 4, cursor + 4 + size);
 		cursor += 4 + size;
 	}
 	const compression = view.getUint16(cursor);
@@ -263,6 +265,31 @@ function decodePsd(bytes) {
 		pixels[offset + 3] = alpha;
 	}
 	return { width: width, height: height, pixels: pixels };
+}
+
+//==============================================================================
+// 색 다음의 채널이 합친 그림의 투명도인지. (레이어의 수가 음수면 그렇다, 16 비트 파일은 레이어를 뒤의 Lr16 칸에 적는다)
+//==============================================================================
+function hasPsdTransparency(view, start, end) {
+	if (start + 6 > end) {
+		return false;
+	}
+	const layerSize = view.getUint32(start);
+	if (layerSize >= 2) {
+		return view.getInt16(start + 4) < 0;
+	}
+	let cursor = start + 4 + layerSize;
+	if (cursor + 4 > end) {
+		return false;
+	}
+	cursor += 4 + view.getUint32(cursor); // 전체 마스크.
+	while (cursor + 14 <= end && (view.getUint32(cursor) === PSD_BLOCK_MARK || view.getUint32(cursor) === PSD_BLOCK_MARK_64)) {
+		if (view.getUint32(cursor + 4) === PSD_LAYER_16_KEY) {
+			return view.getInt16(cursor + 12) < 0;
+		}
+		cursor += 12 + System.Math.ceil(view.getUint32(cursor + 8) / 4) * 4;
+	}
+	return false;
 }
 
 //==============================================================================

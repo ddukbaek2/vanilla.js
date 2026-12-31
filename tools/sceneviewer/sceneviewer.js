@@ -2072,6 +2072,9 @@ class SceneViewer {
 			if (this.#document.getMissingFileList().length > 0) {
 				this.#toast(readViewerText("missingFiles", [this.#document.getMissingFileList().map(readFileName).slice(0, 3).join(", ")]), { action: { text: readViewerText("findFiles"), click: () => this.executeCommand("findMissingFiles") } });
 			}
+			if (this.#document.getUnreadSectionList().length > 0) {
+				this.#toast(readViewerText("unreadSections", [this.#document.getUnreadSectionList().slice(0, 3).join(", ")]));
+			}
 			return true;
 		}
 		catch (error) {

@@ -56,6 +56,7 @@ export class SceneDocument {
 	/** @private @type { object | null } */ #source; // { key, name, readFile }.
 	/** @private @type { Map<string, Uint8Array> } */ #fileTable; // 경로 → 바이트.
 	/** @private @type { Set<string> } */ #missingFileSet;
+	/** @private @type { Array<string> } */ #unreadSectionList;
 	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
 	/** @private @type { Set<string> } */ #madeFileSet; // 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
 	/** @private @type { WeakMap<Uint8Array, object> } */ #prefabCache; // 바이트 → { path, prefab }.
@@ -97,6 +98,7 @@ export class SceneDocument {
 		this.#source = null;
 		this.#fileTable = new System.Map();
 		this.#missingFileSet = new System.Set();
+		this.#unreadSectionList = [];
 		this.#linkedFileSet = new System.Set();
 		this.#madeFileSet = new System.Set();
 		this.#prefabCache = new System.WeakMap();
@@ -198,6 +200,11 @@ export class SceneDocument {
 			scene.destroy();
 			return false;
 		}
+		const unreadSectionList = readList(projectedData, "objects").map((object) => object.name).filter((name) => !scene.findObject(name).isStreamedIn());
+		if (isStrict && unreadSectionList.length > 0) {
+			scene.destroy();
+			throw new System.Error(unreadSectionList.join(", "));
+		}
 		const previousScene = this.#scene;
 		this.#scene = scene;
 		if (previousScene !== null) {
@@ -209,6 +216,7 @@ export class SceneDocument {
 		this.#appliedData = projectedData;
 		this.#fileTable = fileTable;
 		this.#missingFileSet = missingFileSet;
+		this.#unreadSectionList = unreadSectionList;
 		this.#linkedFileSet = linkedFileSet;
 		this.#madeFileSet = new System.Set();
 		this.#projectionCache = new System.WeakMap();
@@ -257,6 +265,10 @@ export class SceneDocument {
 
 	getMissingFileList() {
 		return System.Array.from(this.#missingFileSet);
+	}
+
+	getUnreadSectionList() {
+		return this.#unreadSectionList; // 연 때에 안쪽을 읽지 못한 나눠 읽기의 물체.
 	}
 
 	getLinkedFileList() {

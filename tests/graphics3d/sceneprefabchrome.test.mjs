@@ -7,7 +7,7 @@
 // - 5. 태그와 사용자 데이터.
 // - 6. 저장해 다시 열기, 프리팹 파일만 놓아 갈아 끼우기, 없는 파일, 애셋 칸에 놓아 들이기.
 // - 7. 여럿을 한꺼번에: 이름과 차례와 부모와 지우기가 엔진의 씬에도 그대로 옮겨진다.
-// - 8. 나눠 읽기: 멀리 놓은 것도 모두 읽어 두고, 켜면 상자를 든 것에 맞추고, 풀면 칸이 빠진다.
+// - 8. 나눠 읽기: 멀리 놓은 것도 모두 읽어 두고, 켜면 상자를 든 것에 맞추고, 풀면 칸이 빠진다. 읽지 못한 먼 구역은 알린다.
 //==============================================================================
 import { check, checkEqual, finish } from "../testcheck.mjs";
 import {
@@ -381,6 +381,17 @@ try {
 	await settle(page);
 	check((await readData(page)).objects.every((object) => object.streaming === undefined && object.prefab === undefined), "풀면 나눠 읽기 칸이 빠진다");
 	await checkEngine(page, "나눠 읽기 풀기");
+	const brokenPage = await openViewer("?lang=en", { isErrorExpected: true });
+	await settle(brokenPage);
+	await dropFiles(brokenPage, [
+		["town.scene3d.json", { text: JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "floor", mesh: { type: "box" } }, { name: "far town", prefab: "tower.scene3d.json", position: [500, 0, 0], streaming: { loadDistance: 20 } }] }) }],
+		["tower.scene3d.json", { text: JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "tower", model: "tower.glb" }] }) }],
+		["tower.glb", { text: "this is not a model" }],
+	]);
+	await waitForData(brokenPage, (data) => data.objects.some((object) => object.name === "far town"));
+	await settle(brokenPage);
+	check((await readToasts(brokenPage)).includes("could not be read: far town"), "읽지 못한 먼 구역을 알린다");
+	checkEqual((await readData(brokenPage)).objects[1].prefab, "tower.scene3d.json", "읽지 못한 구역도 문서에는 그대로 남는다");
 	checkEqual(readErrors(), "", "페이지 오류");
 }
 finally {

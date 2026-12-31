@@ -62,7 +62,7 @@ for (const [name, file, expected] of [
 //==============================================================================
 // PSD.
 //==============================================================================
-const createPsd = ({ version = 1, channelCount, width, height, depth = 8, mode = 3, colorData = [], layerCount = 0, compression = 0, body }) => {
+const createPsd = ({ version = 1, channelCount, width, height, depth = 8, mode = 3, colorData = [], layerCount = 0, blockData = null, compression = 0, body }) => {
 	const head = Buffer.alloc(26);
 	head.write("8BPS");
 	head.writeUInt16BE(version, 4);
@@ -73,6 +73,13 @@ const createPsd = ({ version = 1, channelCount, width, height, depth = 8, mode =
 	head.writeUInt16BE(mode, 24);
 	const colorSize = Buffer.alloc(4);
 	colorSize.writeUInt32BE(colorData.length);
+	if (blockData !== null) {
+		// 레이어 정보와 전체 마스크를 비우고 뒤의 칸에 적은 파일.
+		const layerData = Buffer.concat([Buffer.alloc(8), Buffer.from(blockData, "latin1")]);
+		const middle = Buffer.alloc(8);
+		middle.writeUInt32BE(layerData.length, 4);
+		return new Uint8Array(Buffer.concat([head, colorSize, Buffer.from(colorData), middle, layerData, Buffer.from([0, compression]), Buffer.from(body)]));
+	}
 	const rest = Buffer.alloc(4 + 3 + 4 + 8 + 2);
 	rest.writeUInt32BE(3, 0); // 그림 정보. (세 바이트)
 	rest.writeUInt32BE(8, 7);
@@ -87,6 +94,8 @@ for (const [name, file, expected] of [
 	["알파 채널", { channelCount: 5, width: 2, height: 1, layerCount: 1, body: [1, 2, 3, 4, 5, 6, 128, 255, 9, 9] }, "2x1 1 3 5 128, 2 4 6 255"],
 	["투명도", { channelCount: 4, width: 3, height: 1, layerCount: -1, body: [255, 10, 255, 127, 20, 255, 200, 30, 255, 128, 255, 0] }, "3x1 255 0 145 128, 10 20 30 255, 255 255 255 0"],
 	["섞지 않은 투명도", { channelCount: 4, width: 2, height: 1, layerCount: -1, body: [10, 200, 20, 200, 30, 200, 128, 128] }, "2x1 10 20 30 128, 200 200 200 128"],
+	["16 비트의 투명도", { channelCount: 4, width: 2, height: 1, depth: 16, blockData: "8BIMPatt\0\0\0\x01\0\0\0\x008BIMLr16\0\0\0\x02\xff\xff\0\0", body: [255, 255, 10, 0, 127, 255, 20, 0, 200, 0, 30, 0, 128, 0, 255, 255] }, "2x1 255 0 145 128, 10 20 30 255"],
+	["16 비트의 알파 채널", { channelCount: 4, width: 2, height: 1, depth: 16, blockData: "8BIMLr16\0\0\0\x02\0\x01\0\0", body: [255, 255, 10, 0, 127, 255, 20, 0, 200, 0, 30, 0, 128, 0, 255, 255] }, "2x1 255 127 200 128, 10 20 30 255"],
 	["회색 16 비트", { channelCount: 1, width: 2, height: 1, depth: 16, mode: 1, body: [10, 255, 20, 1] }, "2x1 10 10 10, 20 20 20"],
 	["색인", { channelCount: 1, width: 2, height: 1, mode: 2, colorData: palette, body: [0, 200] }, "2x1 0 255 7, 200 55 7"],
 	["RLE", { channelCount: 3, width: 4, height: 2, compression: 1, body: [0, 2, 0, 5, 0, 3, 0, 2, 0, 2, 0, 2, 0xfd, 1, 3, 2, 3, 4, 5, 0x80, 0xfd, 6, 0xfd, 7, 0xfd, 8, 0xfd, 9] }, "4x2 1 6 8, 1 6 8, 1 6 8, 1 6 8, 2 7 9, 3 7 9, 4 7 9, 5 7 9"],

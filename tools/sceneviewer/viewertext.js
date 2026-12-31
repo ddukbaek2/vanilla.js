@@ -696,6 +696,7 @@ const VIEWER_TEXT_TABLE = {
 	overwrite: ["덮기", "Replace"],
 	chooseOtherFolder: ["다른 폴더 고르기", "Choose Another Folder"],
 	noSlot: ["이 씬에는 모델 슬롯이 없어 오브젝트 \"model\" 을 추가했습니다", "This scene has no model slot, so an object named \"model\" was added"],
+	unreadSections: ["안쪽을 읽지 못해 비어 있는 구역이 있습니다: {0}. 모델 파일이 깨졌거나 텍스처가 없는지 보세요.", "Some sections are empty because their contents could not be read: {0}. Check for a broken model or a missing texture."],
 	missingFiles: ["씬이 찾는 파일이 없습니다: {0}. 함께 끌어다 놓으세요.", "The scene needs files that are missing: {0}. Drop them here."],
 	missingCount: ["없는 파일 {0}개", "{0} missing files"],
 	findFiles: ["파일 찾기", "Find Files"],

@@ -7106,6 +7106,9 @@
   var PSD_MAGIC = [56, 66, 80, 83];
   var TGA_HEADER_SIZE = 18;
   var PSD_HEADER_SIZE = 26;
+  var PSD_BLOCK_MARK = 943868237;
+  var PSD_BLOCK_MARK_64 = 943863348;
+  var PSD_LAYER_16_KEY = 1282552118;
   var MAXIMUM_SIZE = 3e4;
   var RUN_LENGTH_MAXIMUM = 128;
   var MATTE_TOLERANCE = 2;
@@ -7271,7 +7274,7 @@
       if (section === 0 && mode === 2 && size !== 768 || cursor + 4 + size + 2 > bytes.length) {
         return null;
       }
-      hasTransparency = section === 2 && size >= 6 && view.getUint32(cursor + 4) >= 2 && view.getInt16(cursor + 8) < 0;
+      hasTransparency = section === 2 && hasPsdTransparency(view, cursor + 4, cursor + 4 + size);
       cursor += 4 + size;
     }
     const compression = view.getUint16(cursor);
@@ -7301,6 +7304,28 @@
     return { width, height, pixels };
   }
   __name(decodePsd, "decodePsd");
+  function hasPsdTransparency(view, start, end) {
+    if (start + 6 > end) {
+      return false;
+    }
+    const layerSize = view.getUint32(start);
+    if (layerSize >= 2) {
+      return view.getInt16(start + 4) < 0;
+    }
+    let cursor = start + 4 + layerSize;
+    if (cursor + 4 > end) {
+      return false;
+    }
+    cursor += 4 + view.getUint32(cursor);
+    while (cursor + 14 <= end && (view.getUint32(cursor) === PSD_BLOCK_MARK || view.getUint32(cursor) === PSD_BLOCK_MARK_64)) {
+      if (view.getUint32(cursor + 4) === PSD_LAYER_16_KEY) {
+        return view.getInt16(cursor + 12) < 0;
+      }
+      cursor += 12 + System15.Math.ceil(view.getUint32(cursor + 8) / 4) * 4;
+    }
+    return false;
+  }
+  __name(hasPsdTransparency, "hasPsdTransparency");
   function isWhiteMatted(colorPlaneList, alphaPlane, sampleSize) {
     for (const plane of colorPlaneList) {
       for (let index = 0; index < plane.length; index += sampleSize) {
@@ -31254,6 +31279,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     overwrite: ["\uB36E\uAE30", "Replace"],
     chooseOtherFolder: ["\uB2E4\uB978 \uD3F4\uB354 \uACE0\uB974\uAE30", "Choose Another Folder"],
     noSlot: ['\uC774 \uC52C\uC5D0\uB294 \uBAA8\uB378 \uC2AC\uB86F\uC774 \uC5C6\uC5B4 \uC624\uBE0C\uC81D\uD2B8 "model" \uC744 \uCD94\uAC00\uD588\uC2B5\uB2C8\uB2E4', 'This scene has no model slot, so an object named "model" was added'],
+    unreadSections: ["\uC548\uCABD\uC744 \uC77D\uC9C0 \uBABB\uD574 \uBE44\uC5B4 \uC788\uB294 \uAD6C\uC5ED\uC774 \uC788\uC2B5\uB2C8\uB2E4: {0}. \uBAA8\uB378 \uD30C\uC77C\uC774 \uAE68\uC84C\uAC70\uB098 \uD14D\uC2A4\uCC98\uAC00 \uC5C6\uB294\uC9C0 \uBCF4\uC138\uC694.", "Some sections are empty because their contents could not be read: {0}. Check for a broken model or a missing texture."],
     missingFiles: ["\uC52C\uC774 \uCC3E\uB294 \uD30C\uC77C\uC774 \uC5C6\uC2B5\uB2C8\uB2E4: {0}. \uD568\uAED8 \uB04C\uC5B4\uB2E4 \uB193\uC73C\uC138\uC694.", "The scene needs files that are missing: {0}. Drop them here."],
     missingCount: ["\uC5C6\uB294 \uD30C\uC77C {0}\uAC1C", "{0} missing files"],
     findFiles: ["\uD30C\uC77C \uCC3E\uAE30", "Find Files"],
@@ -85554,6 +85580,8 @@ ${isLoop}`;
     // 경로 → 바이트.
     /** @private @type { Set<string> } */
     #missingFileSet;
+    /** @private @type { Array<string> } */
+    #unreadSectionList;
     /** @private @type { Set<string> } */
     #linkedFileSet;
     // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
@@ -85638,6 +85666,7 @@ ${isLoop}`;
       this.#source = null;
       this.#fileTable = new System116.Map();
       this.#missingFileSet = new System116.Set();
+      this.#unreadSectionList = [];
       this.#linkedFileSet = new System116.Set();
       this.#madeFileSet = new System116.Set();
       this.#prefabCache = new System116.WeakMap();
@@ -85733,6 +85762,11 @@ ${isLoop}`;
         scene.destroy();
         return false;
       }
+      const unreadSectionList = readList(projectedData, "objects").map((object) => object.name).filter((name) => !scene.findObject(name).isStreamedIn());
+      if (isStrict && unreadSectionList.length > 0) {
+        scene.destroy();
+        throw new System116.Error(unreadSectionList.join(", "));
+      }
       const previousScene = this.#scene;
       this.#scene = scene;
       if (previousScene !== null) {
@@ -85744,6 +85778,7 @@ ${isLoop}`;
       this.#appliedData = projectedData;
       this.#fileTable = fileTable;
       this.#missingFileSet = missingFileSet;
+      this.#unreadSectionList = unreadSectionList;
       this.#linkedFileSet = linkedFileSet;
       this.#madeFileSet = new System116.Set();
       this.#projectionCache = new System116.WeakMap();
@@ -85785,6 +85820,9 @@ ${isLoop}`;
     }
     getMissingFileList() {
       return System116.Array.from(this.#missingFileSet);
+    }
+    getUnreadSectionList() {
+      return this.#unreadSectionList;
     }
     getLinkedFileList() {
       return System116.Array.from(this.#linkedFileSet);
@@ -118157,6 +118195,9 @@ void main() {
         this.#showReady();
         if (this.#document.getMissingFileList().length > 0) {
           this.#toast(readViewerText("missingFiles", [this.#document.getMissingFileList().map(readFileName).slice(0, 3).join(", ")]), { action: { text: readViewerText("findFiles"), click: /* @__PURE__ */ __name(() => this.executeCommand("findMissingFiles"), "click") } });
+        }
+        if (this.#document.getUnreadSectionList().length > 0) {
+          this.#toast(readViewerText("unreadSections", [this.#document.getUnreadSectionList().slice(0, 3).join(", ")]));
         }
         return true;
       } catch (error) {
