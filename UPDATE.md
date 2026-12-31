@@ -16,6 +16,12 @@
   - 씬 에디터의 인스펙터에서 스태틱과 설정을 고치고, 굽기 자료를 저장하고, tools/lightbaker.mjs 로 구운 파일을 불러와 건다.
 - 인스턴스 버퍼(createInstanceBuffer)가 점광과 스포트라이트를 구역마다 고른다. Renderer3D.setInstanceBufferPointLightCellSize 로 구역의 크기를 정하면, 넓게 퍼진 버퍼 하나를 한 번에 그려도 등불마다 그 둘레를 비춘다. 정하지 않은 버퍼는 전처럼 버퍼 전체가 빛 8 개까지 받는다.
 - 풀 밀도가 품질 단계를 따른다. 품질 항목 foliageDensityScale 을 더했고, 낮음 단계에서는 밀도 배율을 받는 종류(isDensityScaled)를 반만 그린다. 다른 단계와 받지 않는 종류는 전과 같다. Engine.setFoliageDensityScale 을 부르면 게임이 정한 값을 쓰고, Engine.setQualityFollowing 으로 다시 단계에 맡긴다.
+- 길 찾기 무리의 에이전트가 길을 비켜 준다. NavigationAgent3D.setYieldEnabled 를 켜면, 좁은 복도에 멈춰 선 에이전트가 막힌 에이전트에게 넓은 데로 비켜 섰다가 지나간 뒤 있던 자리로 돌아온다. isYielding 으로 비키는 중인지 안다. 처음은 꺼져 있다.
+
+## 나아진 것
+
+- 길 찾기 무리에서 밀려난 에이전트가 타일이 만나는 자리로 되돌아가 빙 돌던 것을 고쳤다. 다음다음 꺾이는 점이 바로 보이면 곧게 간다. 비용이 비싼 구역은 전처럼 돌아간다.
+
 
 # 0.4.5 (2026-12-29)
 

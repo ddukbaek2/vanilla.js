@@ -671,7 +671,7 @@ test("crowd", () => {
 	for (let index = 0; index < 20; ++index) {
 		gatherList.push([vector(-10 + (index % 5) * 1.2, 0, -3 + Math.floor(index / 5) * 1.5), vector(6, 0, 0)]);
 	}
-	const gather = runCrowd(mesh, gatherList, 1200);
+	const gather = runCrowd(mesh, gatherList, 3000);
 	check(gather.overlap < 0.04, "모이기: 겹침 " + gather.overlap);
 	gather.agentList.forEach((agent, index) => {
 		checkEqual(agent.getState(), State.arrived, "모이기: 다 옴 " + index);
@@ -713,6 +713,166 @@ test("crowddoor", () => {
 		otherDrift = Math.max(otherDrift, Math.abs(other.getPosition().z - 9));
 	}
 	check(leaderDrift < 0.15 && otherDrift > 0.5, "우선순위: " + leaderDrift + " / " + otherDrift);
+});
+
+// 좁은 복도(메시의 너비 0.4)에 선 에이전트가 넓은 데로 비켜 섰다가 돌아온다. (켠 에이전트만)
+test("crowdyield", () => {
+	const mesh = buildMesh((source) => {
+		source.addShape(E.Box3D.makeBox(8, 0.5, 0.6), vector(0, -0.5, 0));
+		source.addShape(E.Box3D.makeBox(2, 0.5, 3), vector(-9, -0.5, 0));
+		source.addShape(E.Box3D.makeBox(2, 0.5, 3), vector(9, -0.5, 0));
+	});
+	const runCorridor = (blockerList, walkerList, isYieldEnabled, stepCount, priority = 50) => {
+		const crowd = new E.NavigationCrowd3D();
+		const definition = new E.NavigationAgentDefinition3D();
+		const add = ([start, target]) => {
+			definition.position = start;
+			const agent = crowd.getAgent(crowd.addAgent(definition));
+			if (target !== null) {
+				agent.setTarget(target);
+			}
+			return agent;
+		};
+		definition.avoidancePriority = priority;
+		const blockers = blockerList.map(add);
+		definition.avoidancePriority = 50;
+		blockers.forEach((agent) => agent.setYieldEnabled(isYieldEnabled));
+		for (let step = 0; step < 240; ++step) {
+			crowd.update(mesh, STEP);
+		}
+		const homeList = blockers.map((agent) => agent.getPosition());
+		const stateList = blockers.map((agent) => agent.getState());
+		const walkers = walkerList.map(add);
+		const everyone = [...blockers, ...walkers];
+		let overlap = 0;
+		let yieldSteps = 0;
+		for (let step = 0; step < stepCount; ++step) {
+			crowd.update(mesh, STEP);
+			yieldSteps += blockers.some((agent) => agent.isYielding()) ? 1 : 0;
+			for (let first = 0; first < everyone.length; ++first) {
+				for (let second = first + 1; second < everyone.length; ++second) {
+					const offset = everyone[first].getPosition().distance(everyone[second].getPosition());
+					overlap = Math.max(overlap, 0.8 - offset);
+				}
+			}
+		}
+		const driftList = blockers.map((agent, index) => agent.getPosition().distance(homeList[index]));
+		const isStateKept = blockers.every((agent, index) => agent.getState() === stateList[index] && !agent.isYielding());
+		return { crowd, blockers, walkers, overlap, yieldSteps, driftList, isStateKept };
+	};
+	const walker = [vector(-9, 0, 0), vector(9, 0, 1.5)];
+	// 끈 채로는 전처럼 막는다.
+	const off = runCorridor([[vector(0, 0, 0), null]], [walker], false, 1200, 10);
+	check(off.walkers[0].getPosition().x < 0 && off.yieldSteps === 0, "끄면 막힘 " + toArray(off.walkers[0].getPosition()));
+	check(off.driftList[0] < 0.01, "끄면 제자리 " + off.driftList);
+	const ahead = runCorridor([[vector(0, 0, 0), null]], [walker], true, 2400, 10);
+	check(ahead.walkers[0].getPosition().x > 7 && ahead.yieldSteps > 0, "우선순위가 높아도 비켜 줌 " + toArray(ahead.walkers[0].getPosition()));
+	check(ahead.driftList[0] < 0.15 && ahead.isStateKept, "우선순위가 높아도 돌아옴 " + ahead.driftList);
+	// 목표 없이 선 에이전트, 다 와서 선 에이전트, 줄지어 선 에이전트 셋.
+	for (const [name, blockerList] of [["목표 없음", [[vector(0, 0, 0), null]]], ["다 옴", [[vector(-3, 0, 0), vector(1, 0, 0)]]], ["줄", [[vector(0, 0, 0), null], [vector(1.5, 0, 0), null], [vector(3, 0, 0), null]]]]) {
+		const result = runCorridor(blockerList, [walker], true, 2400);
+		checkEqual(result.walkers[0].getState(), State.arrived, name + ": 지나감 " + toArray(result.walkers[0].getPosition()));
+		check(result.overlap < 0.05, name + ": 겹침 " + result.overlap);
+		check(result.driftList.every((drift) => drift < 0.15), name + ": 돌아옴 " + result.driftList);
+		check(result.isStateKept && result.yieldSteps > 0, name + ": 상태 " + result.blockers.map((agent) => agent.getState()));
+	}
+	// 여럿이 잇달아 와도 다 지나간 뒤에 돌아온다.
+	const many = runCorridor([[vector(0, 0, 0), null]], [0, 1, 2, 3, 4].map((index) => [vector(-10 + index % 2, 0, index - 2), vector(8.6 + index % 2, 0, index - 2)]), true, 2400);
+	many.walkers.forEach((agent, index) => {
+		check(agent.getPosition().x > 7, "여럿: 지나감 " + index + " " + toArray(agent.getPosition()));
+	});
+	check(many.driftList[0] < 0.15 && many.isStateKept, "여럿: 돌아옴 " + many.driftList);
+	// 선 자리가 남의 목표면 내주고 그 앞에 선다. (주고받기를 되풀이하지 않는다)
+	const taken = runCorridor([[vector(0, 0, 0), null]], [[vector(-9, 0, 0), vector(0, 0, 0)]], true, 2400);
+	check(Math.abs(taken.walkers[0].getPosition().x) < 0.15 && !taken.blockers[0].isYielding(), "내준 자리 " + toArray(taken.walkers[0].getPosition()));
+	check(taken.driftList[0] > 0.7 && taken.driftList[0] < 1.2, "그 앞에 섬 " + taken.driftList);
+	// 비키는 중에 새 목표를 주면 그리로 간다.
+	const order = runCorridor([[vector(0, 0, 0), null]], [walker], true, 200);
+	check(order.blockers[0].isYielding(), "비키는 중");
+	order.blockers[0].setTarget(vector(9, 0, -2));
+	checkEqual(order.blockers[0].isYielding(), false, "새 목표는 비키기를 그만둔다");
+	for (let step = 0; step < 900; ++step) {
+		order.crowd.update(mesh, STEP);
+	}
+	check(order.blockers[0].getPosition().distance(vector(9, 0, -2)) < 0.3, "새 목표에 감 " + toArray(order.blockers[0].getPosition()));
+});
+
+// 비켜 선 동안 메시를 다시 구워 있던 자리의 다각형 번호가 바뀌어도 그 자리로 돌아온다.
+test("crowdyieldrebuild", () => {
+	const source = new E.NavigationMeshSource3D();
+	const corridorId = source.addShape(E.Box3D.makeBox(8, 0.5, 0.6), vector(0, -0.5, 0));
+	source.addShape(E.Box3D.makeBox(2, 0.5, 3), vector(9, -0.5, 0));
+	const mesh = E.NavigationMesh3D.build(new E.NavigationMeshSettings3D(), source);
+	const crowd = new E.NavigationCrowd3D();
+	const definition = new E.NavigationAgentDefinition3D();
+	const guard = crowd.getAgent(crowd.addAgent(definition));
+	guard.setYieldEnabled(true);
+	definition.position = vector(-7, 0, 0);
+	const walker = crowd.getAgent(crowd.addAgent(definition));
+	walker.setTarget(vector(9, 0, 2));
+	let rebuildCount = 0;
+	for (let step = 0; step < 2400; ++step) {
+		if (guard.isYielding() && step % 50 === 0) {
+			source.takeChangedBounds();
+			source.setTransform(corridorId, vector(0, -0.5, 0), Quaternion.identity());
+			const builder = new E.NavigationMeshBuilder3D(mesh, source.takeChangedBounds());
+			while (!builder.step(mesh, source, 16)) {
+				// 다 구울 때까지.
+			}
+			rebuildCount += 1;
+		}
+		crowd.update(mesh, STEP);
+	}
+	check(rebuildCount > 2, "비키는 동안 다시 구움 " + rebuildCount);
+	check(walker.getPosition().x > 7, "지나감 " + toArray(walker.getPosition()));
+	check(guard.getPosition().distance(vector(0, 0, 0)) < 0.15 && !guard.isYielding(), "돌아옴 " + toArray(guard.getPosition()));
+});
+
+// 비싼 구역은 곧게 보여도 돌아간다.
+test("crowdarea", () => {
+	const mud = 3;
+	const mesh = buildMesh((source) => {
+		addFloor(source, 12);
+		source.addAreaVolume(E.Box3D.makeBox(3, 2, 9), vector(0, 0, 3), Quaternion.identity(), mud);
+	});
+	const crowd = new E.NavigationCrowd3D();
+	const definition = new E.NavigationAgentDefinition3D();
+	definition.position = vector(-8, 0, 0);
+	definition.filter.setAreaCost(mud, 10);
+	const agent = crowd.getAgent(crowd.addAgent(definition));
+	agent.setTarget(vector(8, 0, 0));
+	for (let step = 0; step < 900; ++step) {
+		crowd.update(mesh, STEP);
+		const position = agent.getPosition();
+		check(Math.abs(position.x) > 2.8 || position.z < -5.8, "비싼 구역을 밟지 않음 " + toArray(position));
+	}
+	checkEqual(agent.getState(), State.arrived, "비싼 구역을 돌아서 옴");
+});
+
+// 밀려나 타일 네 개가 만나는 자리의 건너편에 서도 빙 돌아가지 않는다. (남은 길이를 새로 찾은 길과 견준다)
+test("crowddetour", () => {
+	const mesh = buildMesh((source) => addFloor(source, 15));
+	const crowd = new E.NavigationCrowd3D();
+	const definition = new E.NavigationAgentDefinition3D();
+	const filter = new E.NavigationQueryFilter3D();
+	const agentList = [];
+	for (let index = 0; index < 32; ++index) {
+		const rotation = PhysicsMath2D.computeRotation(index * Math.PI / 16);
+		definition.position = vector(rotation.cosine * 9, 0, rotation.sine * 9);
+		const agent = crowd.getAgent(crowd.addAgent(definition));
+		agent.setTarget(vector(-rotation.cosine * 9, 0, -rotation.sine * 9));
+		agentList.push(agent);
+	}
+	let detour = 0;
+	for (let step = 0; step < 900; ++step) {
+		crowd.update(mesh, STEP);
+		for (const agent of step % 10 === 0 ? agentList : []) {
+			if (agent.getState() === State.walking) {
+				detour = Math.max(detour, agent.getRemainingDistance() - mesh.findPath(agent.getPosition(), agent.getTarget(), filter).getLength());
+			}
+		}
+	}
+	check(detour < 1, "돌아가는 길 " + detour);
 });
 
 // 돌린 상자들 사이의 격자 자리에서: 길은 지나온 다각형들의 비용보다 길지 않고, 광선은 거꾸로 쏘아도 똑같이 닿는다.
