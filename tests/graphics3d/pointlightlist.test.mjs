@@ -148,7 +148,12 @@ for (const text of ["highp int readPointLightIndex(int slot)", "highp int indexP
 const twoAttributes = [{ name: "instancePlacement", size: 4 }, { name: "instanceTurn", size: 4 }, { name: "instanceTint", size: 4 }];
 const matrixChunk = "mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) { return objectMatrix; }";
 checkEqual(new InstanceLayout3D(twoAttributes, matrixChunk).getPointLightLocation(), 15, "행렬 조각을 단 꼴");
-checkEqual(new InstanceLayout3D(twoAttributes).getPointLightLocation(), -1, "사용자가 지은 꼴은 버퍼 전체가 같은 번호");
+checkEqual(new InstanceLayout3D(twoAttributes).getPointLightLocation(), -1, "행렬이 없는 꼴은 버퍼 전체가 같은 번호");
 checkEqual(new InstanceLayout3D([...twoAttributes, { name: "instanceExtra", size: 1 }], matrixChunk).getPointLightLocation(), -1, "마지막 자리를 쓰는 꼴");
 checkEqual(new InstanceLayout3D([...twoAttributes, { name: "instanceLineId", size: 1 }], matrixChunk).getPointLightLocation(), -1, "선 번호를 쓰는 꼴");
+const matrixAttribute = { name: "instanceMatrix", size: 16 };
+const lineAttributes = [matrixAttribute, { name: "instanceLineId", size: 1 }, { name: "instanceExtra", size: 1 }];
+checkEqual(new InstanceLayout3D([matrixAttribute]).getPointLightLocation(), 15, "행렬을 담은 꼴");
+checkEqual(new InstanceLayout3D(lineAttributes).getPointLightLocation(), 14, "선 번호와 사용자 어트리뷰트 하나");
+checkEqual(new InstanceLayout3D([...lineAttributes, { name: "instanceOther", size: 1 }]).getPointLightLocation(), -1, "빈 자리가 없는 꼴");
 finish("pointlightlist");
