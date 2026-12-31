@@ -228,7 +228,13 @@ export function unpackPrefab(data, name, prefab) {
 			innerList.push({ name: nameTable.get(innerName), parent: parent !== undefined ? nameTable.get(parent) : name, ...rest, ...lightmap });
 		}
 	}
+	const innerLightBaking = rootObject.lightBaking;
 	System.Object.assign(rootObject, isGroundObject(rootObject) ? omitNames(placedValues, ["rotation", "scale"]) : placedValues); // 지형과 뿌리기는 옮기기만 한다.
+	if (innerLightBaking !== undefined && placedValues.lightBaking !== undefined) {
+		// 놓은 물체에서 안으로 이어지는 것은 스태틱뿐이고, 안의 물체가 정한 것이 먼저다.
+		const { isStatic } = placedValues.lightBaking;
+		rootObject.lightBaking = { ...(isStatic !== undefined ? { isStatic: isStatic } : {}), ...innerLightBaking };
+	}
 	const nextData = { ...data, objects: objects.flatMap((object) => object === placedObject ? [rootObject, ...innerList] : [object]) };
 	if (materials.length > readList(data, "materials").length) {
 		nextData.materials = materials;

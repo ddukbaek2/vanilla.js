@@ -5,8 +5,8 @@ const System = globalThis;
 import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { Scene3D } from "../../src/graphics3d/scene3d.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
-import { isSameSceneValue, joinScenePath, parseSceneText, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
-import { mapFoliageLevels, readDifference, readFileTable, readList, readPrefabBytes, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
+import { isSameSceneValue, joinScenePath, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { mapFoliageLevels, readDifference, readFileTable, readList, readPrefabBytes, readSceneText, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
 
@@ -136,7 +136,7 @@ export class SceneDocument {
 	async open(source, isStrict = false, isSameScene = false) {
 		this.#openSerial += 1;
 		const serial = this.#openSerial;
-		const data = parseSceneText(source.jsonText);
+		const data = readSceneText(source.jsonText);
 		const missingFileSet = new System.Set();
 		if (isSameScene) {
 			this.#editedFileTable.forEach((entry, path) => this.getFileBytes(path)); // 붓으로 고친 것을 바이트로 남긴다.
@@ -1854,7 +1854,7 @@ function composeUnlitPath(path) {
 }
 
 function createUnlitPrefab(bytes) {
-	const data = parseSceneText(new System.TextDecoder().decode(bytes));
+	const data = readSceneText(new System.TextDecoder().decode(bytes));
 	const unlitData = { ...data, objects: readList(data, "objects").map(createUnlitObject), materials: [...readList(data, "materials").map(createUnlitMaterial), FOLLOWED_UNLIT_MATERIAL] };
 	return new System.TextEncoder().encode(writeSceneText(unlitData));
 }

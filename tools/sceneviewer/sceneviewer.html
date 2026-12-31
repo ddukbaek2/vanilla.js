@@ -30267,9 +30267,23 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     return fileTable;
   }
   __name(readWholeFileTable, "readWholeFileTable");
+  function readSceneText(jsonText) {
+    return dropNullValues(parseSceneText(jsonText));
+  }
+  __name(readSceneText, "readSceneText");
+  function dropNullValues(value) {
+    if (System47.Array.isArray(value)) {
+      return value.map(dropNullValues);
+    }
+    if (!isRecord2(value)) {
+      return value;
+    }
+    return System47.Object.fromEntries(System47.Object.entries(value).filter(([, entry]) => entry !== null).map(([name, entry]) => [name, name === "userData" ? entry : dropNullValues(entry)]));
+  }
+  __name(dropNullValues, "dropNullValues");
   function readPrefabBytes(bytes, path) {
     try {
-      return readScenePrefab(parseSceneText(new System47.TextDecoder().decode(bytes)), path);
+      return readScenePrefab(readSceneText(new System47.TextDecoder().decode(bytes)), path);
     } catch {
       return null;
     }
@@ -33420,7 +33434,12 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
         innerList.push({ name: nameTable.get(innerName), parent: parent !== void 0 ? nameTable.get(parent) : name, ...rest, ...lightmap });
       }
     }
+    const innerLightBaking = rootObject.lightBaking;
     System56.Object.assign(rootObject, isGroundObject(rootObject) ? omitNames(placedValues, ["rotation", "scale"]) : placedValues);
+    if (innerLightBaking !== void 0 && placedValues.lightBaking !== void 0) {
+      const { isStatic } = placedValues.lightBaking;
+      rootObject.lightBaking = { ...isStatic !== void 0 ? { isStatic } : {}, ...innerLightBaking };
+    }
     const nextData = { ...data, objects: objects.flatMap((object) => object === placedObject ? [rootObject, ...innerList] : [object]) };
     if (materials.length > readList(data, "materials").length) {
       nextData.materials = materials;
@@ -84873,7 +84892,7 @@ ${isLoop}`;
       }
       try {
         const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}|${isGiven(data.lightmapNames) ? System115.JSON.stringify(data.lightmapNames) : ""}` : "";
-        const isPartLeft = prefabKey === "" && record.partList.length > 0;
+        const isPartLeft = record.root === null && prefabKey === "" && record.partList.length > 0;
         const expansion = prefabKey !== record.prefabKey || isPartLeft ? await this.#expandPrefab(record, prefabKey, serial) : null;
         const source = nextSource !== null ? nextSource : record;
         const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;
@@ -85657,7 +85676,7 @@ ${isLoop}`;
     async open(source, isStrict = false, isSameScene = false) {
       this.#openSerial += 1;
       const serial = this.#openSerial;
-      const data = parseSceneText(source.jsonText);
+      const data = readSceneText(source.jsonText);
       const missingFileSet = new System116.Set();
       if (isSameScene) {
         this.#editedFileTable.forEach((entry, path) => this.getFileBytes(path));
@@ -87213,7 +87232,7 @@ ${isLoop}`;
   }
   __name(composeUnlitPath, "composeUnlitPath");
   function createUnlitPrefab(bytes) {
-    const data = parseSceneText(new System116.TextDecoder().decode(bytes));
+    const data = readSceneText(new System116.TextDecoder().decode(bytes));
     const unlitData = { ...data, objects: readList(data, "objects").map(createUnlitObject), materials: [...readList(data, "materials").map(createUnlitMaterial), FOLLOWED_UNLIT_MATERIAL] };
     return new System116.TextEncoder().encode(writeSceneText(unlitData));
   }
@@ -118098,7 +118117,7 @@ void main() {
         let slotName = null;
         let addedPath = null;
         if (this.#modelFile !== null) {
-          const data = parseSceneText(jsonText);
+          const data = readSceneText(jsonText);
           const slot = findSlot(data);
           if (slot === null || slot.model === void 0) {
             slotName = slot !== null ? slot.name : "model";
@@ -119109,7 +119128,7 @@ void main() {
       this.#modelFile = null;
       this.#isEditing = true;
       this.#leaveStart();
-      const data = parseSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
+      const data = readSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
       await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: /* @__PURE__ */ __name((path) => this.#readBundledFile(path), "readFile") }, new System163.Map(fileTable));
       this.#toolbarRebuild();
     }
@@ -119438,7 +119457,7 @@ void main() {
   __name(readStoredLayout, "readStoredLayout");
   function readSceneData(jsonText) {
     try {
-      return parseSceneText(jsonText);
+      return readSceneText(jsonText);
     } catch {
       return {};
     }

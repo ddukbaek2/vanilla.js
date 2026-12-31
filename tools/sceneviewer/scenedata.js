@@ -358,6 +358,27 @@ export function readWholeFileTable(data, readPrefab) {
 }
 
 //==============================================================================
+// 씬 파일의 글 읽기. (null 을 적은 칸은 적지 않은 것과 같아 뺀다, 게임의 자료인 userData 의 속은 그대로 둔다)
+//==============================================================================
+/**
+ * @param { string } jsonText - 씬 파일의 글.
+ * @returns { object } 문서. (씬 파일이 아니면 던진다)
+ */
+export function readSceneText(jsonText) {
+	return dropNullValues(parseSceneText(jsonText));
+}
+
+function dropNullValues(value) {
+	if (System.Array.isArray(value)) {
+		return value.map(dropNullValues);
+	}
+	if (!isRecord(value)) {
+		return value;
+	}
+	return System.Object.fromEntries(System.Object.entries(value).filter(([, entry]) => entry !== null).map(([name, entry]) => [name, name === "userData" ? entry : dropNullValues(entry)]));
+}
+
+//==============================================================================
 // 프리팹 파일 읽기. (엔진이 펼치는 꼴로, 재질은 "파일#이름", 경로는 씬에서 본 것)
 //==============================================================================
 /**
@@ -367,7 +388,7 @@ export function readWholeFileTable(data, readPrefab) {
  */
 export function readPrefabBytes(bytes, path) {
 	try {
-		return readScenePrefab(parseSceneText(new System.TextDecoder().decode(bytes)), path);
+		return readScenePrefab(readSceneText(new System.TextDecoder().decode(bytes)), path);
 	}
 	catch {
 		return null;

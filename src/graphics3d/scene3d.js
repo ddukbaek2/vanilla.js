@@ -4671,7 +4671,7 @@ export class Scene3D extends Object {
 			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
 			const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}|${isGiven(data.lightmapNames) ? System.JSON.stringify(data.lightmapNames) : ""}` : "";
 			// 프리팹을 잊은 뒤라 열쇠가 비었어도 안쪽이 남아 있으면 비운다.
-			const isPartLeft = prefabKey === "" && record.partList.length > 0;
+			const isPartLeft = record.root === null && prefabKey === "" && record.partList.length > 0;
 			const expansion = prefabKey !== record.prefabKey || isPartLeft ? await this.#expandPrefab(record, prefabKey, serial) : null;
 			const source = nextSource !== null ? nextSource : record;
 			const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;

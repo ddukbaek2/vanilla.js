@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, joinScenePath, MESH_PARAMETER_TABLE, parseSceneText, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, MESH_PARAMETER_TABLE, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { readSceneModelFormat } from "../../src/graphics3d/scene3dfbx.js";
 import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
@@ -11,7 +11,7 @@ import { AssetPanel } from "./assetpanel.js";
 import { HierarchyPanel } from "./hierarchypanel.js";
 import { InspectorPanel } from "./inspectorpanel.js";
 import { parseId, readCameraView, readPlacement, writePlacements, writeWorldCamera } from "./placement.js";
-import { isShapedObject, NameMaker, readList, readPrefabBytes, readValue, readWholeFileTable, SceneLayout, writeTransform, writeValue } from "./scenedata.js";
+import { isShapedObject, NameMaker, readList, readPrefabBytes, readSceneText, readValue, readWholeFileTable, SceneLayout, writeTransform, writeValue } from "./scenedata.js";
 import { composePrefabFileName, createPrefab, isPrefabLooped, readPrefabName, unpackPrefab } from "./prefabedits.js";
 import { SceneDocument, ViewMode } from "./scenedocument.js";
 import * as SceneEdits from "./sceneedits.js";
@@ -2031,7 +2031,7 @@ class SceneViewer {
 			let slotName = null;
 			let addedPath = null;
 			if (this.#modelFile !== null) {
-				const data = parseSceneText(jsonText);
+				const data = readSceneText(jsonText);
 				const slot = findSlot(data);
 				if (slot === null || slot.model === undefined) {
 					slotName = slot !== null ? slot.name : "model";
@@ -3108,7 +3108,7 @@ class SceneViewer {
 		this.#modelFile = null;
 		this.#isEditing = true;
 		this.#leaveStart();
-		const data = parseSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
+		const data = readSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
 		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: (path) => this.#readBundledFile(path) }, new System.Map(fileTable));
 		this.#toolbarRebuild();
 	}
@@ -3476,7 +3476,7 @@ function readStoredLayout() {
 //==============================================================================
 function readSceneData(jsonText) {
 	try {
-		return parseSceneText(jsonText);
+		return readSceneText(jsonText);
 	}
 	catch {
 		return {};
