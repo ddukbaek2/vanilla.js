@@ -14,6 +14,7 @@
   - 도형과 뼈대 없는 .glb 모형이 라이트맵을 받고, 뼈대나 모프가 있는 모형과 FBX 모형과 지형은 빛을 막고 튕기기만 한다. 뿌리기는 들지 않는다.
   - 굽는 설정(texelsPerUnit, sampleCount, bounceCount, lightProbes 같은 것)은 씬의 lightBaking 에 적고 Scene3D.setLightBakingSettings 로 고친다.
   - 씬 에디터의 인스펙터에서 스태틱과 설정을 고치고, 굽기 자료를 저장하고, tools/lightbaker.mjs 로 구운 파일을 불러와 건다.
+- 인스턴스 버퍼(createInstanceBuffer)가 점광과 스포트라이트를 구역마다 고른다. Renderer3D.setInstanceBufferPointLightCellSize 로 구역의 크기를 정하면, 넓게 퍼진 버퍼 하나를 한 번에 그려도 등불마다 그 둘레를 비춘다. 정하지 않은 버퍼는 전처럼 버퍼 전체가 빛 8 개까지 받는다.
 
 # 0.4.5 (2026-12-29)
 

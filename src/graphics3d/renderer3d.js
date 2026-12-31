@@ -102,6 +102,12 @@ const ASYNC_TEXTURE_BITMAP_OPTIONS = { premultiplyAlpha: "none", colorSpaceConve
 // 인스턴스 꼴마다 다른 번호를 주는 셈. (렌더러의 프로그램 캐시 열쇠, 머티리얼 번호는 MaterialBase 가 준다)
 let nextInstanceLayoutId = 1;
 
+// 인스턴스 버퍼의 구역을 다시 나눌 때마다 다른 번호를 주는 셈. (구역의 크기를 바꾸거나 껐다 켜도 앞의 번호와 겹치지 않는다)
+let nextInstancePointLightGeneration = 1;
+const INSTANCE_POINT_LIGHT_CELL_FLOAT_COUNT = 5; // 구역 하나의 수 개수. (구의 가운데 셋, 반지름, 인스턴스 수)
+const INSTANCE_POINT_LIGHT_CELL_LIMIT = 65535; // 축마다 원점에서 셀 구역 수의 한도. (넘는 자리는 끝 구역에 든다)
+const INSTANCE_POINT_LIGHT_CELL_STRIDE = 131072; // 구역 번호 셋을 수 하나에 담을 때 곱할 수. (17 비트씩 51 비트, double 이 정확히 담는다)
+
 // 셰이더 이름으로 쓸 수 있는 글자.
 const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -871,12 +877,7 @@ function readInstanceBounds(instanceLayout, data) {
 	if (instanceCount <= 0) {
 		return null;
 	}
-	let matrixOffset = 0;
-	for (const attribute of instanceLayout.getAttributes()) {
-		if (attribute.name === TOON_INSTANCE_MATRIX_NAME) {
-			matrixOffset = attribute.offset;
-		}
-	}
+	const matrixOffset = readInstanceMatrixOffset(instanceLayout);
 	const minimum = [System.Infinity, System.Infinity, System.Infinity];
 	const maximum = [-System.Infinity, -System.Infinity, -System.Infinity];
 	let scale = 0;
@@ -896,6 +897,119 @@ function readInstanceBounds(instanceLayout, data) {
 		radius = System.Math.max(radius, readHypot(data[offset + 12] - center[0], data[offset + 13] - center[1], data[offset + 14] - center[2]));
 	}
 	return { center: center, radius: radius, scale: scale };
+}
+
+
+//==============================================================================
+// 인스턴스 꼴에서 모형 행렬이 시작하는 자리. (행렬이 없으면 0)
+//==============================================================================
+/**
+ * @param { InstanceLayout3D } instanceLayout - 버퍼의 인스턴스 꼴.
+ * @returns { number } 수 단위의 자리.
+ */
+function readInstanceMatrixOffset(instanceLayout) {
+	const attribute = instanceLayout.getAttributes().find((entry) => entry.name === TOON_INSTANCE_MATRIX_NAME);
+	return attribute !== undefined ? attribute.offset : 0;
+}
+
+
+//==============================================================================
+// 점광을 고를 구역들을 버퍼에 맞추기. (Renderer3D.setInstanceBufferPointLightCellSize 를 부른 버퍼만, 그릴 때 부른다)
+// - 버퍼를 고쳤으면 인스턴스를 자리로 다시 나눈다. 구역의 차례는 처음 나온 인스턴스의 차례다.
+// - 구역의 구는 자리들을 두르고 모형이 닿는 거리를 더한 것이다. 버퍼 하나를 여러 모형(줄기와 잎)이 같이 쓰면 지금까지 그린 것 가운데 가장 큰 거리를 써서 같은 빛을 고른다.
+//==============================================================================
+/**
+ * @param { object } instanceBuffer - createInstanceBuffer 의 결과. (pointLightCells 의 cellSize 가 있는 것)
+ * @param { object } mesh - 그리는 모형.
+ * @private
+ */
+export function updateInstancePointLightCells(instanceBuffer, mesh) {
+	const cells = instanceBuffer.pointLightCells;
+	const center = mesh.boundingCenter;
+	const reach = System.Math.max(cells.reach, readHypot(center[0], center[1], center[2]) + mesh.boundingRadius);
+	const isMoved = cells.sourceGeneration !== instanceBuffer.generation;
+	if (!isMoved && reach === cells.reach) {
+		return;
+	}
+	if (isMoved) {
+		cells.sourceGeneration = instanceBuffer.generation;
+		writeInstancePointLightCells(cells, instanceBuffer);
+		cells.mapGeneration = nextInstancePointLightGeneration;
+		nextInstancePointLightGeneration += 1;
+	}
+	cells.reach = reach;
+	for (let index = 0; index < cells.count; ++index) {
+		const offset = index * INSTANCE_POINT_LIGHT_CELL_FLOAT_COUNT;
+		cells.values[offset + 3] = cells.placementValues[index * 2] + cells.placementValues[index * 2 + 1] * reach;
+	}
+	cells.generation = nextInstancePointLightGeneration;
+	nextInstancePointLightGeneration += 1;
+}
+
+//==============================================================================
+// 인스턴스를 자리로 나눠 구역마다의 가운데, 자리들의 반지름, 가장 큰 크기 적기.
+//==============================================================================
+/**
+ * @param { object } cells - 인스턴스 버퍼의 pointLightCells.
+ * @param { object } instanceBuffer - createInstanceBuffer 의 결과.
+ * @private
+ */
+function writeInstancePointLightCells(cells, instanceBuffer) {
+	const data = instanceBuffer.data;
+	const floatCount = instanceBuffer.layout.getFloatCount();
+	const matrixOffset = readInstanceMatrixOffset(instanceBuffer.layout);
+	const instanceCount = System.Math.floor(data.length / floatCount);
+	if (cells.instanceCells.length < instanceCount) {
+		cells.instanceCells = new System.Int32Array(instanceCount);
+	}
+	cells.instanceCount = instanceCount;
+	const instanceCells = cells.instanceCells;
+	const readCellIndex = (value) => {
+		return System.Math.max(-INSTANCE_POINT_LIGHT_CELL_LIMIT, System.Math.min(INSTANCE_POINT_LIGHT_CELL_LIMIT, System.Math.floor(value / cells.cellSize) || 0)) + INSTANCE_POINT_LIGHT_CELL_LIMIT;
+	};
+	const cellTable = new System.Map(); // 구역의 열쇠 → 구역 번호.
+	const boundsList = []; // 구역마다 { minimum, maximum, count, scale }.
+	for (let instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex) {
+		const offset = instanceIndex * floatCount + matrixOffset;
+		const key = (readCellIndex(data[offset + 12]) * INSTANCE_POINT_LIGHT_CELL_STRIDE + readCellIndex(data[offset + 13])) * INSTANCE_POINT_LIGHT_CELL_STRIDE + readCellIndex(data[offset + 14]);
+		let cellIndex = cellTable.get(key);
+		if (cellIndex === undefined) {
+			cellIndex = boundsList.length;
+			cellTable.set(key, cellIndex);
+			boundsList.push({ minimum: [System.Infinity, System.Infinity, System.Infinity], maximum: [-System.Infinity, -System.Infinity, -System.Infinity], count: 0, scale: 0 });
+		}
+		const bounds = boundsList[cellIndex];
+		for (let axis = 0; axis < 3; ++axis) {
+			bounds.minimum[axis] = System.Math.min(bounds.minimum[axis], data[offset + 12 + axis]);
+			bounds.maximum[axis] = System.Math.max(bounds.maximum[axis], data[offset + 12 + axis]);
+		}
+		bounds.count += 1;
+		bounds.scale = System.Math.max(bounds.scale, readMaximumScale(data.subarray(offset, offset + 16)));
+		instanceCells[instanceIndex] = cellIndex;
+	}
+	cells.count = boundsList.length;
+	if (cells.values.length < cells.count * INSTANCE_POINT_LIGHT_CELL_FLOAT_COUNT) {
+		cells.values = new System.Float64Array(cells.count * INSTANCE_POINT_LIGHT_CELL_FLOAT_COUNT * 2);
+		cells.placementValues = new System.Float64Array(cells.count * 4);
+	}
+	const values = cells.values;
+	const placementValues = cells.placementValues;
+	for (let cellIndex = 0; cellIndex < cells.count; ++cellIndex) {
+		const bounds = boundsList[cellIndex];
+		const offset = cellIndex * INSTANCE_POINT_LIGHT_CELL_FLOAT_COUNT;
+		for (let axis = 0; axis < 3; ++axis) {
+			values[offset + axis] = (bounds.minimum[axis] + bounds.maximum[axis]) * 0.5;
+		}
+		values[offset + 4] = bounds.count;
+		placementValues[cellIndex * 2] = 0;
+		placementValues[cellIndex * 2 + 1] = bounds.scale;
+	}
+	for (let instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex) {
+		const position = instanceIndex * floatCount + matrixOffset + 12;
+		const cellIndex = instanceCells[instanceIndex];
+		const offset = cellIndex * INSTANCE_POINT_LIGHT_CELL_FLOAT_COUNT;
+		placementValues[cellIndex * 2] = System.Math.max(placementValues[cellIndex * 2], readHypot(data[position] - values[offset], data[position + 1] - values[offset + 1], data[position + 2] - values[offset + 2]));
+	}
 }
 
 
@@ -1389,16 +1503,22 @@ export class InstanceLayout3D {
 	}
 
 	//==============================================================================
-	// 인스턴스마다의 점광 번호 어트리뷰트 자리 반환. (엔진의 뿌리기만 쓴다, 버퍼의 pointLightCells 로 고른 번호를 이 자리에 붙인다)
-	// - 사용자 어트리뷰트의 마지막 자리다. (선 번호도, 셋째 사용자 어트리뷰트도 없을 때만 비어 있다)
+	// 인스턴스마다의 점광 번호 어트리뷰트 자리 반환. (버퍼의 pointLightCells 로 고른 번호를 이 자리에 붙인다)
+	// - 사용자 어트리뷰트 자리 가운데 비어 있는 마지막 자리다. (사용자 어트리뷰트와 선 번호를 더해 셋이면 빈 자리가 없다)
 	//==============================================================================
 	/**
 	 * @returns { number } 자리. (받지 않는 꼴이면 -1, 버퍼 전체가 같은 번호를 유니폼으로 받는다)
 	 * @private
 	 */
 	getPointLightLocation() {
-		const isUsed = this.#attributes.some((attribute) => attribute.location === TOON_INSTANCE_LINE_ID_LOCATION);
-		return this.#matrixChunk !== "" && !isUsed ? TOON_INSTANCE_LINE_ID_LOCATION : -1;
+		if (this.#matrixChunk === "" && !this.#hasMatrix) {
+			return -1;
+		}
+		let location = TOON_INSTANCE_LINE_ID_LOCATION;
+		while (location >= TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION && this.#attributes.some((attribute) => attribute.location === location)) {
+			location -= 1;
+		}
+		return location >= TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION ? location : -1;
 	}
 }
 
@@ -3454,6 +3574,57 @@ export class Renderer3D extends Object {
 			instanceBuffer.bounds = readInstanceBounds(instanceBuffer.layout, instanceBuffer.data);
 		}
 		instanceBuffer.generation += 1;
+	}
+
+	//==============================================================================
+	// 인스턴스 버퍼가 점광과 스포트라이트를 구역마다 고르게 하기. (넓게 퍼진 버퍼 하나를 등불이 많은 장면에서 그릴 때)
+	// - 처음에는 버퍼 전체를 물체 하나로 보고 빛을 고른다. (setPointLightLimit 의 수까지, 기본 8) 넓은 버퍼에서는 나머지 등불이 비추지 못한다.
+	//   구역의 크기를 정하면 자리가 같은 구역에 드는 인스턴스끼리 그 수만큼 따로 고른다. 그리기 횟수는 그대로다.
+	// - 장면의 점광이 8 개보다 많을 때만 돈다. 버퍼를 고치거나 빛이 옮겨지면 다시 고르고, 그대로면 아무것도 하지 않는다.
+	// - 구역이 작을수록 빛을 더 정확히 고르고 고르는 데 시간이 더 든다. 등불이 닿는 거리(range) 안팎이 알맞다.
+	//==============================================================================
+	/**
+	 * @param { object } instanceBuffer - createInstanceBuffer 의 결과. (꼴에 instanceMatrix 가 있고, 사용자 어트리뷰트와 instanceLineId 를 더해 둘까지)
+	 * @param { number } cellSize - 구역 한 변의 길이. (월드 단위, 0 이면 다시 버퍼 전체로 고른다)
+	 * @example <caption>등불 스무 개가 늘어선 길의 돌을 한 번에 그리기</caption>
+	 * import { ToonRenderer, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(0.9, 0.2, 0.9), Matrix4.createIdentity(), "#909098");
+	 * const stoneMesh = renderer.createMesh(builder.readArrays());
+	 * const instanceLayout = renderer.createInstanceLayout([{ name: "instanceMatrix", size: 16 }]);
+	 * const data = new Float32Array(16 * 100);
+	 * for (let index = 0; index < 100; ++index) {
+	 * 	data.set(Matrix4.createTranslation(index - 50, 0, 0).getElements(), index * 16);
+	 * }
+	 * const instanceBuffer = renderer.createInstanceBuffer(instanceLayout, data);
+	 * renderer.setInstanceBufferPointLightCellSize(instanceBuffer, 4);
+	 * renderer.setPointLights(Array.from({ length: 20 }, (unused, index) => ({ position: [index * 5 - 47.5, 2, 0], color: [1, 0.8, 0.5], intensity: 2, range: 4 })));
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 40, 40), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(1.2, 2, 0.1, 200));
+	 * renderer.drawMeshInstanceBuffer(stoneMesh, instanceBuffer, 100);
+	 * renderer.endFrame();
+	 * if (renderer.getFrameStatistics().drawnObjectCount !== 100) {
+	 * 	throw new Error("instance buffer failed");
+	 * }
+	 */
+	setInstanceBufferPointLightCellSize(instanceBuffer, cellSize) {
+		if (!System.Number.isFinite(cellSize) || cellSize < 0) {
+			throw new System.Error(`점광을 고를 구역의 크기는 0 이상의 수입니다: ${cellSize}`);
+		}
+		if (cellSize > 0 && !instanceBuffer.layout.hasMatrix()) {
+			throw new System.Error("점광을 구역마다 고르려면 인스턴스 꼴에 instanceMatrix 가 있어야 합니다.");
+		}
+		if (cellSize > 0 && instanceBuffer.layout.getPointLightLocation() < 0) {
+			throw new System.Error("점광을 구역마다 고르려면 사용자 인스턴스 어트리뷰트와 instanceLineId 를 더해 둘까지입니다.");
+		}
+		if (instanceBuffer.pointLightCells !== null && instanceBuffer.pointLightCells.cellSize === cellSize) {
+			return;
+		}
+		if (cellSize === 0) {
+			instanceBuffer.pointLightCells = null;
+			return;
+		}
+		instanceBuffer.pointLightCells = { count: 0, values: new System.Float64Array(0), offset: [0, 0, 0], generation: -1, cellSize: cellSize, sourceGeneration: -1, reach: 0, placementValues: new System.Float64Array(0), instanceCells: new System.Int32Array(0), instanceCount: 0, mapGeneration: -1 };
 	}
 
 	//==============================================================================
