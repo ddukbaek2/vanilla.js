@@ -8,6 +8,7 @@
 // - 6. 컨텍스트를 잃은 동안 더한 물체 하나를 읽지 못해도 나머지는 되살아난다. 짓지 못한 것은 이름과 함께 알린다.
 // - 7. 붓으로 고친 지형 자료는 물체를 빼도 남고, 파일을 바꾸면 놓는다.
 // - 8. 화면 바깥선을 켜고 끄기를 되풀이해도 GPU 자원이 늘지 않는다.
+// - 9. 나눠 읽기: 가까운 구역만 읽고 멀어지면 모형과 텍스처까지 놓는다. 오가기를 되풀이해도 GPU 자원이 늘지 않고, 읽지 못한 구역은 한 번만 알린다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -432,6 +433,135 @@ try {
 		return countList;
 	});
 	checkEqual(outlineCountList[47], outlineCountList[23], "바깥선을 켜고 꺼도 GPU 자원이 늘지 않음");
+	checkEqual(messageList.join(" | "), "", "콘솔에 찍힌 것");
+
+	// 9. 나눠 읽기.
+	const streamingResult = await page.evaluate(async () => {
+		const { vanilla, gl, createData, createScene, drawScene, countDifferences, encodeText, files, readCounts, readFile, wait } = window.helpers;
+		const { ScenePhysics3D, PhysicsWorld3D, WorldDefinition3D, Vector3 } = vanilla;
+		const createSection = (texture) => encodeText({
+			kind: "scene3d", version: 1, colorSpace: "linear", materials: [{ name: "skin", type: "lit", baseColorTexture: texture }],
+			objects: [
+				{ name: "floor", mesh: { type: "box", width: 8, height: 1, depth: 8 }, material: "skin", collider: {} },
+				{ name: "ball", mesh: { type: "sphere" }, position: [0, 2, 0], collider: {} }, { name: "fox", model: "fox.glb", position: [2, 0.5, 0], scale: [0.02, 0.02, 0.02] },
+			],
+		});
+		Object.assign(files, { "west.scene3d.json": createSection("red.png"), "east.scene3d.json": createSection("green.png") });
+		const readList = [];
+		const readRecorded = (filePath) => {
+			readList.push(filePath);
+			return readFile(filePath);
+		};
+		const streaming = { loadDistance: 30, unloadDistance: 50, size: [8, 4, 8] };
+		const objects = [{ name: "west", prefab: "west.scene3d.json", streaming: streaming }, { name: "east", prefab: "east.scene3d.json", position: [100, 0, 0], streaming: streaming }];
+		const scene = await createScene(createData(objects), readRecorded);
+		const [west, east] = [scene.findObject("west"), scene.findObject("east")];
+		const readState = () => `${west.isStreamedIn()} ${east.isStreamedIn()}`;
+		const result = { firstState: readState(), firstReadList: readList.slice().sort(), isFirstStreamed: scene.isStreamed() };
+		const plainScene = await createScene(createData([{ name: "west", prefab: "west.scene3d.json" }]));
+		result.firstDifference = countDifferences(drawScene(scene), drawScene(plainScene));
+		plainScene.destroy();
+		const world = new PhysicsWorld3D(new WorldDefinition3D());
+		const physics = new ScenePhysics3D(scene, world);
+		result.firstBodyCount = physics.getBodyCount();
+		const moveTo = async (x) => {
+			scene.setStreamingOrigins([Vector3.create(x, 0, 0)]);
+			scene.update(0.016);
+			await scene.waitUntilStreamed();
+			return readState();
+		};
+		result.nearState = await moveTo(50); // 두 구역 사이. (읽는 거리 밖이고 서쪽은 내려놓는 거리 안)
+		// 프레임을 나눠 읽는 동안에도 그리고, 다른 고침은 update 없이도 끝난다.
+		scene.setStreamingBudget(0);
+		scene.setStreamingOrigins([Vector3.create(100, 0, 0)]);
+		scene.update(0.016);
+		result.isReadyWhileStreaming = `${scene.isReady()} ${scene.isStreamed()}`;
+		const addPromise = scene.addObject({ name: "extra", mesh: { type: "box" } });
+		drawScene(scene);
+		await addPromise;
+		scene.removeObject("extra");
+		await scene.waitUntilStreamed();
+		result.farState = readState();
+		result.goneName = scene.findObject("west/ball") === null;
+		physics.synchronize();
+		result.farBodyIds = `${physics.getBodyId("west/ball") === null} ${physics.getBodyId("east/ball") !== null} ${physics.getBodyCount()}`;
+		scene.setStreamingBudget(4);
+		const countList = [];
+		for (let index = 0; index < 20; ++index) { // 뼈대 버퍼를 돌려 쓰는 풀이 다 찰 때까지.
+			await moveTo(index % 2 === 0 ? 0 : 100);
+			drawScene(scene);
+			countList.push(readCounts());
+		}
+		result.countList = countList;
+		// 컨텍스트를 잃었다 되찾아도 가까운 구역만 읽는다.
+		const loseContext = gl.getExtension("WEBGL_lose_context");
+		loseContext.loseContext();
+		await wait(50);
+		loseContext.restoreContext();
+		await wait(50);
+		await scene.waitUntilReady();
+		result.restoredState = readState();
+		// 끄면 모두 읽고, 문서는 그대로다.
+		scene.setStreamingEnabled(false);
+		await scene.waitUntilStreamed();
+		result.disabledState = readState();
+		scene.setStreamingEnabled(true);
+		result.isDocumentKept = JSON.stringify(JSON.parse(scene.toJsonText()).objects) === JSON.stringify(objects);
+		result.errorCode = gl.getError();
+		// 읽지 못하는 구역.
+		const errorList = [];
+		const consoleError = console.error;
+		console.error = (...argumentList) => errorList.push(argumentList[0]);
+		const broken = await scene.addObject({ name: "broken", prefab: "broken.scene3d.json", position: [0, 0, 200], streaming: { loadDistance: 10 } });
+		scene.setStreamingOrigins([Vector3.create(0, 0, 200)]);
+		for (let index = 0; index < 5; ++index) {
+			scene.update(0.016);
+			await scene.waitUntilStreamed();
+		}
+		console.error = consoleError;
+		result.brokenText = `${errorList.length} ${broken.isStreamedIn()} ${scene.isStreamed()}`;
+		scene.setFileBytes("broken.scene3d.json", files["west.scene3d.json"]);
+		await scene.reloadPrefab("broken.scene3d.json");
+		await scene.waitUntilStreamed();
+		result.isRepaired = broken.isStreamedIn();
+		try {
+			await scene.addObject({ name: "wrong", mesh: { type: "box" }, streaming: { loadDistance: 1 } });
+		}
+		catch (error) {
+			result.wrongCode = error.code;
+		}
+		// 읽는 도중 지우기.
+		await moveTo(0);
+		scene.setStreamingBudget(0);
+		scene.setStreamingOrigins([Vector3.create(100, 0, 0)]);
+		scene.update(0.016);
+		await wait(5);
+		physics.destroy();
+		scene.destroy();
+		await wait(200);
+		result.leftCounts = readCounts().replace(/[^1-9]/g, "");
+		return result;
+	});
+	checkEqual(streamingResult.firstState, "true false", "처음에 읽은 구역");
+	checkEqual(streamingResult.firstReadList.join(), "fox.glb,red.png,west.scene3d.json", "처음에 읽은 파일");
+	check(streamingResult.isFirstStreamed, "처음 읽으면 가까운 구역까지 끝남");
+	checkEqual(streamingResult.firstDifference, 0, "나눠 읽은 구역과 그냥 놓은 프리팹의 다른 화소");
+	checkEqual(streamingResult.firstBodyCount, 2, "읽은 구역의 충돌만");
+	checkEqual(streamingResult.nearState, "true false", "내려놓는 거리 안에서는 그대로");
+	checkEqual(streamingResult.isReadyWhileStreaming, "true false", "나눠 읽는 동안에도 isReady 는 참");
+	checkEqual(streamingResult.farState, "false true", "옮겨 간 뒤의 구역");
+	check(streamingResult.goneName, "내려놓은 구역의 물체는 찾아지지 않음");
+	checkEqual(streamingResult.farBodyIds, "true true 2", "충돌이 구역을 따라감");
+	checkEqual(streamingResult.countList[19], streamingResult.countList[17], "오가기를 되풀이해도 GPU 자원이 늘지 않음 (동쪽)");
+	checkEqual(streamingResult.countList[18], streamingResult.countList[16], "오가기를 되풀이해도 GPU 자원이 늘지 않음 (서쪽)");
+	checkEqual(streamingResult.restoredState, "false true", "컨텍스트를 되찾은 뒤의 구역");
+	checkEqual(streamingResult.disabledState, "true true", "나눠 읽기를 끈 뒤의 구역");
+	check(streamingResult.isDocumentKept, "저장하는 문서는 그대로");
+	checkEqual(streamingResult.errorCode, 0, "나눠 읽는 동안 GL 오류");
+	checkEqual(streamingResult.brokenText, "1 false true", "읽지 못한 구역은 한 번만 알림");
+	check(streamingResult.isRepaired, "파일을 고쳐 주면 다시 읽음");
+	checkEqual(streamingResult.wrongCode, "streamingWithoutPrefab", "프리팹이 아닌 물체의 streaming");
+	checkEqual(streamingResult.leftCounts, "", "나눠 읽는 도중 지운 씬이 남긴 GPU 자원");
 	checkEqual(messageList.join(" | "), "", "콘솔에 찍힌 것");
 }
 finally {

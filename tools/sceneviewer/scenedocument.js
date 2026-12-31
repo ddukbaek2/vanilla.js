@@ -189,6 +189,13 @@ export class SceneDocument {
 			scene.destroy();
 			return false;
 		}
+		// 도구에서는 멀리 있는 구역까지 모두 읽어 둔다. (고르고 고치고 굽는다)
+		scene.setStreamingEnabled(false);
+		await scene.waitUntilStreamed();
+		if (serial !== this.#openSerial) {
+			scene.destroy();
+			return false;
+		}
 		const previousScene = this.#scene;
 		this.#scene = scene;
 		if (previousScene !== null) {

@@ -71,7 +71,7 @@ export class ThumbnailMaker {
 
 	async #make(object, material, readFile) {
 		const usedMaterial = material !== null ? { ...material, name: "item" } : (object.mesh !== undefined ? DEFAULT_MATERIAL : null);
-		const item = { ...object, name: "item" };
+		const item = { ...object, name: "item", streaming: undefined };
 		if (usedMaterial !== null && object.foliage === undefined) {
 			item.material = "item";
 		}

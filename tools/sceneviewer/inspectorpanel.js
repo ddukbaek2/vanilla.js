@@ -6,14 +6,14 @@ import { ShadowFilter } from "../../src/core/qualitysettings.js";
 import { FOLIAGE_MAXIMUM_LEVELS, FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { NAVIGATION3D_MAXIMUM_AREAS } from "../../src/navigation3d/navigationsettings3d.js";
 import { ToneMapping } from "../../src/graphics3d/postprocessstack.js";
-import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE, STREAMING_UNLOAD_RATIO } from "../../src/graphics3d/scene3ddocument.js";
 import { FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, readTypeList } from "./foliageassets.js";
 import { FOLIAGE_BRUSH_LIST, readTypeTitle } from "./foliagetool.js";
 import { isSpotLight, parseId, readCameraView } from "./placement.js";
 import { attach, countMaterialUsers } from "./sceneedits.js";
 import { readModelCredit } from "./scenefile.js";
 import { isGroundObject, isShapedObject, NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
-import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
+import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, invertMatrix, readBoundsCenter, readBoundsSize, roundValue, roundVector, transformBounds } from "./scenemath.js";
 import { LAYER_PRESET_LIST, readLayerList, readLayerTexturePath, TERRAIN_LAYER_LIMIT } from "./terrainassets.js";
 import { BRUSH_RADIUS_RANGE, TERRAIN_BRUSH_LIST } from "./terraintool.js";
 import { ColorField, composeHexText, createButton, createElement, NumberField, openMenu, parseHexText, SelectField, setPressed, SunField, ToggleField } from "./viewercontrols.js";
@@ -24,6 +24,7 @@ import { hasViewerText, readViewerText } from "./viewertext.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+const DEFAULT_LOAD_DISTANCE = 60; // 나눠 읽기를 켤 때의 읽는 거리. (미터)
 const AXIS_NAME_LIST = ["X", "Y", "Z"];
 const TRANSFORM_KEY_LIST = ["position", "rotation", "scale"];
 const EnvironmentKind = System.Object.freeze({ none: "environmentNone", sky: "environmentSky", file: "environmentFile" });
@@ -555,6 +556,58 @@ export class InspectorPanel {
 			{ icon: "unlink", text: readViewerText("unpackPrefab"), title: readViewerText("unpackPrefabHint"), click: () => this.#handlers.execute("unpackPrefab") },
 			{ icon: "search", text: readViewerText("findPrefabAsset"), click: () => this.#handlers.execute("findPrefabAsset", readObject().prefab) },
 		]);
+		this.#buildStreamingRows(parent, nameList);
+	}
+
+	//==============================================================================
+	// 나눠 읽기. (켜면 구역 상자를 든 것에 맞춘다)
+	//==============================================================================
+	#buildStreamingRows(parent, nameList) {
+		const writeStreaming = (data, createStreaming) => nameList.reduce((result, name) => {
+			const index = readList(result, "objects").findIndex((object) => object.name === name);
+			return index >= 0 ? writeValue(result, ["objects", index, "streaming"], createStreaming(result.objects[index])) : result;
+		}, data);
+		const readStreamingList = () => nameList.map((name) => this.#document.getLayout().findObject(name)).filter((object) => object !== null && object.streaming !== undefined).map((object) => object.streaming);
+		const isShown = () => nameList.length > 0 && readStreamingList().length === nameList.length;
+		this.#addToggle(parent, "isStreamed", ["streaming"], {
+			readIsOn: (value) => value !== undefined,
+			write: (data, isOn) => writeStreaming(data, (object) => isOn ? { loadDistance: DEFAULT_LOAD_DISTANCE, ...object.streaming, ...this.#readContentVolume(object.name) } : undefined),
+		});
+		this.#addNumber(parent, "streamingLoadDistance", ["streaming", "loadDistance"], {
+			defaultValue: DEFAULT_LOAD_DISTANCE, minimum: 0, step: 0.5, unit: "m", isShown: isShown,
+			limit: (value) => System.Math.min(value, ...readStreamingList().map((streaming) => streaming.unloadDistance).filter((distance) => distance !== undefined)),
+		});
+		this.#addNumber(parent, "streamingUnloadDistance", ["streaming", "unloadDistance"], {
+			// 적지 않으면 엔진이 읽는 거리에서 정하는 값을 보인다.
+			get defaultValue() {
+				return System.Math.max(0, ...readStreamingList().map((streaming) => streaming.loadDistance)) * STREAMING_UNLOAD_RATIO;
+			},
+			minimum: 0, step: 0.5, unit: "m", isShown: isShown,
+			limit: (value) => System.Math.max(value, ...readStreamingList().map((streaming) => streaming.loadDistance)),
+		});
+		this.#addVector(parent, "streamingCenter", ["streaming", "center"], { defaultValue: [0, 0, 0], isShown: isShown });
+		this.#addVector(parent, "streamingSize", ["streaming", "size"], { defaultValue: [1, 1, 1], minimum: 0.01, isShown: isShown });
+		this.#addButtons(parent, [
+			{ icon: "collider", text: readViewerText("fitStreamingVolume"), click: () => this.#document.change("fitStreamingVolume", writeStreaming(this.#document.getData(), (object) => ({ ...object.streaming, ...this.#readContentVolume(object.name) }))) },
+		], isShown);
+		const notice = createElement("p", "notice", { text: readViewerText("streamingNotice") });
+		parent.appendChild(notice);
+		this.#refreshList.push(this.#bind(() => {
+			notice.hidden = !isShown();
+		}));
+	}
+
+	//==============================================================================
+	// 물체에 든 것을 두르는 상자. (물체의 좌표, 든 것이 없으면 빈 칸)
+	//==============================================================================
+	#readContentVolume(name) {
+		const bounds = this.#viewport.getPicker().getWorldBounds(name);
+		const inverseMatrix = invertMatrix(this.#document.getLayout().getWorldMatrix(name));
+		if (bounds === null || inverseMatrix === null) {
+			return {};
+		}
+		const localBounds = transformBounds(inverseMatrix, bounds);
+		return { center: roundVector(readBoundsCenter(localBounds), 3), size: roundVector(readBoundsSize(localBounds), 3).map((length) => System.Math.max(length, 0.01)) };
 	}
 
 	//==============================================================================

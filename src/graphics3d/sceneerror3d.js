@@ -12,7 +12,7 @@ const System = globalThis;
 //   textureExpected, vectorExpected (nameList 는 수의 개수), choiceExpected (고를 값들), positiveNumberExpected, minimumNumberExpected (가장 작은 값), numberRangeExpected (가장 작은 값과 큰 값), integerRangeExpected (같다), positiveVectorExpected (개수),
 //   itemCountExpected (가장 많은 수), colorExpected ("#rrggbb"), foliageColliderExpected (심은 것의 충돌에 크기가 없음), foliageLevelExpected (단계에 모형이나 도형 하나가 없음).
 // - 칸들이 서로 맞지 않는 것. (pathList 는 그 물체나 칸)
-//   meshWithModel, excludedWithPrefab, excludedWithTerrain, excludedWithFoliage (nameList 는 함께 적지 못하는 칸), colliderOnPrefab, colliderOnFoliage, colliderOnTerrain, heightFieldWithoutTerrain, colliderSizeMissing, terrainRotated, terrainScaled, foliageRotated, foliageScaled,
+//   meshWithModel, excludedWithPrefab, excludedWithTerrain, excludedWithFoliage (nameList 는 함께 적지 못하는 칸), streamingWithoutPrefab, colliderOnPrefab, colliderOnFoliage, colliderOnTerrain, heightFieldWithoutTerrain, colliderSizeMissing, terrainRotated, terrainScaled, foliageRotated, foliageScaled,
 //   areaRepeated (구역의 번호), fogIncomplete (빠진 칸), nameMissing, nameRepeated (이름), parentMissing (부모의 이름), parentCycle (물체의 이름), cameraMissing (이름), objectMissing (이름), materialMissing (재질의 이름), materialInUse (물체와 재질).
 // - 파일. fileNotJson (까닭), fileNotScene, versionInvalid, versionTooNew (읽는 판과 파일의 판), fileUnreadable, textureUnreadable, modelUnreadable, modelToonUnreadable, terrainUnreadable, foliageUnreadable, prefabUnreadable, navigationUnreadable (모두 pathList 가 그 파일, cause 가 안쪽의 까닭),
 //   asciiFbx, unknownFormat (modelUnreadable 의 cause), prefabCycle (pathList 가 도는 차례), prefabReadOnly (물체나 재질의 이름과 원본 파일), navigationFileMissing.

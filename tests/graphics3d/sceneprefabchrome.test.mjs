@@ -7,6 +7,7 @@
 // - 5. 태그와 사용자 데이터.
 // - 6. 저장해 다시 열기, 프리팹 파일만 놓아 갈아 끼우기, 없는 파일, 애셋 칸에 놓아 들이기.
 // - 7. 여럿을 한꺼번에: 이름과 차례와 부모와 지우기가 엔진의 씬에도 그대로 옮겨진다.
+// - 8. 나눠 읽기: 멀리 놓은 것도 모두 읽어 두고, 켜면 상자를 든 것에 맞추고, 풀면 칸이 빠진다.
 //==============================================================================
 import { check, checkEqual, finish } from "../testcheck.mjs";
 import {
@@ -352,6 +353,34 @@ try {
 	await checkEngine(page, "한꺼번에 바꾸기");
 	await execute(page, "undo");
 	await checkEngine(page, "한꺼번에 되돌리기");
+
+	// 8. 나눠 읽기.
+	await replaceData(page, { ...(await readData(page)), objects: [{ name: "crate", mesh: { type: "box", width: 2, height: 4, depth: 6 }, position: [300, 2, 0] }] }, ["object:crate"]);
+	await settle(page);
+	await execute(page, "createPrefab");
+	await waitForData(page, (data) => data.objects.length === 1 && data.objects[0].prefab !== undefined);
+	await settle(page);
+	const toggleStreaming = async () => {
+		await page.evaluate(() => document.querySelector('[data-row="isStreamed"] input, [data-row="isStreamed"] button.toggle, [data-row="isStreamed"] [role="switch"]').click());
+		await settle(page);
+	};
+	const sectionName = (await readData(page)).objects[0].name;
+	await toggleStreaming();
+	const streaming = (await readObject(page, sectionName)).streaming;
+	checkEqual(JSON.stringify(streaming.size), "[2,4,6]", "켜면 상자가 든 것에 맞는다");
+	const readSection = () => page.evaluate((name) => {
+		const scene = window.sceneViewer.getDocument().getScene();
+		return `${scene.isStreamingEnabled()} ${scene.findObject(name).isStreamedIn()} ${scene.findObject(name).getPrefabObjectList().length}`;
+	}, sectionName);
+	checkEqual(await readSection(), "false true 1", "도구에서는 먼 구역도 읽어 둔다");
+	await checkEngine(page, "나눠 읽기 켜기");
+	await typeNumber(page, "Unload Distance", "10");
+	await settle(page);
+	checkEqual((await readObject(page, sectionName)).streaming.unloadDistance, streaming.loadDistance, "내려놓는 거리는 읽는 거리보다 짧을 수 없다");
+	await execute(page, "unpackPrefab");
+	await settle(page);
+	check((await readData(page)).objects.every((object) => object.streaming === undefined && object.prefab === undefined), "풀면 나눠 읽기 칸이 빠진다");
+	await checkEngine(page, "나눠 읽기 풀기");
 	checkEqual(readErrors(), "", "페이지 오류");
 }
 finally {

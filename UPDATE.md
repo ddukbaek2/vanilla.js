@@ -1,5 +1,15 @@
 # 업데이트 기록
 
+# 0.4.6 (다음 판)
+
+## 새 기능
+
+- 큰 맵을 구역마다 나눠 읽는다. 프리팹을 놓은 물체에 streaming(읽는 거리 loadDistance, 내려놓는 거리 unloadDistance, 구역 상자 center 와 size)을 적으면 카메라가 가까이 갈 때 안쪽을 읽고, 멀어지면 모형과 텍스처까지 메모리에서 내려놓는다.
+  - 처음에는 가까운 구역의 파일만 읽는다. 그 뒤로는 가까운 것부터 하나씩, 프레임마다 정한 시간(처음 값 4 ms, Scene3D.setStreamingBudget)만큼 나눠 읽는다. 모형 하나를 푸는 일은 나누지 못하니 큰 모형은 여러 물체로 나눠 둔다.
+  - Scene3D.setStreamingOrigins 로 재는 자리를 정하면 순간 이동할 곳을 미리 읽는다. Scene3D.waitUntilStreamed 와 Scene3D.isStreamed 로 다 읽었는지 알고, SceneObject3D.isStreamedIn 은 구역 하나를 알려 준다.
+  - 씬의 충돌(ScenePhysics3D)은 synchronize 에서 읽은 구역을 따라간다. 길 찾기 메시를 굽거나 낡았는지 볼 때는 Scene3D.setStreamingEnabled 로 꺼서 모두 읽어 둔다.
+  - 씬 에디터의 프리팹 인스펙터에서 켜고, 거리와 상자를 고친다. 에디터에서는 늘 모두 읽어 둔다. streaming 을 적지 않은 씬은 전과 같다.
+
 # 0.4.5 (2026-12-29)
 
 ## 새 기능

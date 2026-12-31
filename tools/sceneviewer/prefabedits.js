@@ -193,7 +193,7 @@ export function unpackPrefab(data, name, prefab) {
 	const nameMaker = new NameMaker(objects);
 	const nameTable = new System.Map(prefab.objects.map((object) => [object.name, object === mergedObject ? name : nameMaker.make(object.name)]));
 	const lightmapName = placedObject.lightmapName !== undefined ? placedObject.lightmapName : name;
-	const placedValues = omitNames(placedObject, ["name", "parent", "prefab", "lightmapName"]);
+	const placedValues = omitNames(placedObject, ["name", "parent", "prefab", "streaming", "lightmapName"]);
 	const rootObject = { name: name, ...(placedObject.parent !== undefined ? { parent: placedObject.parent } : {}) };
 	const innerList = [];
 	for (const object of prefab.objects) {

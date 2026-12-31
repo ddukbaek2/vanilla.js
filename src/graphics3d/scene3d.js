@@ -21,7 +21,7 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, transformDirection, transformPosition, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
+import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText, STREAMING_UNLOAD_RATIO } from "./scene3ddocument.js";
 import { SceneError3D } from "./sceneerror3d.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
@@ -50,7 +50,9 @@ const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음
 const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
 const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
 const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
-const SOURCE_VALUE_NAME_LIST = ["prefab", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
+const SOURCE_VALUE_NAME_LIST = ["prefab", "streaming", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
+const DEFAULT_STREAMING_BUDGET = 4; // 나눠 읽기가 한 프레임에 쓰는 시간. (밀리초)
+const STREAMING_FRAME_TIMEOUT = 100; // 화면 프레임이 오지 않을 때 기다릴 시간. (밀리초, 가려진 탭)
 const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
 const BYTE_SCALE = 1 / 255;
 
@@ -72,6 +74,28 @@ function readFileBytes(file, path) {
 		return new System.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
 	}
 	throw new SceneError3D("fileUnreadable", `Scene3D: 파일 ${path} 을(를) 읽지 못했다. (읽는 함수가 Uint8Array 를 돌려주지 않았다)`, { pathList: [path] });
+}
+
+//==============================================================================
+// 다음 화면 프레임까지 기다리기. (가려진 탭처럼 프레임이 오지 않으면 잠시 뒤에 잇는다)
+//==============================================================================
+function waitForFrame() {
+	return new System.Promise((resolve) => {
+		const timer = System.setTimeout(resolve, STREAMING_FRAME_TIMEOUT);
+		if (typeof System.requestAnimationFrame === "function") {
+			System.requestAnimationFrame(() => {
+				System.clearTimeout(timer);
+				resolve();
+			});
+		}
+	});
+}
+
+//==============================================================================
+// 상자까지의 거리. (안이면 0)
+//==============================================================================
+function readBoundsDistance(bounds, position) {
+	return System.Math.hypot(...position.map((value, axis) => System.Math.max(bounds.minimum[axis] - value, 0, value - bounds.maximum[axis])));
 }
 
 //==============================================================================
@@ -622,6 +646,16 @@ export class SceneObject3D extends Object {
 	}
 
 	//==============================================================================
+	// 안쪽을 읽어 두었는지. (streaming 을 적은 물체가 가까워 읽혔으면 참, 적지 않은 물체는 늘 참)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 안의 물체를 찾고 그릴 수 있으면 참.
+	 */
+	isStreamedIn() {
+		return this.#record.root !== null || !isGiven(this.#record.data.streaming) || this.#record.prefabKey !== "";
+	}
+
+	//==============================================================================
 	// 이 물체를 품은 프리팹의 자리 반환. (씬 문서에 적힌 물체, 화면에서 고른 것이 프리팹의 안쪽인지 볼 때)
 	//==============================================================================
 	/**
@@ -661,6 +695,9 @@ export class SceneObject3D extends Object {
 // - 프리팹(prefab): 다른 씬 파일의 물체들을 통째로 놓은 물체다. 같은 파일을 몇 번이든 놓고, 저장에는 그 경로만 남아 원본 파일이 바뀌면 모두 따라 바뀐다. (유니티의 프리팹)
 //   놓은 자리마다 고치는 것은 그 물체의 자리와 보임, tag, userData 다. 안의 물체는 "놓은 물체/안의 물체" 이름으로 찾아 읽기만 한다. 파일 안의 프리팹도 읽고, 자신을 가리키는 고리는 알리고 막는다.
 //   그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.
+// - 나눠 읽기(streaming): 프리팹을 놓은 물체에 적으면 카메라가 loadDistance 안에 들 때 안쪽을 읽고, unloadDistance 밖으로 나가면 모형과 텍스처까지 내려놓는다. 큰 맵을 구역마다 프리팹으로 나눠 놓는 데 쓴다. (언리얼의 레벨 스트리밍, 유니티의 씬 나눠 읽기)
+//   거리는 구역 상자(center, size, 물체의 좌표)까지다. 적지 않으면 물체의 자리까지다. 씬을 읽을 때는 그때 가까운 구역까지 다 읽고, 그 뒤로는 update 마다 가까운 것부터 하나씩 프레임을 나눠 읽는다.
+//   카메라가 아닌 자리에서 재려면 setStreamingOrigins, 모두 읽어 두려면(편집기, 굽기) setStreamingEnabled(false) 다. 프리팹 안의 프리팹에 적은 것은 보지 않고 바깥 것과 함께 읽는다.
 // - 지형(terrain): 높이와 레이어 무게는 지형 파일(TerrainData.writeBytes)에 있고, 레이어의 값과 그림과 재질의 갈래는 씬 파일에 적는다. 물체의 자리는 지형의 첫 점(모서리)이 놓이는 곳이다.
 //   지형은 옮기기만 한다. rotation 이나 scale 을 적으면 알리고 막는다. 부모가 돌거나 커도 지형은 부모가 옮긴 자리에 곧게 제 크기로 놓이고, 지형에 딸린 물체도 그 자리에서 셈한다. (유니티의 Terrain 과 같다)
 //   땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 와 updateTerrainHoles 로 올린다.
@@ -769,6 +806,11 @@ export class Scene3D extends Object {
 	/** @private @type { Set<object> } */ #heldMaterialSet; // 파일을 읽지 못하면 되돌릴 재질의 값.
 	/** @private @type { Map<string, object> } */ #prefabTable; // 프리팹 파일의 경로 → { file, materials, objects }. (GPU 자원이 없어 컨텍스트를 잃어도 남는다)
 	/** @private @type { Map<string, object> } */ #prefabMaterialTable; // "파일#이름" → 프리팹 재질의 값.
+	/** @private @type { Array<Array<number>> | null } */ #streamingOriginList; // 나눠 읽기의 거리를 재는 자리. (null 이면 카메라의 눈)
+	/** @private @type { boolean } */ #isStreamingEnabled;
+	/** @private @type { number } */ #streamingBudget; // 나눠 읽기가 한 프레임에 쓰는 시간. (밀리초)
+	/** @private @type { number } */ #streamingSliceTime; // 이번 프레임의 몫을 쓰기 시작한 시각. (0 이면 나누지 않는다)
+	/** @private @type { number } */ #streamingTaskCount; // 줄에 선 나눠 읽기. (다 읽었는지를 볼 때 세지 않는다)
 	/** @private @type { Set<string> } */ #stalePrefabFileSet; // 다시 읽으라고 한 프리팹 파일. (컨텍스트를 잃어 못 읽었으면 다시 지을 때 읽는다)
 	/** @private @type { boolean } */ #isObjectListDirty; // 물체의 값을 문서의 objects 로 옮길지. (저장할 때 한 번에 옮긴다)
 	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지. (바뀐 물체는 상태의 isLayoutDirty 가 켜진다)
@@ -815,6 +857,11 @@ export class Scene3D extends Object {
 		this.#prefabTable = new System.Map();
 		this.#prefabMaterialTable = new System.Map();
 		this.#stalePrefabFileSet = new System.Set();
+		this.#streamingOriginList = null;
+		this.#isStreamingEnabled = true;
+		this.#streamingBudget = DEFAULT_STREAMING_BUDGET;
+		this.#streamingSliceTime = 0;
+		this.#streamingTaskCount = 0;
 		this.#fieldDataTable = new System.Map();
 		this.#isObjectListDirty = false;
 		this.#objectLightList = [];
@@ -962,7 +1009,7 @@ export class Scene3D extends Object {
 	 * @returns { boolean } 문서대로 다 지었으면 true.
 	 */
 	isReady() {
-		return !this.#isDestroyed && !this.#isContextLost && this.#pendingTaskCount === 0;
+		return !this.#isDestroyed && !this.#isContextLost && this.#pendingTaskCount === this.#streamingTaskCount;
 	}
 
 	//==============================================================================
@@ -972,7 +1019,106 @@ export class Scene3D extends Object {
 	 * @returns { Promise<void> } 지금까지 맡긴 고침이 끝나면 풀린다.
 	 */
 	async waitUntilReady() {
-		while (this.#pendingTaskCount > 0 && !this.#isDestroyed) {
+		while (this.#pendingTaskCount > this.#streamingTaskCount && !this.#isDestroyed) {
+			await this.#taskPromise;
+		}
+	}
+
+	//==============================================================================
+	// 나눠 읽기의 거리를 재는 자리 정하기. (물체의 streaming, 기본은 지금 카메라의 눈)
+	// - 여럿이면 그 가운데 가까운 것으로 잰다. (화면을 나눠 하는 두 사람, 순간 이동할 곳을 미리 읽기)
+	//==============================================================================
+	/**
+	 * @param { Array<Vector3> | null } positionList - 월드 자리들. (null 이면 카메라의 눈으로 돌아간다)
+	 * @example <caption>순간 이동할 곳을 미리 읽고 옮겨 가기</caption>
+	 * import { Scene3D, Vector3 } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("tower.scene3d.json", new TextEncoder().encode('{ "kind": "scene3d", "version": 1, "objects": [{ "name": "wall", "mesh": { "type": "box" } }] }'));
+	 * const tower = await scene.addObject({ name: "tower", prefab: "tower.scene3d.json", position: [500, 0, 0], streaming: { loadDistance: 40 } });
+	 * if (tower.isStreamedIn()) {
+	 * 	throw new Error("the tower is far away");
+	 * }
+	 * scene.setStreamingOrigins([scene.getCamera().getEyePosition(), Vector3.create(500, 0, 0)]);
+	 * scene.update(0);
+	 * await scene.waitUntilStreamed();
+	 * if (!tower.isStreamedIn() || scene.findObject("tower/wall") === null) {
+	 * 	throw new Error("the tower should be loaded");
+	 * }
+	 * scene.destroy();
+	 */
+	setStreamingOrigins(positionList) {
+		this.#streamingOriginList = positionList !== null ? positionList.map((position) => position.toArray()) : null;
+	}
+
+	//==============================================================================
+	// 나눠 읽기의 거리를 재는 자리 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<Vector3> | null } 정한 자리들. (정하지 않아 카메라의 눈으로 재면 null)
+	 */
+	getStreamingOrigins() {
+		return this.#streamingOriginList !== null ? this.#streamingOriginList.map((position) => Vector3.from(position)) : null;
+	}
+
+	//==============================================================================
+	// 나눠 읽기를 켜고 끄기. (끄면 다음 update 부터 멀리 있는 것까지 모두 읽어 둔다, 편집기와 길 찾기와 라이트맵 굽기)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 거리에 따라 읽고 내려놓을지. (기본 true)
+	 */
+	setStreamingEnabled(isEnabled) {
+		this.#isStreamingEnabled = isEnabled;
+	}
+
+	//==============================================================================
+	// 나눠 읽기를 켰는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켰으면 true.
+	 */
+	isStreamingEnabled() {
+		return this.#isStreamingEnabled;
+	}
+
+	//==============================================================================
+	// 나눠 읽기가 한 프레임에 쓸 시간 정하기. (물체 사이에서 나눈다, 모형 하나를 푸는 일은 나누지 못한다)
+	//==============================================================================
+	/**
+	 * @param { number } milliseconds - 밀리초. (기본 4)
+	 */
+	setStreamingBudget(milliseconds) {
+		this.#streamingBudget = milliseconds;
+	}
+
+	//==============================================================================
+	// 나눠 읽기가 한 프레임에 쓸 시간 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 밀리초.
+	 */
+	getStreamingBudget() {
+		return this.#streamingBudget;
+	}
+
+	//==============================================================================
+	// 지금 자리에서 읽을 구역을 다 읽었는지. (읽지 못한 구역은 알리고 센다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 읽거나 내려놓을 것이 남지 않았으면 true.
+	 */
+	isStreamed() {
+		return this.isReady() && this.#streamingTaskCount === 0 && this.#listStreamingChanges().length === 0;
+	}
+
+	//==============================================================================
+	// 지금 자리에서 읽을 구역을 다 읽을 때까지 기다리기. (순간 이동한 뒤의 가림막, 부르는 동안 update 를 부르지 않아도 된다)
+	//==============================================================================
+	/**
+	 * @returns { Promise<void> } 다 읽으면 풀린다. (읽지 못한 구역은 콘솔에 알리고 넘어간다)
+	 */
+	async waitUntilStreamed() {
+		while (!this.#isDestroyed && !this.#isContextLost && !this.isStreamed()) {
+			this.#updateStreaming();
 			await this.#taskPromise;
 		}
 	}
@@ -1772,6 +1918,9 @@ export class Scene3D extends Object {
 		}
 		const givenBytes = this.#givenFileTable.get(key);
 		this.#stalePrefabFileSet.add(key);
+		this.#recordList.filter((record) => isGiven(record.data.streaming)).forEach((record) => {
+			record.isStreamingFailed = false;
+		});
 		return this.#enqueue(async (serial) => {
 			const prefab = this.#prefabTable.get(key);
 			const userList = this.#recordList.filter((record) => record.prefabFileList.includes(key));
@@ -2003,6 +2152,7 @@ export class Scene3D extends Object {
 	 */
 	update(deltaTime) {
 		this.#elapsedTime += deltaTime;
+		this.#updateStreaming();
 		this.#updateMtoonSets(deltaTime);
 		for (const record of this.#recordList) {
 			const animation = record.data.animation;
@@ -2753,6 +2903,8 @@ export class Scene3D extends Object {
 			partList: [], // 프리팹 안의 물체. (안의 프리팹까지 그리는 차례로, #recordList 에서 이 물체 바로 뒤에 있다)
 			prefabKey: "", // 지금 펼친 프리팹. (문서와 다르면 다시 펼친다)
 			prefabFileList: [], // 펼치며 읽은 프리팹 파일. (안의 프리팹까지)
+			isStreamedOut: null, // 멀어서 안쪽을 읽지 않을지. (null 이면 아직 정하지 않았다)
+			isStreamingFailed: false, // 안쪽을 읽지 못했는지. (멀어졌다 다시 가까워지면 다시 읽는다)
 		};
 		record.object = new SceneObject3D(this, record);
 		record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
@@ -2799,6 +2951,9 @@ export class Scene3D extends Object {
 	//==============================================================================
 	#replaceObjectData(record, nextData) {
 		const { animation: previousAnimation, morphWeights: previousMorphWeights } = record.data;
+		if (record.data.prefab !== nextData.prefab || record.data.streaming !== nextData.streaming) {
+			record.isStreamingFailed = false; // 고친 값으로 다시 읽어 본다.
+		}
 		record.data = nextData;
 		this.#isObjectListDirty = true;
 		const animation = nextData.animation;
@@ -2860,8 +3015,9 @@ export class Scene3D extends Object {
 	//==============================================================================
 	// 파일을 읽는 일 맡기기. (부른 차례대로 하나씩, 지웠거나 컨텍스트를 잃어 헛일이 된 것은 조용히 끝낸다)
 	//==============================================================================
-	#enqueue(task) {
+	#enqueue(task, isStreaming = false) {
 		this.#pendingTaskCount += 1;
+		this.#streamingTaskCount += isStreaming ? 1 : 0;
 		const promise = this.#taskPromise.then(async () => {
 			try {
 				if (!this.#isDestroyed && !this.#isContextLost) {
@@ -2878,6 +3034,7 @@ export class Scene3D extends Object {
 					modelEntry.bytes = null; // 그림을 다 풀었으면 파일을 쥐고 있지 않는다. (다시 쓸 때 다시 읽는다)
 				}
 				this.#pendingTaskCount -= 1;
+				this.#streamingTaskCount -= isStreaming ? 1 : 0;
 				if (this.#pendingTaskCount === 0) {
 					this.#releaseRetiredTextures();
 				}
@@ -2940,7 +3097,7 @@ export class Scene3D extends Object {
 			if (isGiven(record.data.model) && !this.#modelTable.has(this.#readSourceKey(record))) {
 				pathSet.add(record.data.model);
 			}
-			if (isGiven(record.data.prefab) && !this.#prefabTable.has(joinScenePath("", record.data.prefab))) {
+			if (isGiven(record.data.prefab) && !this.#isStreamedOut(record) && !this.#prefabTable.has(joinScenePath("", record.data.prefab))) {
 				pathSet.add(record.data.prefab);
 			}
 			if (isGiven(record.data.terrain) && record.terrain === null) {
@@ -3123,6 +3280,122 @@ export class Scene3D extends Object {
 		this.#enqueue((serial) => this.#buildResources(serial, true)).catch((error) => {
 			System.console.error("Scene3D: 컨텍스트를 되살린 뒤 씬을 다시 짓지 못했습니다.", error);
 		});
+	}
+
+	//==============================================================================
+	// 나눠 읽기의 거리를 재는 자리. (정한 것이 없으면 카메라의 눈, 아직 그리지 않은 씬은 문서의 카메라)
+	//==============================================================================
+	#readStreamingOrigins() {
+		if (this.#streamingOriginList !== null) {
+			return this.#streamingOriginList;
+		}
+		const settings = this.#readActiveCamera();
+		if (settings !== null) {
+			this.#applyCamera(settings, this.#camera.getAspectRatio());
+		}
+		return [this.#camera.getEyePosition().toArray()];
+	}
+
+	//==============================================================================
+	// 물체의 구역까지의 거리.
+	//==============================================================================
+	#readStreamingDistance(record, originList) {
+		this.refreshLayout();
+		const { center, size } = record.data.streaming;
+		const middle = isGiven(center) ? center : [0, 0, 0];
+		const halfSize = isGiven(size) ? size.map((length) => length * 0.5) : [0, 0, 0];
+		const bounds = transformBounds({ minimum: middle.map((value, axis) => value - halfSize[axis]), maximum: middle.map((value, axis) => value + halfSize[axis]) }, record.worldMatrix);
+		return System.Math.min(...originList.map((position) => readBoundsDistance(bounds, position)));
+	}
+
+	//==============================================================================
+	// 멀어서 안쪽을 읽지 않을 물체인지. (아직 정하지 않은 것은 지금 거리로 정한다)
+	//==============================================================================
+	#isStreamedOut(record) {
+		if (record.root !== null || !isGiven(record.data.streaming)) {
+			record.isStreamedOut = null;
+			return false;
+		}
+		if (record.isStreamedOut === null) {
+			record.isStreamedOut = this.#isStreamingEnabled && this.#readStreamingDistance(record, this.#readStreamingOrigins()) > record.data.streaming.loadDistance;
+		}
+		return record.isStreamedOut;
+	}
+
+	//==============================================================================
+	// 읽거나 내려놓을 물체들. (내려놓을 것이 먼저, 그다음 가까운 차례)
+	//==============================================================================
+	#listStreamingChanges() {
+		const recordList = this.#recordList.filter((record) => record.root === null && isGiven(record.data.streaming));
+		if (recordList.length === 0) {
+			return [];
+		}
+		const originList = this.#isStreamingEnabled ? this.#readStreamingOrigins() : [];
+		const changeList = [];
+		for (const record of recordList) {
+			const { loadDistance, unloadDistance } = record.data.streaming;
+			const distance = this.#isStreamingEnabled ? this.#readStreamingDistance(record, originList) : 0;
+			const isLoaded = record.prefabKey !== "";
+			if (distance > (isGiven(unloadDistance) ? unloadDistance : loadDistance * STREAMING_UNLOAD_RATIO)) {
+				record.isStreamingFailed = false;
+				if (isLoaded) {
+					changeList.push({ record: record, isStreamedOut: true, distance: -1 });
+				}
+			}
+			else if (!isLoaded && !record.isStreamingFailed && distance <= loadDistance) {
+				changeList.push({ record: record, isStreamedOut: false, distance: distance });
+			}
+		}
+		return changeList.sort((first, second) => first.distance - second.distance);
+	}
+
+	//==============================================================================
+	// 나눠 읽기 한 걸음. (한 번에 하나씩, 다른 고침이 줄에 서 있으면 그 뒤에)
+	//==============================================================================
+	#updateStreaming() {
+		if (this.#isDestroyed || this.#isContextLost || this.#pendingTaskCount > 0) {
+			return;
+		}
+		const [change] = this.#listStreamingChanges();
+		if (change === undefined) {
+			return;
+		}
+		const { record, isStreamedOut } = change;
+		record.isStreamedOut = isStreamedOut;
+		this.#enqueue(async (serial) => {
+			this.#streamingSliceTime = System.performance.now();
+			try {
+				await this.#syncObjects([record], serial);
+				if (isStreamedOut) {
+					this.#releaseUnusedPrefabs();
+				}
+			}
+			catch (error) {
+				if (error !== STALE_TASK) {
+					record.isStreamingFailed = true;
+					record.isStreamedOut = true;
+				}
+				throw error;
+			}
+			finally {
+				this.#streamingSliceTime = 0;
+			}
+		}, true).catch((error) => {
+			System.console.error(`Scene3D: 물체 "${record.data.name}" 의 구역을 읽지 못했습니다.`, error);
+		});
+	}
+
+	//==============================================================================
+	// 아무도 쓰지 않는 프리팹의 문서와 재질 놓기. (구역을 내려놓은 뒤, 재질이 쥔 텍스처까지)
+	//==============================================================================
+	#releaseUnusedPrefabs() {
+		const usedFileSet = new System.Set(this.#recordList.flatMap((record) => record.prefabFileList));
+		for (const [file, prefab] of [...this.#prefabTable]) {
+			if (!usedFileSet.has(file)) {
+				this.#forgetPrefab(file);
+				prefab.materials.forEach((material) => this.#deleteMaterialEntry(material.name));
+			}
+		}
 	}
 
 	//==============================================================================
@@ -4144,6 +4417,11 @@ export class Scene3D extends Object {
 			try {
 				for (const part of partList) {
 					loadedList.push(await this.#loadObject(part, serial));
+					if (this.#streamingSliceTime !== 0 && System.performance.now() - this.#streamingSliceTime >= this.#streamingBudget) {
+						await waitForFrame();
+						this.#checkSerial(serial);
+						this.#streamingSliceTime = System.performance.now();
+					}
 				}
 			}
 			catch (error) {
@@ -4275,7 +4553,7 @@ export class Scene3D extends Object {
 		}
 		try {
 			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
-			const prefabKey = record.root === null && isGiven(data.prefab) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
+			const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
 			const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
 			const source = nextSource !== null ? nextSource : record;
 			const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;

@@ -304,10 +304,14 @@ const NAVIGATION_TABLE = {
 };
 const NAVIGATION_AREA_COUNT = 64; // NAVIGATION3D_MAXIMUM_AREAS 와 같다. (이 층은 길 찾기를 모른다)
 
+export const STREAMING_UNLOAD_RATIO = 1.25; // 내려놓는 거리를 적지 않았을 때 읽는 거리의 배. (경계에서 오가며 거듭 읽지 않게)
+// 나눠 읽기. (프리팹을 놓은 물체를 가까울 때만 읽는 거리와 구역 상자, 상자는 물체의 좌표이고 적지 않으면 물체의 자리)
+const STREAMING_TABLE = { loadDistance: "number", unloadDistance: "number", center: "vector3", size: "vector3" };
+
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
-	tag: "string", userData: "record", prefab: "file",
+	tag: "string", userData: "record", prefab: "file", streaming: { table: STREAMING_TABLE },
 	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
@@ -580,6 +584,7 @@ export function checkSceneObject(object, path) {
 	if (excludedName !== undefined) {
 		throw new SceneError3D("excludedWithPrefab", `Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`, { nameList: [excludedName], pathList: [path] });
 	}
+	checkSceneStreaming(object, path);
 	if (isRecord(object.terrain)) {
 		checkSceneTerrain(object, path);
 	}
@@ -588,6 +593,26 @@ export function checkSceneObject(object, path) {
 	}
 	checkSceneCollider(object, path);
 	checkSceneObjectNavigation(object, path);
+}
+
+//==============================================================================
+// 나눠 읽기 칸 살피기. (프리팹을 놓은 물체에만, 내려놓는 거리는 읽는 거리보다 짧을 수 없다)
+//==============================================================================
+function checkSceneStreaming(object, path) {
+	const streaming = object.streaming;
+	if (!isRecord(streaming)) {
+		return;
+	}
+	const streamingPath = `${path}.streaming`;
+	if (typeof object.prefab !== "string") {
+		throw new SceneError3D("streamingWithoutPrefab", `Scene3D: ${streamingPath} 은(는) prefab 이 있는 물체에만 적는다.`, { pathList: [streamingPath] });
+	}
+	if (!isNumber(streaming.loadDistance)) {
+		throwInvalid(`${streamingPath}.loadDistance`, expectMinimum(0));
+	}
+	checkRange(streaming, "loadDistance", streamingPath, (value) => value >= 0, expectMinimum(0));
+	checkRange(streaming, "unloadDistance", streamingPath, (value) => value >= streaming.loadDistance, expectMinimum(streaming.loadDistance));
+	checkRange(streaming, "size", streamingPath, (value) => value.every((length) => length > 0), POSITIVE_VECTOR_EXPECTED);
 }
 
 //==============================================================================

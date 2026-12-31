@@ -398,7 +398,7 @@ export function readTexturePath(value) {
  */
 export function stripMissingModel(object, missingFileSet) {
 	const isMissing = (path) => typeof path === "string" && missingFileSet.has(joinScenePath("", path));
-	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? writeValue(writeValue(stripped, [name], undefined), ["collider"], undefined) : stripped, object);
+	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? [name, "collider", "streaming"].reduce((next, strippedName) => writeValue(next, [strippedName], undefined), stripped) : stripped, object);
 	if (isRecord(object.foliage)) {
 		if (isMissing(object.foliage.file)) {
 			return writeValue(result, ["foliage"], undefined);
