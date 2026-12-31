@@ -20,6 +20,7 @@ const HUGE_LENGTH = 1e18;
 // 마우스 이음매가 도는 것을 누그러뜨리는 진동수와 감쇠비. (목표 각도 없이 속도만 줄인다)
 const MOUSE_ANGULAR_HERTZ = 0.5;
 const MOUSE_ANGULAR_DAMPING_RATIO = 0.1;
+const AXIS_MASS_LIMIT = 1.5; // 준비 때 센 유효 질량을 지금의 몇 배까지 그대로 쓸지. (2 부터는 풀수록 어긋난다)
 
 
 //==============================================================================
@@ -713,6 +714,8 @@ export class JointData2D extends Object {
 		this.inverseMassBY = 0;
 		this.inverseInertiaA = 0;
 		this.inverseInertiaB = 0;
+		this.lockedInverseMassX = 0; // 두 몸이 모두 x 로 밀리지 않을 때만, 잠기지 않았을 때의 역질량. (아니면 0)
+		this.lockedInverseMassY = 0;
 		this.frameAX = 0;
 		this.frameAY = 0;
 		this.frameBX = 0;
@@ -1268,6 +1271,36 @@ export function computeRelativeAngle(cosineB, sineB, cosineA, sineA) {
 }
 
 //==============================================================================
+// 한 방향의 유효 역질량에 더할 잠긴 축의 몫. (잠긴 축이 없으면 0)
+//==============================================================================
+/**
+ * @param { JointData2D } joint
+ * @param { number } axisX
+ * @param { number } axisY
+ * @returns { number }
+ */
+function computeLockedInverseMass(joint, axisX, axisY) {
+	return joint.lockedInverseMassX * axisX * axisX + joint.lockedInverseMassY * axisY * axisY;
+}
+
+//==============================================================================
+// 한 방향의 유효 질량. (작은 걸음 사이에 축과 팔이 돌아 준비 때 값이 지금의 두 배에 가까워지면 풀 때마다 어긋남이 커진다. 그때만 지금 값으로 바꾼다)
+//==============================================================================
+/**
+ * @param { JointData2D } joint
+ * @param { number } preparedMass 준비 때 센 값.
+ * @param { number } axisX
+ * @param { number } axisY
+ * @param { number } crossA
+ * @param { number } crossB
+ * @returns { number }
+ */
+function chooseAxisMass(joint, preparedMass, axisX, axisY, crossA, crossB) {
+	const massInverse = (joint.inverseMassAX + joint.inverseMassBX) * axisX * axisX + (joint.inverseMassAY + joint.inverseMassBY) * axisY * axisY + joint.inverseInertiaA * crossA * crossA + joint.inverseInertiaB * crossB * crossB + computeLockedInverseMass(joint, axisX, axisY);
+	return massInverse * preparedMass > AXIS_MASS_LIMIT ? 1 / massInverse : preparedMass;
+}
+
+//==============================================================================
 // 2x2 대칭 행렬 풀기. ([x, y])
 //==============================================================================
 /**
@@ -1318,6 +1351,10 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 	joint.inverseMassBY = inverseMassBY;
 	joint.inverseInertiaA = inverseInertiaA;
 	joint.inverseInertiaB = inverseInertiaB;
+	// 축이 잠긴 몸은 그 축으로 밀리지 않아 닻의 팔만 유효 질량에 남고, 팔이 짧아지면 충격이 끝없이 커진다. 잠긴 축에 몸의 질량을 더해 막는다.
+	const plainInverseMass = joint.type === JointType2D.mouse ? bodyDataB.inverseMass : bodyDataA.inverseMass + bodyDataB.inverseMass;
+	joint.lockedInverseMassX = inverseMassAX + inverseMassBX > 0 ? 0 : plainInverseMass;
+	joint.lockedInverseMassY = inverseMassAY + inverseMassBY > 0 ? 0 : plainInverseMass;
 
 	// 닻. (질량 중심 기준, 월드 방향)
 	const localOffsetAX = joint.localAnchorAX - bodyDataA.localCenterX;
@@ -1348,7 +1385,7 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 		const crossA = joint.frameAX * axisY - joint.frameAY * axisX;
 		const crossB = joint.frameBX * axisY - joint.frameBY * axisX;
 		const massInverse = (inverseMassAX + inverseMassBX) * axisX * axisX + (inverseMassAY + inverseMassBY) * axisY * axisY + inverseInertiaA * crossA * crossA + inverseInertiaB * crossB * crossB;
-		joint.axialMass = massInverse > 0 ? 1 / massInverse : 0;
+		joint.axialMass = massInverse > 0 ? 1 / (massInverse + computeLockedInverseMass(joint, axisX, axisY)) : 0;
 		joint.distanceSoftness = makeSoftness(2 * context.contactHertz, context.jointDampingRatio, subStepTime);
 		joint.springSoftness = makeSoftness(joint.hertz, joint.dampingRatio, subStepTime);
 	}
@@ -1396,11 +1433,11 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 		const perpendicularCrossA = (offsetX + joint.frameAX) * perpendicularY - (offsetY + joint.frameAY) * perpendicularX;
 		const perpendicularCrossB = joint.frameBX * perpendicularY - joint.frameBY * perpendicularX;
 		const perpendicularMassInverse = (inverseMassAX + inverseMassBX) * perpendicularX * perpendicularX + (inverseMassAY + inverseMassBY) * perpendicularY * perpendicularY + inverseInertiaA * perpendicularCrossA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB * perpendicularCrossB;
-		joint.perpendicularMass = perpendicularMassInverse > 0 ? 1 / perpendicularMassInverse : 0;
+		joint.perpendicularMass = perpendicularMassInverse > 0 ? 1 / (perpendicularMassInverse + computeLockedInverseMass(joint, perpendicularX, perpendicularY)) : 0;
 		const axialCrossA = (offsetX + joint.frameAX) * joint.axisAY - (offsetY + joint.frameAY) * joint.axisAX;
 		const axialCrossB = joint.frameBX * joint.axisAY - joint.frameBY * joint.axisAX;
 		const axialMassInverse = (inverseMassAX + inverseMassBX) * joint.axisAX * joint.axisAX + (inverseMassAY + inverseMassBY) * joint.axisAY * joint.axisAY + inverseInertiaA * axialCrossA * axialCrossA + inverseInertiaB * axialCrossB * axialCrossB;
-		joint.axialMass = axialMassInverse > 0 ? 1 / axialMassInverse : 0;
+		joint.axialMass = axialMassInverse > 0 ? 1 / (axialMassInverse + computeLockedInverseMass(joint, joint.axisAX, joint.axisAY)) : 0;
 		joint.motorMass = angularMassInverse > 0 ? 1 / angularMassInverse : 0;
 		joint.springSoftness = makeSoftness(joint.hertz, joint.dampingRatio, subStepTime);
 	}
@@ -1552,7 +1589,7 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		}
 		const crossA = anchorAX * axisY - anchorAY * axisX;
 		const crossB = anchorBX * axisY - anchorBY * axisX;
-		const axialMass = joint.axialMass;
+		const axialMass = chooseAxisMass(joint, joint.axialMass, axisX, axisY, crossA, crossB);
 		const isSoft = joint.enableSpring && (joint.minLength < joint.maxLength || !joint.enableLimit);
 		if (isSoft) {
 			if (joint.hertz > 0) {
@@ -1727,7 +1764,7 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		const k11 = inverseMassAX + inverseMassBX + anchorAY * anchorAY * inverseInertiaA + anchorBY * anchorBY * inverseInertiaB;
 		const k12 = -anchorAY * anchorAX * inverseInertiaA - anchorBY * anchorBX * inverseInertiaB;
 		const k22 = inverseMassAY + inverseMassBY + anchorAX * anchorAX * inverseInertiaA + anchorBX * anchorBX * inverseInertiaB;
-		const solution = solveSymmetric22(k11, k12, k22, relativeVelocityX + biasX, relativeVelocityY + biasY);
+		const solution = solveSymmetric22(k11 > 0 ? k11 + joint.lockedInverseMassX : 0, k12, k22 > 0 ? k22 + joint.lockedInverseMassY : 0, relativeVelocityX + biasX, relativeVelocityY + biasY);
 		const impulseX = -massScale * solution[0] - impulseScale * joint.linearImpulseX;
 		const impulseY = -massScale * solution[1] - impulseScale * joint.linearImpulseY;
 		joint.linearImpulseX += impulseX;
@@ -1794,7 +1831,7 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 			}
 			const relativeVelocityX = velocityBX - angularVelocityB * anchorBY - velocityAX + angularVelocityA * leverAY;
 			const relativeVelocityY = velocityBY + angularVelocityB * anchorBX - velocityAY - angularVelocityA * leverAX;
-			const solution = solveSymmetric22(k11, k12, k22, relativeVelocityX + biasX, relativeVelocityY + biasY);
+			const solution = solveSymmetric22(k11 > 0 ? k11 + joint.lockedInverseMassX : 0, k12, k22 > 0 ? k22 + joint.lockedInverseMassY : 0, relativeVelocityX + biasX, relativeVelocityY + biasY);
 			const oldImpulseX = isSpring ? joint.linearImpulseX : joint.motorLinearImpulseX;
 			const oldImpulseY = isSpring ? joint.linearImpulseY : joint.motorLinearImpulseY;
 			let newImpulseX = oldImpulseX - massScale * solution[0] - impulseScale * oldImpulseX;
@@ -1834,11 +1871,12 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		const translation = axisX * offsetX + axisY * offsetY;
 		const axialCrossA = (offsetX + anchorAX) * axisY - (offsetY + anchorAY) * axisX;
 		const axialCrossB = anchorBX * axisY - anchorBY * axisX;
+		const axialMass = chooseAxisMass(joint, joint.axialMass, axisX, axisY, axialCrossA, axialCrossB);
 
 		// 모터.
 		if (joint.enableMotor && isSlider) {
 			const speed = axisX * (velocityBX - velocityAX) + axisY * (velocityBY - velocityAY) + axialCrossB * angularVelocityB - axialCrossA * angularVelocityA;
-			let impulse = joint.axialMass * (joint.motorSpeed - speed);
+			let impulse = axialMass * (joint.motorSpeed - speed);
 			const oldImpulse = joint.motorImpulse;
 			const maximumImpulse = subStepTime * joint.maxMotorTorque;
 			joint.motorImpulse = System.Math.max(-maximumImpulse, System.Math.min(oldImpulse + impulse, maximumImpulse));
@@ -1865,7 +1903,7 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 			const springSoftness = joint.springSoftness;
 			const bias = springSoftness.biasRate * (translation - joint.springTarget);
 			const speed = axisX * (velocityBX - velocityAX) + axisY * (velocityBY - velocityAY) + axialCrossB * angularVelocityB - axialCrossA * angularVelocityA;
-			const impulse = -springSoftness.massScale * joint.axialMass * (speed + bias) - springSoftness.impulseScale * joint.springImpulse;
+			const impulse = -springSoftness.massScale * axialMass * (speed + bias) - springSoftness.impulseScale * joint.springImpulse;
 			joint.springImpulse += impulse;
 			velocityAX -= inverseMassAX * impulse * axisX;
 			velocityAY -= inverseMassAY * impulse * axisY;
@@ -1892,7 +1930,7 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 				}
 				const speed = sign * (axisX * (velocityBX - velocityAX) + axisY * (velocityBY - velocityAY) + axialCrossB * angularVelocityB - axialCrossA * angularVelocityA);
 				const oldImpulse = side === 0 ? joint.lowerImpulse : joint.upperImpulse;
-				let impulse = -joint.axialMass * massScale * (speed + bias) - impulseScale * oldImpulse;
+				let impulse = -axialMass * massScale * (speed + bias) - impulseScale * oldImpulse;
 				const newImpulse = System.Math.max(oldImpulse + impulse, 0);
 				impulse = newImpulse - oldImpulse;
 				if (side === 0) {
@@ -1936,12 +1974,13 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 			const k11 = (inverseMassAX + inverseMassBX) * perpendicularX * perpendicularX + (inverseMassAY + inverseMassBY) * perpendicularY * perpendicularY + inverseInertiaA * perpendicularCrossA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB * perpendicularCrossB;
 			const k12 = inverseInertiaA * perpendicularCrossA + inverseInertiaB * perpendicularCrossB;
 			const k22 = isFixedRotation ? 1 : inverseInertiaA + inverseInertiaB;
-			const solution = solveSymmetric22(k11, k12, k22, speed + bias, angularSpeed + angularBias);
+			const solution = solveSymmetric22(k11 > 0 ? k11 + computeLockedInverseMass(joint, perpendicularX, perpendicularY) : 0, k12, k22, speed + bias, angularSpeed + angularBias);
 			impulse = -massScale * solution[0] - impulseScale * joint.perpendicularImpulse;
 			angularImpulse = -massScale * solution[1] - impulseScale * joint.angularImpulse;
 		}
 		else {
-			impulse = -massScale * joint.perpendicularMass * (speed + bias) - impulseScale * joint.perpendicularImpulse;
+			const perpendicularMass = chooseAxisMass(joint, joint.perpendicularMass, perpendicularX, perpendicularY, perpendicularCrossA, perpendicularCrossB);
+			impulse = -massScale * perpendicularMass * (speed + bias) - impulseScale * joint.perpendicularImpulse;
 		}
 		joint.perpendicularImpulse += impulse;
 		joint.angularImpulse += angularImpulse;

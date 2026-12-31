@@ -1167,6 +1167,28 @@ test("motorjoint", () => {
 });
 
 // 마우스 이음매: 잡은 점이 목표로 가고, 벽에 걸리고, 힘 한도를 지키고, 자던 몸을 깨운다.
+// 제자리에 잠긴 몸을 가운데가 아닌 곳에서 끌어도 폭주하지 않고 잡은 점이 목표 쪽으로 돈다.
+test("lockedjoint", () => {
+	const world = createWorld({ gravity: vector(0, 0, 0) });
+	const holder = createBody(world, E.BodyType3D.static, vector(0, 0, 0), E.Sphere3D.create(vector(0, 0, 0), 0.1));
+	const locks = E.MotionLock3D.positionX | E.MotionLock3D.positionY | E.MotionLock3D.positionZ;
+	const dial = createBody(world, E.BodyType3D.dynamic, vector(0, 5, 0), E.Box3D.makeBox(1, 0.5, 0.5), { motionLocks: locks });
+	const definition = new E.MouseJointDefinition3D();
+	definition.bodyIdA = holder.bodyId;
+	definition.bodyIdB = dial.bodyId;
+	definition.setWorldFrame(world, vector(1, 5, 0));
+	definition.target = vector(0, 8, 0);
+	world.createMouseJoint(definition);
+	let fastest = 0;
+	for (let step = 0; step < 600; ++step) {
+		world.step(STEP, 4);
+		fastest = Math.max(fastest, Math.hypot(...toArray(dial.body.getAngularVelocity())));
+	}
+	check(fastest < 100, "가장 빠른 회전 " + fastest);
+	checkNear(toArray(dial.body.getPosition()), [0, 5, 0], 1e-9, "잠긴 자리");
+	checkNear(toArray(dial.body.getWorldPoint(vector(1, 0, 0))), [0, 6, 0], 0.05, "목표 쪽으로 돈 잡은 점");
+});
+
 test("mousejoint", () => {
 	const world = createWorld();
 	const ground = createGround(world);

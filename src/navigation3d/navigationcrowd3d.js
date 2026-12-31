@@ -775,7 +775,8 @@ export class NavigationCrowd3D extends Object {
 					break;
 				}
 				const isStanding = other.state === NavigationAgentState3D.arrived || other.state === NavigationAgentState3D.idle || other.yieldPhase === YieldPhase3D.returning;
-				if (!other.isYieldEnabled || !isStanding || other.polygon === 0 || isTargetShared(agent, other) || !canTakeTurn(agent, other) || measurePathTo(agent, other.x, other.z, combinedRadius * 0.98) < 0) {
+				// 새 목표의 길 찾기를 기다리는 에이전트는 곧 스스로 떠난다.
+				if (!other.isYieldEnabled || !isStanding || other.isPathNeeded || other.polygon === 0 || isTargetShared(agent, other) || !canTakeTurn(agent, other) || measurePathTo(agent, other.x, other.z, combinedRadius * 0.98) < 0) {
 					continue;
 				}
 				agent.blockedTime = startYield(mesh, this.#agentList, other, agent) ? 0 : YIELD_BLOCKED_TIME - YIELD_RETRY_TIME;

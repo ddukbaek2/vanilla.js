@@ -828,6 +828,43 @@ test("crowdyieldrebuild", () => {
 	check(guard.getPosition().distance(vector(0, 0, 0)) < 0.15 && !guard.isYielding(), "돌아옴 " + toArray(guard.getPosition()));
 });
 
+// 새 목표의 길을 기다리는 에이전트는 비킬 상대가 되지 않아 목표를 잃지 않는다.
+test("crowdyieldwaiting", () => {
+	const mesh = buildMesh((source) => {
+		source.addShape(E.Box3D.makeBox(8, 0.5, 0.6), vector(0, -0.5, 0));
+		source.addShape(E.Box3D.makeBox(2, 0.5, 3), vector(9, -0.5, 0));
+		source.addShape(E.Box3D.makeBox(10, 0.5, 10), vector(0, -0.5, 40));
+	});
+	const goal = vector(9, 0, -1.5);
+	for (let when = 50; when < 58; ++when) {
+		const crowd = new E.NavigationCrowd3D();
+		const definition = new E.NavigationAgentDefinition3D();
+		definition.position = vector(-3, 0, 0);
+		const guard = crowd.getAgent(crowd.addAgent(definition));
+		guard.setYieldEnabled(true);
+		guard.setTarget(vector(1, 0, 0));
+		// 다른 방에서 걸음마다 목표를 바꿔 길 찾기 차례를 채우는 무리.
+		const chaserList = [];
+		for (let index = 0; index < 40; ++index) {
+			definition.position = vector(-9 + index % 10 * 2, 0, 32 + Math.floor(index / 10) * 4);
+			chaserList.push(crowd.getAgent(crowd.addAgent(definition)));
+		}
+		for (let step = 0; step < 240; ++step) {
+			crowd.update(mesh, STEP);
+		}
+		definition.position = vector(-0.5, 0, 0);
+		crowd.getAgent(crowd.addAgent(definition)).setTarget(vector(9, 0, 1.5));
+		for (let step = 0; step < 900; ++step) {
+			chaserList.forEach((chaser) => chaser.setTarget(vector(9 * Math.cos(step / 100), 0, 40 + 9 * Math.sin(step / 100))));
+			if (step === when) {
+				guard.setTarget(goal);
+			}
+			crowd.update(mesh, STEP);
+		}
+		check(guard.getPosition().distance(goal) < 1, `새 목표에 감 (${when}) ` + toArray(guard.getPosition()));
+	}
+});
+
 // 비싼 구역은 곧게 보여도 돌아간다.
 test("crowdarea", () => {
 	const mud = 3;

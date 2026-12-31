@@ -7,7 +7,7 @@ import { Vector3 } from "../base/vector3.js";
 import { Quaternion } from "../base/quaternion.js";
 import { PhysicsMath2D } from "../base/physicsmath2d.js";
 import { Softness, makeSoftness } from "../base/softness.js";
-import { BodyData3D } from "./body3d.js";
+import { BodyData3D, MotionLock3D } from "./body3d.js";
 import { BodyId3D, JointId3D } from "./physicsid3d.js";
 import { PhysicsMath3D, chooseNumber, chooseUsableNumber, invertSymmetric, isUsableNumber, writeRotationMatrix } from "./physicsmath3d.js";
 import { BODY_DELTA, BODY_INVERSE_INERTIA, BODY_MATRIX, BODY_STRIDE, StepContext3D, applySolverImpulse, computeAxisInertia } from "./solver3d.js";
@@ -36,6 +36,7 @@ const WORK_ARM_B = 12;
 const WORK_AXIS_B = 15;
 const WORK_SEPARATION = 24;
 const WORK_ROW = 27;
+const WORK_ROW_LOCK = 36; // 지금 줄의 유효 역질량에 더할 몫. (축이 잠긴 몸에만)
 // 마우스 이음매가 도는 것을 누그러뜨리는 진동수와 감쇠비. (목표 돌림 없이 속도만 줄인다)
 const MOUSE_ANGULAR_HERTZ = 0.5;
 const MOUSE_ANGULAR_DAMPING_RATIO = 0.1;
@@ -839,8 +840,14 @@ export class JointData3D extends Object {
 		this.solverOffsetA = 0;
 		this.solverOffsetB = 0;
 		this.frame = new System.Float64Array(27); // 걸음 처음의 틀. (work 의 앞 27 칸과 같은 꼴, 끝 셋은 질량 중심 사이)
-		this.work = new System.Float64Array(36);
+		this.work = new System.Float64Array(37);
 		this.mass = new System.Float64Array(6);
+		this.lockedInverseMassX = 0; // 두 몸이 모두 x 로 밀리지 않을 때만, 잠기지 않았을 때의 역질량. (아니면 0)
+		this.lockedInverseMassY = 0;
+		this.lockedInverseMassZ = 0;
+		this.lockedInverseInertiaX = 0; // 두 몸이 모두 x 둘레로 돌지 않을 때만, 잠기지 않았을 때의 역관성. (아니면 0)
+		this.lockedInverseInertiaY = 0;
+		this.lockedInverseInertiaZ = 0;
 		this.inverseMass = new System.Float64Array(6);
 		this.springSoftness = new Softness();
 		this.linearSoftness = new Softness();
@@ -1460,6 +1467,13 @@ export class Joint3D extends Object {
 export function prepareJoint(joint, bodyA, bodyB, context) {
 	joint.solverOffsetA = (bodyA.solverIndex + 1) * BODY_STRIDE;
 	joint.solverOffsetB = (bodyB.solverIndex + 1) * BODY_STRIDE;
+	// 축이 잠긴 몸은 그 축으로 밀리지 않아 닻의 팔만 유효 질량에 남고, 팔이 짧아지면 충격이 끝없이 커진다. 잠긴 축에 몸의 질량을 더해 막는다.
+	joint.lockedInverseMassX = computeLockedInverseMass(joint, bodyA, bodyB, MotionLock3D.positionX);
+	joint.lockedInverseMassY = computeLockedInverseMass(joint, bodyA, bodyB, MotionLock3D.positionY);
+	joint.lockedInverseMassZ = computeLockedInverseMass(joint, bodyA, bodyB, MotionLock3D.positionZ);
+	joint.lockedInverseInertiaX = computeLockedInverseInertia(joint, bodyA, bodyB, MotionLock3D.rotationX);
+	joint.lockedInverseInertiaY = computeLockedInverseInertia(joint, bodyA, bodyB, MotionLock3D.rotationY);
+	joint.lockedInverseInertiaZ = computeLockedInverseInertia(joint, bodyA, bodyB, MotionLock3D.rotationZ);
 	const frame = joint.frame;
 	writeJointFrame(frame, 0, joint.localAnchorAX, joint.localAnchorAY, joint.localAnchorAZ, joint.localRotationAX, joint.localRotationAY, joint.localRotationAZ, joint.localRotationAW, bodyA);
 	writeJointFrame(frame, 12, joint.localAnchorBX, joint.localAnchorBY, joint.localAnchorBZ, joint.localRotationBX, joint.localRotationBY, joint.localRotationBZ, joint.localRotationBW, bodyB);
@@ -1488,6 +1502,40 @@ export function prepareJoint(joint, bodyA, bodyB, context) {
 		clearImpulses(joint, 6, joint.maxMotorForce > 0);
 		clearImpulses(joint, 9, joint.maxMotorTorque > 0);
 	}
+}
+
+//==============================================================================
+// 두 몸이 모두 밀리지 않는 축의 역질량. (잠기지 않았을 때의 값, 하나라도 밀리면 0)
+//==============================================================================
+/**
+ * @param { JointData3D } joint
+ * @param { BodyData3D } bodyA
+ * @param { BodyData3D } bodyB
+ * @param { number } motionLock 볼 축. (MotionLock3D)
+ * @returns { number }
+ */
+function computeLockedInverseMass(joint, bodyA, bodyB, motionLock) {
+	const inverseMassA = joint.type === JointType3D.mouse ? 0 : bodyA.inverseMass;
+	const inverseMassB = bodyB.inverseMass;
+	const isMovable = (inverseMassA > 0 && (bodyA.motionLocks & motionLock) === 0) || (inverseMassB > 0 && (bodyB.motionLocks & motionLock) === 0);
+	return isMovable ? 0 : inverseMassA + inverseMassB;
+}
+
+//==============================================================================
+// 두 몸이 모두 돌지 않는 축의 역관성. (잠기지 않았을 때 세 축의 평균, 하나라도 돌면 0)
+//==============================================================================
+/**
+ * @param { JointData3D } joint
+ * @param { BodyData3D } bodyA
+ * @param { BodyData3D } bodyB
+ * @param { number } motionLock 볼 축. (MotionLock3D)
+ * @returns { number }
+ */
+function computeLockedInverseInertia(joint, bodyA, bodyB, motionLock) {
+	const inverseInertiaA = joint.type === JointType3D.mouse ? 0 : (bodyA.localInverseInertia[0] + bodyA.localInverseInertia[1] + bodyA.localInverseInertia[2]) / 3;
+	const inverseInertiaB = (bodyB.localInverseInertia[0] + bodyB.localInverseInertia[1] + bodyB.localInverseInertia[2]) / 3;
+	const isMovable = (inverseInertiaA > 0 && (bodyA.motionLocks & motionLock) === 0) || (inverseInertiaB > 0 && (bodyB.motionLocks & motionLock) === 0);
+	return isMovable ? 0 : inverseInertiaA + inverseInertiaB;
 }
 
 //==============================================================================
@@ -1591,18 +1639,20 @@ function writeLinearRow(work, axisX, axisY, axisZ) {
 	work[WORK_ROW + 6] = work[WORK_ARM_B + 1] * axisZ - work[WORK_ARM_B + 2] * axisY;
 	work[WORK_ROW + 7] = work[WORK_ARM_B + 2] * axisX - work[WORK_ARM_B] * axisZ;
 	work[WORK_ROW + 8] = work[WORK_ARM_B] * axisY - work[WORK_ARM_B + 1] * axisX;
+	work[WORK_ROW_LOCK] = 0;
 }
 
 //==============================================================================
 // 도는 줄 쓰기. (축을 두고 B 가 A 에 대해 도는 속도)
 //==============================================================================
 /**
- * @param { Float64Array } work
+ * @param { JointData3D } joint
  * @param { number } axisX
  * @param { number } axisY
  * @param { number } axisZ
  */
-function writeAngularRow(work, axisX, axisY, axisZ) {
+function writeAngularRow(joint, axisX, axisY, axisZ) {
+	const work = joint.work;
 	work[WORK_ROW] = 0;
 	work[WORK_ROW + 1] = 0;
 	work[WORK_ROW + 2] = 0;
@@ -1612,6 +1662,7 @@ function writeAngularRow(work, axisX, axisY, axisZ) {
 	work[WORK_ROW + 6] = axisX;
 	work[WORK_ROW + 7] = axisY;
 	work[WORK_ROW + 8] = axisZ;
+	work[WORK_ROW_LOCK] = joint.lockedInverseInertiaX * axisX * axisX + joint.lockedInverseInertiaY * axisY * axisY + joint.lockedInverseInertiaZ * axisZ * axisZ;
 }
 
 //==============================================================================
@@ -1660,10 +1711,11 @@ function solveRow(joint, bodies, mode, slot, bias, massScale, impulseScale, lowe
 		if (!(inverseMass > 0)) {
 			return;
 		}
+		const lockedInverseMass = joint.lockedInverseMassX * linearX * linearX + joint.lockedInverseMassY * linearY * linearY + joint.lockedInverseMassZ * linearZ * linearZ + work[WORK_ROW_LOCK];
 		const velocity = (bodies[offsetB] - bodies[offsetA]) * linearX + (bodies[offsetB + 1] - bodies[offsetA + 1]) * linearY + (bodies[offsetB + 2] - bodies[offsetA + 2]) * linearZ
 			+ (bodies[offsetB + 3] * angularBX + bodies[offsetB + 4] * angularBY + bodies[offsetB + 5] * angularBZ) - (bodies[offsetA + 3] * angularAX + bodies[offsetA + 4] * angularAY + bodies[offsetA + 5] * angularAZ);
 		const oldImpulse = joint.impulses[slot];
-		const newImpulse = System.Math.max(lowerImpulse, System.Math.min(upperImpulse, oldImpulse - massScale * (velocity + bias) / inverseMass - impulseScale * oldImpulse));
+		const newImpulse = System.Math.max(lowerImpulse, System.Math.min(upperImpulse, oldImpulse - massScale * (velocity + bias) / (inverseMass + lockedInverseMass) - impulseScale * oldImpulse));
 		joint.impulses[slot] = newImpulse;
 		impulse = newImpulse - oldImpulse;
 	}
@@ -1719,6 +1771,19 @@ function solveLimitRow(joint, bodies, context, mode, slot, gap) {
 }
 
 //==============================================================================
+// 유효 역질량 행렬에 잠긴 축의 몫 더하기. (팔도 힘을 받지 않는 축은 그대로 0)
+//==============================================================================
+/**
+ * @param { JointData3D } joint
+ * @param { Float64Array } mass
+ */
+function addLockedMass(joint, mass) {
+	mass[0] += mass[0] > 0 ? joint.lockedInverseMassX : 0;
+	mass[1] += mass[1] > 0 ? joint.lockedInverseMassY : 0;
+	mass[2] += mass[2] > 0 ? joint.lockedInverseMassZ : 0;
+}
+
+//==============================================================================
 // 유효 질량 행렬 뒤집기. (축이 잠겨 뒤집을 수 없으면 남은 축만 뒤집는다)
 //==============================================================================
 /**
@@ -1762,6 +1827,7 @@ function computePointMass(joint, bodies) {
 	}
 	addPointMass(bodies, joint.solverOffsetA, work[WORK_ARM_A], work[WORK_ARM_A + 1], work[WORK_ARM_A + 2], mass);
 	addPointMass(bodies, joint.solverOffsetB, work[WORK_ARM_B], work[WORK_ARM_B + 1], work[WORK_ARM_B + 2], mass);
+	addLockedMass(joint, mass);
 	invertJointMass(mass, joint.inverseMass);
 }
 
@@ -1969,7 +2035,7 @@ function solveAngularLock(joint, bodies, mode, isPinned) {
 		const axisX = work[slot];
 		const axisY = work[slot + 1];
 		const axisZ = work[slot + 2];
-		writeAngularRow(work, axisX, axisY, axisZ);
+		writeAngularRow(joint, axisX, axisY, axisZ);
 		if (isPinned) {
 			blendPointImpulse(joint, bodies);
 		}
@@ -2106,7 +2172,7 @@ function solveBallLimits(joint, bodies, context, mode) {
 		const sine = System.Math.sqrt(crossX * crossX + crossY * crossY + crossZ * crossZ);
 		if (sine > 1e-9) {
 			const angle = PhysicsMath2D.computeAtan2(sine, alignment);
-			writeAngularRow(work, -crossX / sine, -crossY / sine, -crossZ / sine);
+			writeAngularRow(joint, -crossX / sine, -crossY / sine, -crossZ / sine);
 			blendPointImpulse(joint, bodies);
 			solveLimitRow(joint, bodies, context, mode, 10, joint.coneAngle - angle);
 		}
@@ -2115,7 +2181,7 @@ function solveBallLimits(joint, bodies, context, mode) {
 		// 비틀림. (상대 회전의 x 축 몫, 축은 두 x 축의 가운데)
 		const angle = computeTwistAngle(work);
 		const scale = 1 / (1 + alignment);
-		writeAngularRow(work, scale * (axisAX + axisBX), scale * (axisAY + axisBY), scale * (axisAZ + axisBZ));
+		writeAngularRow(joint, scale * (axisAX + axisBX), scale * (axisAY + axisBY), scale * (axisAZ + axisBZ));
 		blendPointImpulse(joint, bodies);
 		solveLimitRow(joint, bodies, context, mode, 8, angle - joint.lowerLimit);
 		negateRow(work);
@@ -2167,11 +2233,11 @@ function solveHingeJoint(joint, bodies, context, mode) {
 		const axisX = work[slot];
 		const axisY = work[slot + 1];
 		const axisZ = work[slot + 2];
-		writeAngularRow(work, axisX, axisY, axisZ);
+		writeAngularRow(joint, axisX, axisY, axisZ);
 		blendPointImpulse(joint, bodies);
 		solveEqualityRow(joint, bodies, mode, 3 + axis, errorX * axisX + errorY * axisY + errorZ * axisZ, softness.biasRate, softness.massScale, softness.impulseScale, false);
 	}
-	writeAngularRow(work, hingeX, hingeY, hingeZ);
+	writeAngularRow(joint, hingeX, hingeY, hingeZ);
 	blendPointImpulse(joint, bodies);
 	solveDrive(joint, bodies, context, mode, angle);
 }
@@ -2295,20 +2361,20 @@ function solveWheelJoint(joint, bodies, context, mode) {
 	// 구르는 모터.
 	if (joint.enableMotor) {
 		const maximumImpulse = context.subStepTime * joint.maxMotorTorque;
-		writeAngularRow(work, spinX, spinY, spinZ);
+		writeAngularRow(joint, spinX, spinY, spinZ);
 		solveRow(joint, bodies, mode, 7, -joint.motorSpeed, 1, 0, -maximumImpulse, maximumImpulse);
 	}
 
 	// 꺾임. (A 의 z 축에서 구르는 축까지의 각도를 목표에 맞춘다)
 	const steering = computeSteeringAngle(work);
 	const steeringSoftness = joint.angularSoftness;
-	writeAngularRow(work, axisX, axisY, axisZ);
+	writeAngularRow(joint, axisX, axisY, axisZ);
 	solveEqualityRow(joint, bodies, mode, 3, steering - joint.steeringAngle, steeringSoftness.biasRate, steeringSoftness.massScale, steeringSoftness.impulseScale, joint.angularHertz > 0);
 
 	// 구르는 축은 오르내림 축에 수직이다.
 	const softness = context.jointSoftness;
 	const tilt = spinX * axisX + spinY * axisY + spinZ * axisZ;
-	writeAngularRow(work, spinY * axisZ - spinZ * axisY, spinZ * axisX - spinX * axisZ, spinX * axisY - spinY * axisX);
+	writeAngularRow(joint, spinY * axisZ - spinZ * axisY, spinZ * axisX - spinX * axisZ, spinX * axisY - spinY * axisX);
 	solveEqualityRow(joint, bodies, mode, 4, tilt, softness.biasRate, softness.massScale, softness.impulseScale, false);
 
 	// 오르내림 용수철과 한도.
@@ -2372,6 +2438,7 @@ function solveMotorJoint(joint, bodies, context, mode) {
 		}
 		addPointMass(bodies, joint.solverOffsetA, work[WORK_SEPARATION] + work[WORK_ARM_A], work[WORK_SEPARATION + 1] + work[WORK_ARM_A + 1], work[WORK_SEPARATION + 2] + work[WORK_ARM_A + 2], mass);
 		addPointMass(bodies, joint.solverOffsetB, work[WORK_ARM_B], work[WORK_ARM_B + 1], work[WORK_ARM_B + 2], mass);
+		addLockedMass(joint, mass);
 		invertJointMass(mass, joint.inverseMass);
 	}
 	if (hasLinearSpring) {

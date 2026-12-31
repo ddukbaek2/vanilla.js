@@ -758,6 +758,36 @@ test("motorjoint", () => {
 });
 
 // 마우스 이음매: 잡은 점이 목표로 가고, 벽에 걸리고, 힘 한도를 지키고, 자던 몸을 깨운다.
+// 제자리에 잠긴 몸을 가운데가 아닌 곳에서 끌어도 폭주하지 않고 잡은 점이 목표 쪽으로 돈다. 한 걸음에 크게 도는 몸에 걸린 거리 이음매도 폭주하지 않는다.
+test("lockedjoint", () => {
+	const world = createWorld({ gravity: vector(0, 0) });
+	const ground = createGround(world);
+	const dial = createBody(world, dynamic, vector(0, -5), E.Polygon2D.makeBox(1, 0.5), { motionLocks: E.MotionLock2D.positionX | E.MotionLock2D.positionY });
+	const definition = new E.MouseJointDefinition2D();
+	definition.bodyIdA = ground.bodyId;
+	definition.bodyIdB = dial.bodyId;
+	definition.setWorldFrame(world, vector(1, -5));
+	definition.target = vector(0, -8);
+	world.createMouseJoint(definition);
+	const spinner = createBody(world, dynamic, vector(20, -5), E.Polygon2D.makeBox(1, 0.5), { motionLocks: E.MotionLock2D.positionX | E.MotionLock2D.positionY });
+	const ropeDefinition = new E.DistanceJointDefinition2D();
+	ropeDefinition.bodyIdA = ground.bodyId;
+	ropeDefinition.bodyIdB = spinner.bodyId;
+	ropeDefinition.localAnchorA = vector(ground.body.getLocalPoint(vector(21.5, -6)).x, ground.body.getLocalPoint(vector(21.5, -6)).y);
+	ropeDefinition.localAnchorB = vector(0.3, 0.2);
+	ropeDefinition.length = 1.25;
+	world.createDistanceJoint(ropeDefinition);
+	spinner.body.setAngularVelocity(20);
+	let fastest = 0;
+	for (let step = 0; step < 600; ++step) {
+		world.step(STEP, 4);
+		fastest = Math.max(fastest, Math.abs(dial.body.getAngularVelocity()), Math.abs(spinner.body.getAngularVelocity()));
+	}
+	check(fastest < 100, "가장 빠른 회전 " + fastest);
+	checkNear(toArray(dial.body.getPosition()), [0, -5], 1e-9, "잠긴 자리");
+	checkNear(toArray(dial.body.getWorldPoint(vector(1, 0))), [0, -6], 0.05, "목표 쪽으로 돈 잡은 점");
+});
+
 test("mousejoint", () => {
 	const world = createWorld();
 	const ground = createGround(world);

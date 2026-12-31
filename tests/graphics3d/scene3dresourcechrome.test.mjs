@@ -563,6 +563,62 @@ try {
 	checkEqual(streamingResult.wrongCode, "streamingWithoutPrefab", "프리팹이 아닌 물체의 streaming");
 	checkEqual(streamingResult.leftCounts, "", "나눠 읽는 도중 지운 씬이 남긴 GPU 자원");
 	checkEqual(messageList.join(" | "), "", "콘솔에 찍힌 것");
+
+	// 10. 나눠 읽기의 차례. (더한 물체의 부모 자리, 장면에 맞춘 카메라, 잊은 프리팹의 안쪽, 못 읽은 구역의 텍스처)
+	const orderResult = await page.evaluate(async () => {
+		const { vanilla, createData, createScene, encodeText, files, readCounts } = window.helpers;
+		const { Vector3 } = vanilla;
+		files["torn.scene3d.json"] = encodeText({
+			kind: "scene3d", version: 1, colorSpace: "linear", materials: [{ name: "skin", type: "lit", baseColorTexture: "green.png" }],
+			objects: [{ name: "floor", mesh: { type: "box" }, material: "skin" }, { name: "gone", model: "missing.glb" }],
+		});
+		const result = {};
+		const scene = await createScene(createData([]));
+		scene.setStreamingOrigins([Vector3.create(200, 0, 0)]);
+		const [, west, east] = await scene.addObjectList([
+			{ name: "group", position: [200, 0, 0] },
+			{ name: "west", parent: "group", prefab: "west.scene3d.json", streaming: { loadDistance: 30 } }, { name: "east", prefab: "east.scene3d.json", streaming: { loadDistance: 30 } },
+		]);
+		result.addedState = `${west.isStreamedIn()} ${east.isStreamedIn()}`;
+		const plain = await scene.addObject({ name: "plain", prefab: "west.scene3d.json", position: [500, 0, 0] });
+		const reloadPromise = scene.reloadPrefab("west.scene3d.json");
+		await Promise.all([reloadPromise, plain.setSettings({ streaming: { loadDistance: 10 } })]);
+		scene.update(0.016);
+		await scene.waitUntilStreamed();
+		result.isEmptied = scene.findObject("plain/floor") === null;
+		scene.draw();
+		const readTextureCount = () => readCounts().match(/Texture\D*(\d+)/)?.[1];
+		const consoleError = console.error;
+		console.error = () => {};
+		await scene.addObject({ name: "torn", prefab: "torn.scene3d.json", position: [0, 0, 300], streaming: { loadDistance: 10 } });
+		const textureCount = readTextureCount();
+		scene.setStreamingOrigins([Vector3.create(0, 0, 300), Vector3.create(200, 0, 0)]);
+		scene.update(0.016);
+		await scene.waitUntilStreamed();
+		scene.draw();
+		console.error = consoleError;
+		result.tornTextureText = `${textureCount !== undefined} ${readTextureCount() === textureCount}`;
+		scene.destroy();
+		// 안쪽이 구역 상자보다 넓어 읽으면 카메라가 물러난다.
+		const fitData = createData([{ name: "center", mesh: { type: "box" } }, { name: "west", prefab: "west.scene3d.json", scale: [4, 4, 4], streaming: { loadDistance: 12, unloadDistance: 13, size: [0.2, 0.2, 0.2] } }]);
+		const fitScene = await createScene({ ...fitData, cameras: [{ name: "main", eyePosition: [0, 0, 10], targetPosition: [0, 0, 0], fit: {} }] });
+		result.fitStates = "";
+		for (let index = 0; index < 12; ++index) {
+			fitScene.update(0.016);
+			fitScene.draw();
+			await window.helpers.wait(10);
+			result.fitStates += fitScene.findObject("west").isStreamedIn() ? "1" : "0";
+		}
+		result.isFitStreamed = fitScene.isStreamed();
+		fitScene.destroy();
+		return result;
+	});
+	checkEqual(orderResult.addedState, "true false", "부모와 함께 더한 구역");
+	check(orderResult.isEmptied, "다시 읽는 사이 나눠 읽기를 켠 먼 물체의 안쪽");
+	checkEqual(orderResult.tornTextureText, "true true", "못 읽은 구역이 남긴 텍스처");
+	checkEqual(orderResult.fitStates, "111111111111", "장면에 맞춘 카메라의 구역");
+	check(orderResult.isFitStreamed, "장면에 맞춘 카메라에서도 나눠 읽기가 끝남");
+	checkEqual(messageList.join(" | "), "", "콘솔에 찍힌 것");
 }
 finally {
 	await browser.close();

@@ -1754,6 +1754,7 @@ export class Scene3D extends Object {
 			this.#recordList.push(record);
 			this.#recordTable.set(record.data.name, record);
 		}
+		this.#isLayoutDirty = true;
 		this.#isObjectListDirty = true;
 		return this.#enqueue(async (serial) => {
 			try {
@@ -3378,9 +3379,39 @@ export class Scene3D extends Object {
 		}
 		const settings = this.#readActiveCamera();
 		if (settings !== null) {
-			this.#applyCamera(settings, this.#camera.getAspectRatio());
+			this.#applyCamera(settings, this.#camera.getAspectRatio(), true);
 		}
 		return [this.#camera.getEyePosition().toArray()];
+	}
+
+	//==============================================================================
+	// 나눠 읽는 물체의 구역 상자. (월드)
+	//==============================================================================
+	#readStreamingBounds(record) {
+		const { center, size } = record.data.streaming;
+		const middle = isGiven(center) ? center : [0, 0, 0];
+		const halfSize = isGiven(size) ? size.map((length) => length * 0.5) : [0, 0, 0];
+		return transformBounds({ minimum: middle.map((value, axis) => value - halfSize[axis]), maximum: middle.map((value, axis) => value + halfSize[axis]) }, record.worldMatrix);
+	}
+
+	//==============================================================================
+	// 나눠 읽기의 거리를 잴 때 카메라를 맞출 상자. (구역은 안쪽 대신 구역 상자로 센다. 안쪽으로 세면 읽을 때마다 카메라가 물러나 읽기와 내려놓기가 되풀이된다)
+	//==============================================================================
+	#readStreamingFitBounds(targetRecord) {
+		const zoneRecord = targetRecord !== null && targetRecord.root !== null ? targetRecord.root : targetRecord;
+		if (zoneRecord !== null) {
+			return isGiven(zoneRecord.data.streaming) ? this.#readStreamingBounds(zoneRecord) : targetRecord.worldMotionBounds;
+		}
+		let bounds = null;
+		for (const record of this.#recordList) {
+			if (record.root === null && isGiven(record.data.streaming)) {
+				bounds = uniteBounds(bounds, this.#readStreamingBounds(record));
+			}
+			else if (record.isShown && record.partList.length === 0 && !(record.root !== null && isGiven(record.root.data.streaming))) {
+				bounds = uniteBounds(bounds, record.worldMotionBounds);
+			}
+		}
+		return bounds;
 	}
 
 	//==============================================================================
@@ -3388,10 +3419,7 @@ export class Scene3D extends Object {
 	//==============================================================================
 	#readStreamingDistance(record, originList) {
 		this.refreshLayout();
-		const { center, size } = record.data.streaming;
-		const middle = isGiven(center) ? center : [0, 0, 0];
-		const halfSize = isGiven(size) ? size.map((length) => length * 0.5) : [0, 0, 0];
-		const bounds = transformBounds({ minimum: middle.map((value, axis) => value - halfSize[axis]), maximum: middle.map((value, axis) => value + halfSize[axis]) }, record.worldMatrix);
+		const bounds = this.#readStreamingBounds(record);
 		return System.Math.min(...originList.map((position) => readBoundsDistance(bounds, position)));
 	}
 
@@ -3425,7 +3453,7 @@ export class Scene3D extends Object {
 			const isLoaded = record.prefabKey !== "";
 			if (distance > (isGiven(unloadDistance) ? unloadDistance : loadDistance * STREAMING_UNLOAD_RATIO)) {
 				record.isStreamingFailed = false;
-				if (isLoaded) {
+				if (isLoaded || record.partList.length > 0) {
 					changeList.push({ record: record, isStreamedOut: true, distance: -1 });
 				}
 			}
@@ -3461,6 +3489,7 @@ export class Scene3D extends Object {
 				if (error !== STALE_TASK) {
 					record.isStreamingFailed = true;
 					record.isStreamedOut = true;
+					this.#releaseUnusedPrefabs();
 				}
 				throw error;
 			}
@@ -4641,7 +4670,9 @@ export class Scene3D extends Object {
 		try {
 			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
 			const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}|${isGiven(data.lightmapNames) ? System.JSON.stringify(data.lightmapNames) : ""}` : "";
-			const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
+			// 프리팹을 잊은 뒤라 열쇠가 비었어도 안쪽이 남아 있으면 비운다.
+			const isPartLeft = prefabKey === "" && record.partList.length > 0;
+			const expansion = prefabKey !== record.prefabKey || isPartLeft ? await this.#expandPrefab(record, prefabKey, serial) : null;
 			const source = nextSource !== null ? nextSource : record;
 			const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;
 			const drawing = await this.#createDrawing(data, source, serial);
@@ -4880,9 +4911,9 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 카메라에 값 걸기. (fit 이 있으면 물체의 상자에 맞춘다)
+	// 카메라에 값 걸기. (fit 이 있으면 물체의 상자에 맞춘다, isStreaming 이면 나눠 읽기의 거리를 잴 상자에)
 	//==============================================================================
-	#applyCamera(settings, aspectRatio) {
+	#applyCamera(settings, aspectRatio, isStreaming = false) {
 		const camera = this.#camera;
 		const defaults = new Camera3D();
 		const readValue = (name, defaultValue) => isGiven(settings[name]) ? settings[name] : defaultValue;
@@ -4903,6 +4934,9 @@ export class Scene3D extends Object {
 			this.refreshLayout();
 			const record = isGiven(settings.fit.object) ? this.#findRecord(settings.fit.object) : null;
 			fitBounds = isGiven(settings.fit.object) ? (record !== null ? record.worldMotionBounds : null) : this.#sceneBounds; // 클립이 도는 동안 뻗는 자리까지 든다.
+			if (isStreaming && (record !== null || !isGiven(settings.fit.object))) {
+				fitBounds = this.#readStreamingFitBounds(record);
+			}
 			if (fitBounds !== null) {
 				const margin = isGiven(settings.fit.margin) ? settings.fit.margin : DEFAULT_FIT_MARGIN;
 				const view = readFitView(fitBounds, { eyePosition: eyePosition, targetPosition: targetPosition, upDirection: upDirection, isOrthographic: isOrthographic, fieldOfView: fieldOfView, aspectRatio: aspectRatio, margin: margin });

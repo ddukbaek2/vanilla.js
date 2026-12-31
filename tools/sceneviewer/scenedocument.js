@@ -72,6 +72,7 @@ export class SceneDocument {
 	/** @private @type { object | null } */ #terrainStroke; // 누르고 있는 붓질. ({ label, path, data, kind, snapshot, region, foliageTable })
 	/** @private @type { object | null } */ #foliageStroke; // 심고 지우는 붓질. ({ label, name, data, changeStack, typeStep })
 	/** @private @type { Map<string, Uint8Array> } */ #engineBytesTable; // 엔진이 그 경로에서 읽었을 바이트. (다른 바이트로 바꿀 때만 새 파일이라고 알린다)
+	/** @private @type { Set<string> } */ #staleSectionSet; // 경로는 그대로인데 파일이 바뀌어 엔진이 다시 읽어야 하는 구역. (다시 구운 라이트맵과 프로브)
 	/** @private @type { Array<string> } */ #selection; // 고른 것의 번호표. ("object:이름", 마지막이 기준)
 	/** @private @type { string } */ #viewMode;
 	/** @private @type { WeakMap<object, object> } */ #projectionCache;
@@ -111,6 +112,7 @@ export class SceneDocument {
 		this.#terrainStroke = null;
 		this.#foliageStroke = null;
 		this.#engineBytesTable = new System.Map();
+		this.#staleSectionSet = new System.Set();
 		this.#bundledFileSet = new System.Set();
 		this.#selection = [];
 		this.#viewMode = ViewMode.shaded;
@@ -220,6 +222,7 @@ export class SceneDocument {
 		this.#terrainStroke = null;
 		this.#foliageStroke = null;
 		this.#engineBytesTable = new System.Map();
+		this.#staleSectionSet = new System.Set();
 		this.#bundledFileSet = new System.Set();
 		this.#selection = [];
 		this.#layout.setData(data);
@@ -1191,6 +1194,8 @@ export class SceneDocument {
 	// 되돌리기에 든 파일 쓰기. (null 이면 지운다)
 	//==============================================================================
 	#writeFiles(entryList) {
+		const readFolder = (path) => path.slice(0, path.lastIndexOf("/") + 1);
+		const changedFolderSet = new System.Set(entryList.filter(([path, bytes]) => this.#fileTable.get(path) !== bytes).map(([path]) => readFolder(path)));
 		for (const [path, bytes] of entryList) {
 			if (PREFAB_FILE_PATTERN.test(path)) {
 				this.#writePrefabFile(path, bytes);
@@ -1206,6 +1211,13 @@ export class SceneDocument {
 				this.#madeFileSet.delete(path);
 			}
 			this.#changedEvent("files");
+		}
+		// 모두 쓴 뒤에 한 번만 다시 읽힌다. (부르는 쪽이 이어서 문서를 옮긴다)
+		for (const section of [SceneSection3D.lightmap, SceneSection3D.lightProbes]) {
+			const file = this.#appliedData[section];
+			if (typeof file === "string" && changedFolderSet.has(readFolder(file))) {
+				this.#staleSectionSet.add(section);
+			}
 		}
 	}
 
@@ -1423,7 +1435,7 @@ export class SceneDocument {
 		}
 		const from = this.#appliedData;
 		const to = this.#projectData(this.#data, this.#missingFileSet, this.#fileTable, this.#projectionCache);
-		if (from === to) {
+		if (from === to && this.#staleSectionSet.size === 0) {
 			return;
 		}
 		this.#appliedData = to;
@@ -1468,7 +1480,11 @@ export class SceneDocument {
 			}
 		}
 		for (const section of sectionList) {
+			const isStale = this.#staleSectionSet.delete(section);
 			if (from[section] === to[section]) {
+				if (isStale && typeof to[section] === "string") {
+					promiseList.push(scene.setSettings(section, to[section]));
+				}
 				continue;
 			}
 			if (to[section] === undefined || to[section] === null) {

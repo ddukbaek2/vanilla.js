@@ -122,6 +122,35 @@ try {
 	checkEqual(`${removed.lightmap} ${removed.lightProbes}`, "undefined undefined", "라이트맵 빼기");
 	await execute(page, "undo");
 	checkEqual((await readData(page)).lightmap, "baked/lightmap.json", "되돌리기");
+
+	// 4. 다시 구워 같은 이름으로 불러오면 엔진도 새 것을 쓴다. (둘째 것은 아무 물체도 라이트맵을 받지 않는다)
+	const readScreen = async () => Buffer.from(await (await page.$("canvas")).screenshot()).toString("base64");
+	const firstScreen = await readScreen();
+	await page.evaluate((text) => {
+		const table = JSON.parse(text);
+		window.showOpenFilePicker = async () => [{ getFile: async () => new File([JSON.stringify({ ...table, objects: [] })], "lightmap.json") }];
+		window.sceneViewer.executeCommand("loadLightmap");
+	}, fs.readFileSync(new URL("lightmap.json", bakedFolder), "utf8"));
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+	await settle(page);
+	check(await readScreen() !== firstScreen, "다시 구운 라이트맵이 화면에 걸린다");
+	await execute(page, "undo");
+	await settle(page);
+	check(await readScreen() === firstScreen, "되돌리면 앞의 라이트맵이다");
+
+	// 5. 구운 이름이 적힌 물체를 복제해도 이름이 겹치지 않는다.
+	await page.evaluate(() => {
+		const document = window.sceneViewer.getDocument();
+		const data = document.getData();
+		document.change("rename", { ...data, objects: data.objects.map((object) => object.name === "floor" ? { ...object, lightmapName: "floor" } : object) });
+	});
+	await settle(page);
+	await clickTreeRow(page, "floor");
+	await execute(page, "duplicate");
+	await settle(page);
+	const copies = (await readData(page)).objects.filter((object) => object.name.startsWith("floor"));
+	checkEqual(copies.map((object) => String(object.lightmapName)).join(), "floor,undefined", "사본은 구울 때의 이름을 잇지 않는다");
+	checkEqual((await saveLightBake(page)).objects.filter((object) => object.name.startsWith("floor")).length, 2, "복제한 뒤의 굽기 자료");
 	checkEqual(readErrors(), "", "페이지 오류");
 }
 finally {

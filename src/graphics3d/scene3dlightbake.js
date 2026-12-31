@@ -114,6 +114,13 @@ function readTextureOptions(material) {
 }
 
 //==============================================================================
+// 모형 파일의 색을 모두 이어받는 재질인지. (바운스에 드는 바탕색, 빛남, 불투명도를 하나도 덮지 않은 것)
+//==============================================================================
+function isColorFollowed(material) {
+	return material !== undefined && material.isMaterialFollowed === true && ["baseColorFactor", "baseColorTexture", "emissiveFactor", "emissiveTexture", "opacity"].every((name) => material[name] === undefined || material[name] === null);
+}
+
+//==============================================================================
 // 뼈대도 모프도 없는 모형인지. (굽는 도구가 읽는 것, 뼈대 없는 메시에는 엔진이 제 노드 하나에 매인 스킨을 붙인다)
 //==============================================================================
 function isStaticModel(model) {
@@ -154,19 +161,21 @@ export function createSceneLightBake(entryList, materials) {
 		}
 		const hasMaterial = typeof data.material === "string";
 		const material = options.material !== undefined ? options.material : null;
-		const textureOptions = hasMaterial ? readTextureOptions(materials.find((entry) => entry.name === data.material)) : {};
+		const materialSettings = hasMaterial ? materials.find((entry) => entry.name === data.material) : undefined;
+		const textureOptions = readTextureOptions(materialSettings);
 		if (model === null) {
 			bakeScene.addMesh(lightmapName, createArrays(createSceneGeometry(data.mesh)));
 			bakeScene.addObject(lightmapName, lightmapName, matrix, { ...bakeOptions, ...textureOptions, material: material });
 			continue;
 		}
 		if (GLB_FILE_PATTERN.test(data.model) && !isAbsolutePath(data.model) && isStaticModel(model)) {
-			// 재질을 바꾸지 않았거나 툰으로 바꿨으면 파일의 재질과 그림을 그대로 쓴다. (툰은 모형 파일의 바탕색을 이어받는다)
+			// 재질을 바꾸지 않았거나 툰으로 바꿨거나 색을 덮지 않고 이어받으면 파일의 재질과 그림을 그대로 쓴다. (툰은 모형 파일의 바탕색을 이어받는다)
+			const isFileMaterialUsed = !hasMaterial || material instanceof ToonMaterial || isColorFollowed(materialSettings);
 			if (!modelFileSet.has(data.model)) {
 				modelFileSet.add(data.model);
 				bakeScene.addMeshFile(data.model, joinScenePath("", data.model));
 			}
-			bakeScene.addObject(lightmapName, data.model, matrix, hasMaterial && !(material instanceof ToonMaterial) ? { ...bakeOptions, ...textureOptions, material: material } : bakeOptions);
+			bakeScene.addObject(lightmapName, data.model, matrix, isFileMaterialUsed ? bakeOptions : { ...bakeOptions, ...textureOptions, material: material });
 			continue;
 		}
 		const { positions, indices } = readModelVertices(model);

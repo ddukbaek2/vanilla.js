@@ -382,6 +382,7 @@ export function runComparisonScene() {
 	runBrokenScene(lineList);
 	runDriveScene(lineList);
 	runSwitchScene(lineList);
+	runLockScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 
@@ -593,6 +594,71 @@ function runDriveScene(lineList) {
 	for (const bodyId of bodyIdList) {
 		const body = world.getBody(bodyId);
 		lineList.push("drive broken body " + bodyId.getIndex() + " " + vectorBits(body.getPosition()) + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
+	}
+}
+
+//==============================================================================
+// 축이 잠긴 몸에 건 이음매 장면. (종류마다 잠금 열둘과 닻 둘, 셋에 하나는 A 도 잠긴 동적 몸, 줄이 lock 으로 시작)
+//==============================================================================
+/**
+ * @param { string[] } lineList
+ */
+function runLockScene(lineList) {
+	const world = new E.PhysicsWorld3D(new E.WorldDefinition3D(1));
+	const lockList = [0, 1, 2, 3, 7, 15, 28, 31, 47, 56, 62, 63];
+	const bodyIdList = [];
+	for (let index = 0; index < 192; ++index) {
+		const type = ["Distance", "Ball", "Hinge", "Slider", "Weld", "Wheel", "Motor", "Mouse"][index % 8];
+		const center = Vector3.create(index * 20, 0, 0);
+		const bodyDefinition = new E.BodyDefinition3D();
+		bodyDefinition.position = center;
+		if (index % 3 === 2) {
+			bodyDefinition.type = E.BodyType3D.dynamic;
+			bodyDefinition.motionLocks = (index * 11) % 64;
+		}
+		const firstId = world.createBody(bodyDefinition);
+		world.createShape(firstId, new E.ShapeDefinition3D(), E.Box3D.makeBox(0.5, 0.5, 0.5));
+		bodyDefinition.type = E.BodyType3D.dynamic;
+		bodyDefinition.motionLocks = lockList[System.Math.floor(index / 8) % 12];
+		const secondId = world.createBody(bodyDefinition);
+		world.createShape(secondId, new E.ShapeDefinition3D(), E.Box3D.makeBox(1, 0.5, 0.7));
+		const localAnchor = index < 96 ? Vector3.create(0.7, 0.3, 0.2) : Vector3.create(1, 0, 0);
+		const anchor = Vector3.create(center.x + localAnchor.x, localAnchor.y, localAnchor.z);
+		const definition = new E[type + "JointDefinition3D"]();
+		definition.bodyIdA = firstId;
+		definition.bodyIdB = secondId;
+		if (type === "Distance") {
+			definition.localAnchorA = Vector3.create(1.5, 1, -0.5);
+			definition.localAnchorB = localAnchor;
+			definition.length = 1.25;
+		}
+		else if (type === "Motor" || type === "Mouse") {
+			definition.setWorldFrame(world, anchor);
+		}
+		else {
+			definition.setWorldFrame(world, anchor, Vector3.create(0, 0.6, 0.8), Vector3.create(1, 0, 0));
+		}
+		if (type === "Motor") {
+			definition.localAnchorA = Vector3.create(-1, 1.5, 0.5);
+			definition.linearHertz = 3;
+		}
+		else if (type === "Mouse") {
+			definition.target = Vector3.create(center.x + 2, 1, -1);
+		}
+		world["create" + type + "Joint"](definition);
+		world.getBody(secondId).setAngularVelocity(Vector3.create(1, 2, 1));
+		bodyIdList.push(firstId, secondId);
+	}
+	for (let stepIndex = 0; stepIndex < 120; ++stepIndex) {
+		world.step(1 / 60, 4);
+		if (stepIndex !== 29 && stepIndex !== 119) {
+			continue;
+		}
+		for (const bodyId of bodyIdList) {
+			const body = world.getBody(bodyId);
+			const rotation = body.getRotation();
+			lineList.push("lock " + stepIndex + " " + bodyId.getIndex() + " " + vectorBits(body.getPosition()) + " " + [rotation.x, rotation.y, rotation.z, rotation.w].map(toBits).join(" ") + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()));
+		}
 	}
 }
 
