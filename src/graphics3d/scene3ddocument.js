@@ -302,6 +302,12 @@ const NAVIGATION_TABLE = {
 	minimumRegionArea: "number", edgeMaximumError: "number", detailSampleDistance: "number", detailMaximumError: "number",
 	areas: { list: { table: { index: "number", name: "string", cost: "number", isBlocked: "boolean" } } },
 };
+// 라이트맵 굽기. (물체마다의 칸, 씬의 굽는 설정, 설정의 이름은 LightBakeScene.setSettings 와 setLightProbes 와 같다)
+const OBJECT_LIGHT_BAKING_TABLE = { isStatic: "boolean", lightmapScale: "number", receivesLightmap: "boolean", stitchesLightmapSeams: "boolean" };
+const LIGHT_BAKING_TABLE = {
+	texelsPerUnit: "number", maximumSize: "number", padding: "number", sampleCount: "number", bounceCount: "number", seed: "number", isDenoised: "boolean", isDirectional: "boolean", probeSampleCount: "number",
+	sunAngularRadius: "number", pointLightRadius: "number", lightProbes: { table: { minimum: "vector3", maximum: "vector3", spacing: "number", blockedThreshold: "number" } },
+};
 const NAVIGATION_AREA_COUNT = 64; // NAVIGATION3D_MAXIMUM_AREAS 와 같다. (이 층은 길 찾기를 모른다)
 
 export const STREAMING_UNLOAD_RATIO = 1.25; // 내려놓는 거리를 적지 않았을 때 읽는 거리의 배. (경계에서 오가며 거듭 읽지 않게)
@@ -315,7 +321,7 @@ const OBJECT_TABLE = {
 	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
-	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", lightmapNames: "names", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", lightmapNames: "names", lightBaking: { table: OBJECT_LIGHT_BAKING_TABLE }, drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
 	light: { table: OBJECT_LIGHT_TABLE },
 	collider: { table: COLLIDER_TABLE }, navigation: { table: OBJECT_NAVIGATION_TABLE }, navigationVolume: { table: NAVIGATION_VOLUME_TABLE },
 };
@@ -327,7 +333,7 @@ export const SCENE_TABLE = {
 	postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE },
 	lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } },
 	materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } },
-	navigation: { table: NAVIGATION_TABLE },
+	navigation: { table: NAVIGATION_TABLE }, lightBaking: { table: LIGHT_BAKING_TABLE },
 };
 
 // 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
@@ -600,6 +606,9 @@ export function checkSceneObject(object, path) {
 	}
 	checkSceneCollider(object, path);
 	checkSceneObjectNavigation(object, path);
+	if (isRecord(object.lightBaking)) {
+		checkRange(object.lightBaking, "lightmapScale", `${path}.lightBaking`, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+	}
 }
 
 //==============================================================================
@@ -761,6 +770,37 @@ export function checkSceneNavigation(navigation) {
 		indexSet.add(area.index);
 		checkRange(area, "cost", areaPath, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
 	});
+}
+
+//==============================================================================
+// 라이트맵 굽기의 값 살피기.
+//==============================================================================
+/**
+ * @param { object | null | undefined } lightBaking - 씬 파일의 lightBaking.
+ */
+export function checkSceneLightBaking(lightBaking) {
+	checkSceneValue(lightBaking, SCENE_TABLE.lightBaking, "lightBaking");
+	if (!isRecord(lightBaking)) {
+		return;
+	}
+	checkRange(lightBaking, "texelsPerUnit", "lightBaking", (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+	for (const [name, minimum, maximum] of [["maximumSize", 16, 8192], ["padding", 0, 64], ["sampleCount", 1, 65536], ["bounceCount", 0, 64], ["seed", 0, 4294967295], ["probeSampleCount", 1, 1048576]]) {
+		checkRange(lightBaking, name, "lightBaking", (value) => System.Number.isInteger(value) && value >= minimum && value <= maximum, expectInteger(minimum, maximum));
+	}
+	for (const name of ["sunAngularRadius", "pointLightRadius"]) {
+		checkRange(lightBaking, name, "lightBaking", (value) => value >= 0, expectMinimum(0));
+	}
+	const lightProbes = lightBaking.lightProbes;
+	if (isRecord(lightProbes)) {
+		for (const name of ["minimum", "maximum"]) {
+			if (!System.Array.isArray(lightProbes[name])) {
+				throwInvalid(`lightBaking.lightProbes.${name}`, expectVector(3));
+			}
+		}
+		if (!isNumber(lightProbes.spacing) || !(lightProbes.spacing > 0)) {
+			throwInvalid("lightBaking.lightProbes.spacing", POSITIVE_NUMBER_EXPECTED);
+		}
+	}
 }
 
 //==============================================================================
@@ -1030,6 +1070,7 @@ export function parseSceneText(jsonText) {
 		checkSceneSection(section, data[section]);
 	}
 	checkSceneNavigation(data.navigation);
+	checkSceneLightBaking(data.lightBaking);
 	const cameraNameSet = checkNames(data.cameras, "cameras");
 	if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
 		throw new SceneError3D("cameraMissing", `Scene3D: activeCamera "${data.activeCamera}" 이(가) cameras 에 없다.`, { nameList: [data.activeCamera], pathList: ["activeCamera"] });

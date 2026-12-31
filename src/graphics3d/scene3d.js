@@ -21,10 +21,11 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, transformDirection, transformPosition, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText, readPartLightmapName, STREAMING_UNLOAD_RATIO } from "./scene3ddocument.js";
+import { checkSceneAttachments, checkSceneCamera, checkSceneLightBaking, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isAbsolutePath, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText, readPartLightmapName, STREAMING_UNLOAD_RATIO } from "./scene3ddocument.js";
 import { SceneError3D } from "./sceneerror3d.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
+import { createSceneLightBake } from "./scene3dlightbake.js";
 import { createTriangleSurface, readModelTriangles, readModelVertices, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
 import { intersectRayBounds, intersectRaySphere, raycastParts, readModelParts } from "./scene3draycast.js";
 import { SceneTerrain } from "./scene3dterrain.js";
@@ -280,7 +281,7 @@ export class SceneObject3D extends Object {
 	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
 	//==============================================================================
 	/**
-	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, lightmapNames, drawOptions, light)
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, lightmapNames, lightBaking, drawOptions, light)
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
 	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
 	 * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -1297,6 +1298,90 @@ export class Scene3D extends Object {
 		const nextValue = values !== null ? mergeSceneRecord(this.#data.navigation, values) : undefined;
 		checkSceneNavigation(nextValue);
 		this.#writeDataValue("navigation", nextValue);
+	}
+
+	//==============================================================================
+	// 라이트맵 굽기의 값 반환. (씬 파일의 lightBaking, 사본)
+	//==============================================================================
+	/**
+	 * @returns { object | null } 적은 칸. (적지 않았으면 null)
+	 */
+	getLightBakingSettings() {
+		const value = this.#data.lightBaking;
+		return isGiven(value) ? cloneSceneValue(value) : null;
+	}
+
+	//==============================================================================
+	// 라이트맵 굽기의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 값 자체가 null 이면 모두 지운다)
+	// - 화면에는 걸리지 않는다. createLightBakeScene 이 읽는다.
+	//==============================================================================
+	/**
+	 * @param { object | null } values - 고칠 칸. (texelsPerUnit, maximumSize, padding, sampleCount, bounceCount, seed, isDenoised, isDirectional, probeSampleCount, sunAngularRadius, pointLightRadius, lightProbes { minimum, maximum, spacing, blockedThreshold })
+	 */
+	setLightBakingSettings(values) {
+		const nextValue = values !== null ? mergeSceneRecord(this.#data.lightBaking, values) : undefined;
+		checkSceneLightBaking(nextValue);
+		this.#writeDataValue("lightBaking", nextValue);
+	}
+
+	//==============================================================================
+	// 이 씬을 구울 장면으로 옮기기. (유니티의 Contribute GI 물체와 Lighting 창 자리)
+	// - lightBaking.isStatic 을 켠 물체만 든다. 적지 않은 물체는 부모를 따르고, 프리팹 안의 물체는 놓은 물체까지 거슬러 본다. 보이지 않는 물체와 뿌리기는 들지 않는다.
+	// - 도형과 뼈대 없는 .glb 모형이 라이트맵을 받는다. 뼈대나 모프가 있는 모형과 FBX 모형과 지형은 빛을 막고 튕기기만 한다. drawableMaterials 는 보지 않고 모형 하나에 재질 하나(material)나 파일의 재질을 쓴다.
+	// - 낸 글은 씬 파일 옆에 두고 굽는다. (안의 파일은 씬 파일에서 본 자리다) 구운 폴더의 lightmap.json 을 씬의 lightmap 에 적으면 걸린다.
+	// - 파일을 다 읽은 뒤에 부른다. (waitUntilReady, 나눠 읽는 씬이면 setStreamingEnabled(false) 와 waitUntilStreamed)
+	//==============================================================================
+	/**
+	 * @returns { LightBakeScene } 물체와 빛과 설정을 넣은 장면. (toJsonText 의 글을 tools/lightbaker.mjs 에 준다)
+	 * @example <caption>바닥과 기둥을 구울 자료로 쓰기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setLightBakingSettings({ texelsPerUnit: 8, sampleCount: 64 });
+	 * await scene.addObjectList([
+	 * 	{ name: "room", lightBaking: { isStatic: true } },
+	 * 	{ name: "floor", parent: "room", mesh: { type: "box", width: 8, height: 0.2, depth: 8 } },
+	 * 	{ name: "pillar", parent: "room", mesh: { type: "cylinder" }, position: [0, 1, 0] },
+	 * 	{ name: "ball", mesh: { type: "sphere" } },
+	 * ]);
+	 * const description = JSON.parse(scene.createLightBakeScene().toJsonText());
+	 * if (description.objects.map((object) => object.name).join() !== "floor,pillar" || description.settings.sampleCount !== 64) {
+	 * 	throw new Error("only the static objects should be baked");
+	 * }
+	 * scene.destroy();
+	 */
+	createLightBakeScene() {
+		if (!this.isReady() || !this.isStreamed()) {
+			throw new SceneError3D("sceneNotReady", "Scene3D: 아직 읽는 중이라 구울 장면을 지을 수 없다. (waitUntilReady 를 기다리고, 나눠 읽는 씬이면 setStreamingEnabled(false) 와 waitUntilStreamed 로 모두 읽는다)");
+		}
+		this.refreshLayout();
+		const staticTable = new System.Map();
+		const isStatic = (record) => {
+			if (!staticTable.has(record)) {
+				const value = isGiven(record.data.lightBaking) ? record.data.lightBaking.isStatic : undefined;
+				const parentRecord = isGiven(record.data.parent) ? this.#findRecord(record.data.parent) : null;
+				staticTable.set(record, isGiven(value) ? value : parentRecord !== null && isStatic(parentRecord));
+			}
+			return staticTable.get(record);
+		};
+		const entryList = this.#recordList.filter((record) => record.isShown && (record.mesh !== null || record.model !== null || record.terrain !== null) && isStatic(record)).map((record) => ({
+			lightmapName: readLightmapName(record.data), name: record.data.name, data: record.data, matrix: record.modelMatrix,
+			options: record.model !== null && record.drawableOptionsList.length > 0 ? record.drawableOptionsList[0].options : record.options,
+			model: record.model !== null ? this.#readRestModel(record.modelEntry) : null, terrainData: record.terrain !== null ? record.terrain.getDataEntry().data : null,
+			lightBaking: isGiven(record.data.lightBaking) ? record.data.lightBaking : EMPTY_RECORD,
+		}));
+		const bakeScene = createSceneLightBake(entryList, isGiven(this.#data.materials) ? this.#data.materials : []);
+		const { sunAngularRadius, pointLightRadius, lightProbes, ...settings } = isGiven(this.#data.lightBaking) ? this.#data.lightBaking : EMPTY_RECORD;
+		const lightSet = this.#renderer.getLightSet();
+		const lightEnvironment = lightSet.getLightEnvironment();
+		bakeScene.setLightEnvironment(lightEnvironment, { sunAngularRadius: isGiven(sunAngularRadius) ? sunAngularRadius : 0, pointLightRadius: isGiven(pointLightRadius) ? pointLightRadius : 0 });
+		const environmentFile = isGiven(this.#data.environment) ? this.#data.environment.file : undefined;
+		if (isGiven(environmentFile) && /\.hdr$/i.test(environmentFile) && !isAbsolutePath(environmentFile) && lightEnvironment.getEnvironmentMap() !== null) {
+			bakeScene.setEnvironmentFile(joinScenePath("", environmentFile), lightEnvironment.getEnvironmentRotation(), lightEnvironment.getEnvironmentExposure());
+		}
+		bakeScene.setEnergyNormalized(lightSet.getLightModel().isEnergyNormalized);
+		bakeScene.setSettings(System.Object.fromEntries(System.Object.entries(settings).filter(([name, value]) => isGiven(value))));
+		bakeScene.setLightProbes(isGiven(lightProbes) ? { minimum: lightProbes.minimum, maximum: lightProbes.maximum, spacing: lightProbes.spacing, ...(isGiven(lightProbes.blockedThreshold) ? { blockedThreshold: lightProbes.blockedThreshold } : {}) } : null);
+		return bakeScene;
 	}
 
 	//==============================================================================
