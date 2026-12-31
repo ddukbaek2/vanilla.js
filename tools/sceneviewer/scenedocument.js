@@ -1461,6 +1461,12 @@ export class SceneDocument {
 				scene.setNavigationSettings(to.navigation);
 			}
 		}
+		if (from.lightBaking !== to.lightBaking) {
+			scene.setLightBakingSettings(null);
+			if (to.lightBaking !== undefined && to.lightBaking !== null) {
+				scene.setLightBakingSettings(to.lightBaking);
+			}
+		}
 		for (const section of sectionList) {
 			if (from[section] === to[section]) {
 				continue;

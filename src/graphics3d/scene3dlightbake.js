@@ -10,6 +10,7 @@ import { createSceneGeometry } from "./scene3dsettings.js";
 import { SceneError3D } from "./sceneerror3d.js";
 import { LitMaterial } from "./litmaterial.js";
 import { MeshBuilder } from "./toon/meshbuilder.js";
+import { ToonMaterial } from "./toon/toonmaterial.js";
 
 
 //==============================================================================
@@ -160,17 +161,19 @@ export function createSceneLightBake(entryList, materials) {
 			continue;
 		}
 		if (GLB_FILE_PATTERN.test(data.model) && !isAbsolutePath(data.model) && isStaticModel(model)) {
-			// 재질을 바꾸지 않았으면 파일의 재질과 그림을 그대로 쓴다.
+			// 재질을 바꾸지 않았거나 툰으로 바꿨으면 파일의 재질과 그림을 그대로 쓴다. (툰은 모형 파일의 바탕색을 이어받는다)
 			if (!modelFileSet.has(data.model)) {
 				modelFileSet.add(data.model);
 				bakeScene.addMeshFile(data.model, joinScenePath("", data.model));
 			}
-			bakeScene.addObject(lightmapName, data.model, matrix, hasMaterial ? { ...bakeOptions, ...textureOptions, material: material } : bakeOptions);
+			bakeScene.addObject(lightmapName, data.model, matrix, hasMaterial && !(material instanceof ToonMaterial) ? { ...bakeOptions, ...textureOptions, material: material } : bakeOptions);
 			continue;
 		}
 		const { positions, indices } = readModelVertices(model);
+		const drawableList = model.getDrawableList();
+		const bounceMaterial = material === null && drawableList.length > 0 ? drawableList[0].material : material;
 		bakeScene.addMesh(lightmapName, createArrays({ positions: positions, normals: createSmoothNormals(positions, indices), indices: indices }));
-		bakeScene.addObject(lightmapName, lightmapName, matrix, { ...bakeOptions, material: material, receivesLightmap: false });
+		bakeScene.addObject(lightmapName, lightmapName, matrix, { ...bakeOptions, material: bounceMaterial, receivesLightmap: false });
 	}
 	return bakeScene;
 }

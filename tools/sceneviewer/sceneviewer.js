@@ -502,7 +502,8 @@ class SceneViewer {
 					command("duplicate", "Ctrl+D", { isDisabled: !hasSelection }), command("repeatDuplicate", "Ctrl+Shift+D", { isDisabled: !hasSelection }), command("rename", "F2", { isDisabled: !hasSelection }), command("delete", "Delete", { isDisabled: !hasSelection }), command("selectAll", "Ctrl+A"), null,
 					command("group", "Ctrl+G", { isDisabled: !hasObjects }), command("ungroup", "Ctrl+Shift+G", { isDisabled: !hasObjects }), null,
 					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("clearFoliageUnder", undefined, { isDisabled: !hasObjects }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }), null,
-					command("addColliders", undefined, { isDisabled: !hasObjects }), command("addAllColliders"), command("bakeNavigation"),
+					command("addColliders", undefined, { isDisabled: !hasObjects }), command("addAllColliders"), command("bakeNavigation"), null,
+					command("saveLightBake"), command("loadLightmap"), command("removeLightmap", undefined, { isDisabled: typeof document.getData().lightmap !== "string" }),
 				] },
 				{ name: "add", itemList: this.#readAddItems() },
 			]),
@@ -765,6 +766,19 @@ class SceneViewer {
 				this.#collisionView.setNavigationShown(true);
 				this.#collisionView.startBake();
 				this.#dirtySet.add("state");
+				return;
+			}
+			case "saveLightBake": {
+				this.#saveLightBake().catch((error) => this.#toast(readErrorText(error), { isError: true, key: "lightBake" }));
+				return;
+			}
+			case "loadLightmap": {
+				this.#loadLightmap().catch((error) => this.#toast(readErrorText(error), { isError: true, key: "lightBake" }));
+				return;
+			}
+			case "removeLightmap": {
+				const { lightmap, lightProbes, ...rest } = this.#document.getData();
+				this.#document.change("removeLightmap", rest);
 				return;
 			}
 			case "cancelBake": {
@@ -1502,6 +1516,45 @@ class SceneViewer {
 		document.change("bakeNavigation", { ...document.getData(), navigation: { ...navigation, file: path, sourceHash: sourceHash } }, { fileList: [{ path: joinScenePath("", path), bytes: bytes }] });
 		this.#dirtySet.add("state");
 		this.#toast(polygonCount > 0 ? readViewerText("navigationBaked", [polygonCount.toLocaleString("en"), tileCount, seconds.toFixed(1), (bytes.length / 1024).toFixed(0)]) : readViewerText("bakeEmpty"), { isError: polygonCount === 0, key: "navigation" });
+	}
+
+	//==============================================================================
+	// 라이트맵 굽기 자료 내려받기. (굽는 셈은 명령줄 도구 tools/lightbaker.mjs 가 한다, 안의 파일은 씬 파일에서 본 자리)
+	//==============================================================================
+	async #saveLightBake() {
+		const document = this.#document;
+		await document.waitUntilIdle();
+		if (document.getScene() === null) {
+			return;
+		}
+		const text = document.getScene().createLightBakeScene().toJsonText();
+		const objectCount = System.JSON.parse(text).objects.length;
+		if (objectCount === 0) {
+			this.#toast(readViewerText("lightBakeEmpty"), { isError: true, key: "lightBake" });
+			return;
+		}
+		const fileName = this.readSceneName() + ".lightbake.json";
+		downloadBlob(new System.Blob([text], { type: "application/json" }), fileName);
+		this.#toast(readViewerText("lightBakeSaved", [objectCount, fileName]), { key: "lightBake" });
+	}
+
+	//==============================================================================
+	// 구운 라이트맵 걸기. (구운 폴더의 파일을 모두 골라 baked 폴더의 것으로 넣는다, 프로브 파일이 있으면 함께)
+	//==============================================================================
+	async #loadLightmap() {
+		const chosenList = await chooseFiles({ extensions: [".json", ".ktx2", ".png", ".glb"], isMultiple: true });
+		if (chosenList.length === 0) {
+			return;
+		}
+		const fileList = await System.Promise.all(chosenList.map(async ({ file }) => ({ path: `baked/${file.name}`, bytes: new System.Uint8Array(await file.arrayBuffer()) })));
+		const hasFile = (name) => fileList.some((entry) => entry.path === `baked/${name}`);
+		if (!hasFile("lightmap.json")) {
+			this.#toast(readViewerText("lightmapFileMissing"), { isError: true, key: "lightBake" });
+			return;
+		}
+		const { lightProbes, ...rest } = this.#document.getData();
+		this.#document.change("loadLightmap", { ...rest, lightmap: "baked/lightmap.json", ...(hasFile("lightprobes.json") ? { lightProbes: "baked/lightprobes.json" } : {}) }, { fileList: fileList });
+		this.#toast(readViewerText("lightmapLoaded"), { key: "lightBake" });
 	}
 
 	#nudge([x, y], isVertical) {

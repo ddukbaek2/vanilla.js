@@ -10,6 +10,10 @@
   - 씬의 충돌(ScenePhysics3D)은 synchronize 에서 읽은 구역을 따라간다. 길 찾기 메시를 굽거나 낡았는지 볼 때는 Scene3D.setStreamingEnabled 로 꺼서 모두 읽어 둔다.
   - 씬 에디터의 프리팹 인스펙터에서 켜고, 거리와 상자를 고친다. 에디터에서는 늘 모두 읽어 둔다. streaming 을 적지 않은 씬은 전과 같다.
 - 라이트맵을 구운 씬에서 물체를 프리팹으로 묶거나 풀어도 다시 굽지 않는다. 놓은 물체의 lightmapNames 가 안쪽 물체마다 구울 때의 이름을 쥐고(씬 에디터가 적는다), 풀면 그 이름이 물체로 돌아간다. 앞에서는 묶은 물체가 구운 빛을 잃었다.
+- 씬 파일에서 바로 라이트맵을 굽는다. 물체의 lightBaking.isStatic 을 켜면(딸린 물체는 부모를 따른다) Scene3D.createLightBakeScene 이 물체, 프리팹, 지형, 재질, 빛, 하늘을 구울 자료로 옮긴다. 앞에서는 LightBakeScene 에 물체를 하나씩 넣어야 했다.
+  - 도형과 뼈대 없는 .glb 모형이 라이트맵을 받고, 뼈대나 모프가 있는 모형과 FBX 모형과 지형은 빛을 막고 튕기기만 한다. 뿌리기는 들지 않는다.
+  - 굽는 설정(texelsPerUnit, sampleCount, bounceCount, lightProbes 같은 것)은 씬의 lightBaking 에 적고 Scene3D.setLightBakingSettings 로 고친다.
+  - 씬 에디터의 인스펙터에서 스태틱과 설정을 고치고, 굽기 자료를 저장하고, tools/lightbaker.mjs 로 구운 파일을 불러와 건다.
 
 # 0.4.5 (2026-12-29)
 

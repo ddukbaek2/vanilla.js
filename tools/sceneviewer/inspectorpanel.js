@@ -33,7 +33,7 @@ const ZERO_ALLOWED_NAME_SET = new System.Set(["openingBottom", "archHeight"]); /
 const MAP_MESH_TYPE_SET = new System.Set(["wedge", "prism", "pyramid", "stairs", "doorway"]);
 const MAXIMUM_STEP_COUNT = 256;
 const VRM_FILE_PATTERN = /\.vrm$/i;
-const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing", "colliderFilter", "foliageCollider", "navigationMesh", "navigationDetail", "navigationAreas", "objectNavigation"];
+const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing", "colliderFilter", "foliageCollider", "navigationMesh", "navigationDetail", "navigationAreas", "objectNavigation", "lightBaking", "lightBakingDetail", "objectLightBaking"];
 // 충돌의 종류를 고르는 칸의 값. (나머지는 씬 파일의 type 그대로)
 const ABSENT_TYPE = "absent"; // collider 칸이 없다.
 const AUTOMATIC_TYPE = "automatic"; // 칸은 있고 type 이 없다.
@@ -529,6 +529,9 @@ export class InspectorPanel {
 		}
 		if (objectList.every((object) => (object.navigationVolume !== undefined) === (first.navigationVolume !== undefined))) {
 			this.#buildObjectNavigation(objectList);
+		}
+		if (objectList.every((object) => object.foliage === undefined && object.navigationVolume === undefined)) {
+			this.#buildObjectLightBaking(objectList);
 		}
 		this.#buildDataRows(this.#addSection("tagAndData"));
 	}
@@ -1635,6 +1638,7 @@ export class InspectorPanel {
 		this.#buildPostProcessRows(this.#addSection("postProcess"));
 		this.#buildOutlineRows(this.#addSection("outline"));
 		this.#buildNavigationRows(this.#addSection("navigationMesh"));
+		this.#buildLightBakingRows(this.#addSection("lightBaking"));
 	}
 
 	#buildSceneCamera(parent) {
@@ -1904,6 +1908,49 @@ export class InspectorPanel {
 		const isPresent = () => readType() !== ABSENT_TYPE && readType() !== "none";
 		this.#buildColliderSizeRows(parent, path, readType, isPresent);
 		this.#buildColliderSurfaceRows(parent, path, isPresent);
+	}
+
+	//==============================================================================
+	// 물체의 라이트맵 굽기. (딸린 물체는 부모를 따른다, 지형은 라이트맵을 받지 않는다)
+	//==============================================================================
+	#buildObjectLightBaking(objectList) {
+		const parent = this.#addSection("objectLightBaking");
+		this.#addSelect(parent, "isLightmapStatic", ["lightBaking", "isStatic"], {
+			defaultValue: undefined,
+			readItems: () => [{ value: undefined, text: readViewerText("lightBakingInherited") }, { value: true, text: readViewerText("lightBakingOn") }, { value: false, text: readViewerText("lightBakingOff") }],
+		});
+		if (objectList.every((object) => object.mesh !== undefined || object.model !== undefined)) {
+			this.#addNumber(parent, "lightmapScale", ["lightBaking", "lightmapScale"], { defaultValue: 1, minimum: 0.01, step: 0.05, digitCount: 2, isLimited: true });
+			this.#addToggle(parent, "receivesLightmap", ["lightBaking", "receivesLightmap"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		}
+	}
+
+	//==============================================================================
+	// 라이트맵 굽기. (굽는 설정, 굽기 자료 저장과 구운 것 불러오기)
+	//==============================================================================
+	#buildLightBakingRows(parent) {
+		const hasLightmap = () => typeof this.#document.getData().lightmap === "string";
+		this.#addInfo(parent, "lightmapFile", () => hasLightmap() ? this.#document.getData().lightmap : readViewerText("lightmapNone"));
+		this.#addButtons(parent, [{ icon: "download", text: readViewerText("saveLightBake"), click: () => this.#handlers.execute("saveLightBake") }]);
+		this.#addButtons(parent, [{ icon: "folder", text: readViewerText("loadLightmap"), click: () => this.#handlers.execute("loadLightmap") }]);
+		this.#addButtons(parent, [{ icon: "trash", text: readViewerText("removeLightmap"), click: () => this.#handlers.execute("removeLightmap") }], hasLightmap);
+		this.#addNumber(parent, "texelsPerUnit", ["lightBaking", "texelsPerUnit"], { defaultValue: 16, minimum: 0.1, step: 0.5, digitCount: 1, isLimited: true });
+		this.#addNumber(parent, "lightmapSampleCount", ["lightBaking", "sampleCount"], { defaultValue: 256, minimum: 1, maximum: 65536, step: 16, digitCount: 0, isLimited: true });
+		this.#addNumber(parent, "bounceCount", ["lightBaking", "bounceCount"], { defaultValue: 4, minimum: 0, maximum: 64, step: 1, digitCount: 0, isLimited: true });
+		this.#addNumber(parent, "sunAngularRadius", ["lightBaking", "sunAngularRadius"], { defaultValue: 0, minimum: 0, maximum: 20, step: 0.1, digitCount: 2, ratio: DEGREES_PER_RADIAN, unit: "\u00B0", isLimited: true });
+		this.#addNumber(parent, "pointLightRadius", ["lightBaking", "pointLightRadius"], { defaultValue: 0, minimum: 0, step: 0.01, digitCount: 2, unit: "m", isLimited: true });
+		const detail = this.#addSection("lightBakingDetail");
+		this.#addSelect(detail, "lightmapMaximumSize", ["lightBaking", "maximumSize"], { defaultValue: 1024, readItems: () => [256, 512, 1024, 2048, 4096].map((size) => ({ value: size, text: System.String(size) })) });
+		this.#addNumber(detail, "lightmapPadding", ["lightBaking", "padding"], { defaultValue: 4, minimum: 0, maximum: 64, step: 1, digitCount: 0, isLimited: true });
+		this.#addToggle(detail, "isLightmapDenoised", ["lightBaking", "isDenoised"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		this.#addToggle(detail, "isLightmapDirectional", ["lightBaking", "isDirectional"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		const hasProbes = () => this.#readShared(["lightBaking", "lightProbes"]) !== undefined;
+		this.#addToggle(detail, "hasBakedProbes", ["lightBaking", "lightProbes"], {
+			readIsOn: (value) => value !== undefined, write: (data, isOn) => writeValue(data, ["lightBaking", "lightProbes"], isOn ? { minimum: [-5, 0.5, -5], maximum: [5, 3.5, 5], spacing: 2 } : undefined),
+		});
+		this.#addVector(detail, "bakedProbeMinimum", ["lightBaking", "lightProbes", "minimum"], { defaultValue: [0, 0, 0], isShown: hasProbes });
+		this.#addVector(detail, "bakedProbeMaximum", ["lightBaking", "lightProbes", "maximum"], { defaultValue: [0, 0, 0], isShown: hasProbes });
+		this.#addNumber(detail, "bakedProbeSpacing", ["lightBaking", "lightProbes", "spacing"], { defaultValue: 2, minimum: 0.1, step: 0.1, digitCount: 2, unit: "m", isLimited: true, isShown: hasProbes });
 	}
 
 	//==============================================================================
