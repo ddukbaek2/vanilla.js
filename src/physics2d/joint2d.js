@@ -17,6 +17,10 @@ import { Softness, makeSoftness } from "../base/softness.js";
 // 길이 한도의 기본 위쪽. (사실상 끝이 없다)
 const HUGE_LENGTH = 1e18;
 
+// 마우스 이음매가 도는 것을 누그러뜨리는 진동수와 감쇠비. (목표 각도 없이 속도만 줄인다)
+const MOUSE_ANGULAR_HERTZ = 0.5;
+const MOUSE_ANGULAR_DAMPING_RATIO = 0.1;
+
 
 //==============================================================================
 // 이음매의 종류.
@@ -28,6 +32,8 @@ export const JointType2D = System.Object.freeze({
 	slider: 2, // 미닫이. (돌지 않고 축 위로만 옮겨 간다, 서랍과 승강기)
 	weld: 3, // 고정. (자리와 각도를 함께 묶는다, 부드럽게 할 수 있다)
 	wheel: 4, // 바퀴. (축 위에서 용수철로 오르내리고 돈다, 수레의 바퀴)
+	motor: 5, // 모터. (두 몸의 상대 속도와 상대 자리를 정한 힘 안에서 맞춘다)
+	mouse: 6, // 마우스. (몸의 한 점을 월드의 목표 자리로 부드럽게 끈다)
 });
 
 
@@ -437,6 +443,178 @@ export class WheelJointDefinition2D extends Object {
 
 
 //==============================================================================
+// 모터 이음매 정의.
+// - A 에 대한 B 의 상대 속도(linearVelocity, motorSpeed)와 상대 자리(용수철)를 정한 힘 안에서 맞춘다. 힘이 모자라면 밀린다.
+// - 속도 쪽은 maxMotorForce, maxMotorTorque 가 0 보다 클 때, 용수철 쪽은 linearHertz, angularHertz 가 0 보다 클 때 든다. 둘을 같이 쓸 수 있다.
+// - 속도를 0 으로 두고 힘만 주면 위에서 내려다보는 게임의 바닥 마찰이 된다. 용수철만 켜면 A 를 따라다니는 몸이 된다.
+//==============================================================================
+/**
+ * @example <caption>위에서 내려다보는 게임의 바닥 마찰</caption>
+ * import { BodyDefinition2D, BodyType2D, Circle2D, MotorJointDefinition2D, PhysicsWorld2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
+ *
+ * const worldDefinition = new WorldDefinition2D(1);
+ * worldDefinition.gravity = Vector2.zero();
+ * const world = new PhysicsWorld2D(worldDefinition);
+ * const floorId = world.createBody(new BodyDefinition2D());
+ * const puckDefinition = new BodyDefinition2D();
+ * puckDefinition.type = BodyType2D.dynamic;
+ * puckDefinition.linearVelocity = Vector2.create(4, 0);
+ * const puckId = world.createBody(puckDefinition);
+ * world.createShape(puckId, new ShapeDefinition2D(), Circle2D.create(Vector2.zero(), 0.5));
+ * const jointDefinition = new MotorJointDefinition2D();
+ * jointDefinition.bodyIdA = floorId;
+ * jointDefinition.bodyIdB = puckId;
+ * jointDefinition.maxMotorForce = world.getBody(puckId).getMass() * 5;
+ * jointDefinition.maxMotorTorque = 1;
+ * world.createMotorJoint(jointDefinition);
+ * for (let index = 0; index < 60; ++index) {
+ * 	world.step(1 / 60, 4);
+ * }
+ * console.log(world.getBody(puckId).getLinearVelocity().x.toFixed(3));
+ */
+export class MotorJointDefinition2D extends Object {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @type { BodyId2D | null } */ bodyIdA; // 첫 몸. (기준)
+	/** @type { BodyId2D | null } */ bodyIdB; // 둘째 몸. (움직일 몸)
+	/** @type { Vector2 } */ localAnchorA; // 첫 몸 기준 닻. (용수철이 끄는 자리)
+	/** @type { Vector2 } */ localAnchorB; // 둘째 몸 기준 닻. (힘을 받는 자리)
+	/** @type { number } */ referenceAngle; // 각도 용수철이 맞추는 B 와 A 의 돌림 차이. (라디안)
+	/** @type { Vector2 } */ linearVelocity; // A 에 대한 B 의 속도. (월드 방향, A 가 돌면 A 의 그 자리가 움직이는 속도에서 잰다)
+	/** @type { number } */ maxMotorForce; // 속도를 맞추는 가장 큰 힘. (0 이면 맞추지 않음)
+	/** @type { number } */ motorSpeed; // A 에 대한 B 의 각속도. (초당 라디안)
+	/** @type { number } */ maxMotorTorque; // 각속도를 맞추는 가장 큰 돌림힘. (0 이면 맞추지 않음)
+	/** @type { number } */ linearHertz; // 자리 용수철 진동수. (0 이면 용수철 없음)
+	/** @type { number } */ linearDampingRatio; // 자리 용수철 감쇠비.
+	/** @type { number } */ maxSpringForce; // 자리 용수철의 가장 큰 힘. (기본은 끝없음)
+	/** @type { number } */ angularHertz; // 각도 용수철 진동수. (0 이면 용수철 없음)
+	/** @type { number } */ angularDampingRatio; // 각도 용수철 감쇠비.
+	/** @type { number } */ maxSpringTorque; // 각도 용수철의 가장 큰 돌림힘. (기본은 끝없음)
+	/** @type { boolean } */ collideConnected; // 두 몸끼리 부딪힐지. (기본 거짓)
+	/** @type { any } */ userData; // 사용자 값.
+
+	//==============================================================================
+	// 생성.
+	//==============================================================================
+	/**
+	 * @constructor
+	 */
+	constructor() {
+		super();
+		this.bodyIdA = null;
+		this.bodyIdB = null;
+		this.localAnchorA = Vector2.zero();
+		this.localAnchorB = Vector2.zero();
+		this.referenceAngle = 0;
+		this.linearVelocity = Vector2.zero();
+		this.maxMotorForce = 0;
+		this.motorSpeed = 0;
+		this.maxMotorTorque = 0;
+		this.linearHertz = 0;
+		this.linearDampingRatio = 1;
+		this.maxSpringForce = System.Infinity;
+		this.angularHertz = 0;
+		this.angularDampingRatio = 1;
+		this.maxSpringTorque = System.Infinity;
+		this.collideConnected = false;
+		this.userData = null;
+	}
+
+	//==============================================================================
+	// 월드의 닻에서 두 몸의 닻과 기준 각도 셈하기. (bodyIdA, bodyIdB 를 먼저 넣는다, 용수철이 지금 두 몸의 자리를 지키게 된다)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 두 몸이 든 월드.
+	 * @param { Vector2 } anchor 닻. (월드)
+	 */
+	setWorldFrame(world, anchor) {
+		assignWorldFrame(this, world, anchor, null);
+	}
+}
+
+
+//==============================================================================
+// 마우스 이음매 정의.
+// - B 의 닻을 월드의 목표 자리(target)로 용수철처럼 끈다. 마우스나 손가락으로 몸을 집어 옮길 때 쓴다. 순간 이동이 아니라 힘이라 벽에 걸리고 남을 민다.
+// - 잡을 때 setWorldFrame 으로 잡은 자리를 정하고, 끄는 동안 Joint2D.setTarget 으로 목표를 옮기고, 놓을 때 destroyJoint 로 없앤다.
+// - A 는 힘을 받지 않는다. 움직이지 않는 몸(땅)을 준다.
+//==============================================================================
+/**
+ * @example <caption>상자를 집어 옮기기</caption>
+ * import { BodyDefinition2D, BodyType2D, MouseJointDefinition2D, PhysicsWorld2D, Polygon2D, ShapeDefinition2D, Vector2, WorldDefinition2D } from "./vanilla.js";
+ *
+ * const world = new PhysicsWorld2D(new WorldDefinition2D(1));
+ * const groundId = world.createBody(new BodyDefinition2D());
+ * const boxDefinition = new BodyDefinition2D();
+ * boxDefinition.type = BodyType2D.dynamic;
+ * const boxId = world.createBody(boxDefinition);
+ * world.createShape(boxId, new ShapeDefinition2D(), Polygon2D.makeBox(0.5, 0.5));
+ * const jointDefinition = new MouseJointDefinition2D();
+ * jointDefinition.bodyIdA = groundId;
+ * jointDefinition.bodyIdB = boxId;
+ * jointDefinition.setWorldFrame(world, Vector2.create(0, 0));
+ * const jointId = world.createMouseJoint(jointDefinition);
+ * world.getJoint(jointId).setTarget(Vector2.create(3, -2));
+ * for (let index = 0; index < 120; ++index) {
+ * 	world.step(1 / 60, 4);
+ * }
+ * const position = world.getBody(boxId).getPosition();
+ * console.log(position.x.toFixed(2), position.y.toFixed(2));
+ * world.destroyJoint(jointId);
+ */
+export class MouseJointDefinition2D extends Object {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @type { BodyId2D | null } */ bodyIdA; // 첫 몸. (움직이지 않는 몸, 힘을 받지 않는다)
+	/** @type { BodyId2D | null } */ bodyIdB; // 둘째 몸. (끌 몸)
+	/** @type { Vector2 } */ localAnchorB; // 둘째 몸 기준 닻. (잡은 자리)
+	/** @type { Vector2 } */ target; // 목표 자리. (월드)
+	/** @type { number } */ hertz; // 용수철 진동수. (기본 4, 클수록 바짝 따라온다, 0 이면 끌지 않음)
+	/** @type { number } */ dampingRatio; // 용수철 감쇠비. (기본 1)
+	/** @type { number } */ maxForce; // 가장 큰 힘. (기본은 끝없음, 무거운 몸을 못 들게 하려면 정한다)
+	/** @type { boolean } */ collideConnected; // 두 몸끼리 부딪힐지. (기본 참)
+	/** @type { any } */ userData; // 사용자 값.
+
+	//==============================================================================
+	// 생성.
+	//==============================================================================
+	/**
+	 * @constructor
+	 */
+	constructor() {
+		super();
+		this.bodyIdA = null;
+		this.bodyIdB = null;
+		this.localAnchorB = Vector2.zero();
+		this.target = Vector2.zero();
+		this.hertz = 4;
+		this.dampingRatio = 1;
+		this.maxForce = System.Infinity;
+		this.collideConnected = true;
+		this.userData = null;
+	}
+
+	//==============================================================================
+	// 월드의 잡은 자리에서 닻과 목표 정하기. (bodyIdB 를 먼저 넣는다)
+	//==============================================================================
+	/**
+	 * @param { PhysicsWorld2D } world 몸이 든 월드.
+	 * @param { Vector2 } anchor 잡은 자리. (월드)
+	 */
+	setWorldFrame(world, anchor) {
+		const bodyB = world.getBody(this.bodyIdB);
+		if (bodyB === null) {
+			return;
+		}
+		this.localAnchorB = bodyB.getLocalPoint(anchor);
+		this.target = Vector2.create(anchor.x, anchor.y);
+	}
+}
+
+
+//==============================================================================
 // 정의에 월드의 닻과 축으로 셈한 틀 넣기. (안에서 쓴다)
 //==============================================================================
 /**
@@ -507,6 +685,13 @@ export class JointData2D extends Object {
 		this.angularDampingRatio = 0;
 		this.localAxisAX = 0;
 		this.localAxisAY = 1;
+		this.motorVelocityX = 0;
+		this.motorVelocityY = 0;
+		this.maxMotorForce = 0;
+		this.maxSpringForce = 0;
+		this.maxSpringTorque = 0;
+		this.targetX = 0;
+		this.targetY = 0;
 		// 쌓인 충격.
 		this.linearImpulseX = 0;
 		this.linearImpulseY = 0;
@@ -517,6 +702,8 @@ export class JointData2D extends Object {
 		this.lowerImpulse = 0;
 		this.upperImpulse = 0;
 		this.perpendicularImpulse = 0;
+		this.motorLinearImpulseX = 0;
+		this.motorLinearImpulseY = 0;
 		// 풀이 준비 값.
 		this.solverIndexA = -1;
 		this.solverIndexB = -1;
@@ -786,7 +973,7 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 모터 속력 설정.
+	// 모터 속력 설정. (경첩, 미닫이, 바퀴, 모터 이음매의 각속도)
 	//==============================================================================
 	/**
 	 * @param { number } motorSpeed 초당 라디안. (미닫이는 초당 길이)
@@ -809,7 +996,7 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 모터의 가장 큰 돌림힘 설정.
+	// 모터의 가장 큰 돌림힘 설정. (경첩, 미닫이, 바퀴, 모터 이음매)
 	//==============================================================================
 	/**
 	 * @param { number } maxMotorTorque 돌림힘. (미닫이는 힘, 0 이상)
@@ -904,7 +1091,7 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 닻 용수철 설정. (고정 이음매, 진동수가 0 이면 단단함)
+	// 닻 용수철 설정. (고정 이음매는 진동수가 0 이면 단단함, 모터 이음매와 마우스 이음매는 0 이면 용수철 없음)
 	//==============================================================================
 	/**
 	 * @param { number } hertz 진동수.
@@ -918,7 +1105,7 @@ export class Joint2D extends Object {
 	}
 
 	//==============================================================================
-	// 각도 용수철 설정. (고정 이음매, 진동수가 0 이면 단단함)
+	// 각도 용수철 설정. (고정 이음매는 진동수가 0 이면 단단함, 모터 이음매는 0 이면 용수철 없음)
 	//==============================================================================
 	/**
 	 * @param { number } hertz 진동수.
@@ -929,6 +1116,92 @@ export class Joint2D extends Object {
 		data.angularHertz = System.Math.max(0, chooseUsableNumber(hertz, data.angularHertz));
 		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.angularDampingRatio));
 		data.isWakeRequested = true;
+	}
+
+	//==============================================================================
+	// A 에 대한 B 의 속도 설정. (모터 이음매)
+	//==============================================================================
+	/**
+	 * @param { Vector2 } linearVelocity 속도. (월드 방향)
+	 */
+	setLinearVelocity(linearVelocity) {
+		const data = this.getData();
+		data.motorVelocityX = chooseUsableNumber(linearVelocity.x, data.motorVelocityX);
+		data.motorVelocityY = chooseUsableNumber(linearVelocity.y, data.motorVelocityY);
+		data.isWakeRequested = true;
+	}
+
+	//==============================================================================
+	// A 에 대한 B 의 속도 반환. (모터 이음매)
+	//==============================================================================
+	/**
+	 * @returns { Vector2 } 속도. (월드 방향)
+	 */
+	getLinearVelocity() {
+		const data = this.getData();
+		return Vector2.create(data.motorVelocityX, data.motorVelocityY);
+	}
+
+	//==============================================================================
+	// 속도를 맞추는 가장 큰 힘 설정. (모터 이음매)
+	//==============================================================================
+	/**
+	 * @param { number } maxMotorForce 힘. (0 이상, 0 이면 맞추지 않음)
+	 */
+	setMaxMotorForce(maxMotorForce) {
+		const data = this.getData();
+		data.maxMotorForce = System.Math.max(0, chooseNumber(maxMotorForce, data.maxMotorForce));
+		data.isWakeRequested = true;
+	}
+
+	//==============================================================================
+	// 자리 용수철의 가장 큰 힘 설정. (모터 이음매와 마우스 이음매)
+	//==============================================================================
+	/**
+	 * @param { number } maxSpringForce 힘. (0 이상)
+	 */
+	setMaxSpringForce(maxSpringForce) {
+		const data = this.getData();
+		data.maxSpringForce = System.Math.max(0, chooseNumber(maxSpringForce, data.maxSpringForce));
+		data.isWakeRequested = true;
+	}
+
+	//==============================================================================
+	// 각도 용수철의 가장 큰 돌림힘 설정. (모터 이음매)
+	//==============================================================================
+	/**
+	 * @param { number } maxSpringTorque 돌림힘. (0 이상)
+	 */
+	setMaxSpringTorque(maxSpringTorque) {
+		const data = this.getData();
+		data.maxSpringTorque = System.Math.max(0, chooseNumber(maxSpringTorque, data.maxSpringTorque));
+		data.isWakeRequested = true;
+	}
+
+	//==============================================================================
+	// 목표 자리 설정. (마우스 이음매)
+	//==============================================================================
+	/**
+	 * @param { Vector2 } target 목표 자리. (월드)
+	 */
+	setTarget(target) {
+		const data = this.getData();
+		if (isUsableNumber(target.x) && isUsableNumber(target.y)) {
+			data.targetX = target.x;
+			data.targetY = target.y;
+			data.isWakeRequested = true;
+		}
+	}
+
+	//==============================================================================
+	// 목표 자리 반환. (마우스 이음매)
+	//==============================================================================
+	/**
+	 * @returns { Vector2 } 목표 자리. (월드)
+	 */
+	getTarget() {
+		const data = this.getData();
+		return Vector2.create(data.targetX, data.targetY);
 	}
 
 	//==============================================================================
@@ -1007,6 +1280,10 @@ export function computeRelativeAngle(cosineB, sineB, cosineA, sineA) {
  */
 function solveSymmetric22(a11, a12, a22, bx, by) {
 	let determinant = a11 * a22 - a12 * a12;
+	if (determinant === 0 && a12 === 0) {
+		// 한 축이 잠긴 몸. (남은 축만 푼다)
+		return [a11 > 0 ? bx / a11 : 0, a22 > 0 ? by / a22 : 0];
+	}
 	if (determinant !== 0) {
 		determinant = 1 / determinant;
 	}
@@ -1024,7 +1301,8 @@ function solveSymmetric22(a11, a12, a22, bx, by) {
  * @param { object } context StepContext2D.
  */
 export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, context) {
-	joint.solverIndexA = bodyDataA.solverIndex;
+	// 마우스 이음매는 A 가 힘을 받지 않는다.
+	joint.solverIndexA = joint.type === JointType2D.mouse ? -1 : bodyDataA.solverIndex;
 	joint.solverIndexB = bodyDataB.solverIndex;
 	const solverBodyA = joint.solverIndexA >= 0 ? solverBodyList[joint.solverIndexA] : STATIC_SOLVER_BODY;
 	const solverBodyB = joint.solverIndexB >= 0 ? solverBodyList[joint.solverIndexB] : STATIC_SOLVER_BODY;
@@ -1083,6 +1361,31 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 		joint.linearSoftness = joint.linearHertz === 0 ? context.jointSoftness : makeSoftness(joint.linearHertz, joint.linearDampingRatio, subStepTime);
 		joint.angularSoftness = joint.angularHertz === 0 ? context.jointSoftness : makeSoftness(joint.angularHertz, joint.angularDampingRatio, subStepTime);
 	}
+	else if (joint.type === JointType2D.motor) {
+		joint.axialMass = angularMassInverse > 0 ? 1 / angularMassInverse : 0;
+		// 꺼진 쪽은 쌓인 충격을 지운다. (웜 스타트가 밀지 않게)
+		if (!(joint.angularHertz > 0 && joint.maxSpringTorque > 0)) {
+			joint.angularImpulse = 0;
+		}
+		if (!(joint.maxMotorTorque > 0)) {
+			joint.motorImpulse = 0;
+		}
+		if (!(joint.maxMotorForce > 0)) {
+			joint.motorLinearImpulseX = 0;
+			joint.motorLinearImpulseY = 0;
+		}
+		joint.linearSoftness = makeSoftness(joint.linearHertz, joint.linearDampingRatio, subStepTime);
+		joint.angularSoftness = makeSoftness(joint.angularHertz, joint.angularDampingRatio, subStepTime);
+	}
+	else if (joint.type === JointType2D.mouse) {
+		joint.frameAX = 0;
+		joint.frameAY = 0;
+		joint.deltaCenterX = bodyDataB.centerX - joint.targetX;
+		joint.deltaCenterY = bodyDataB.centerY - joint.targetY;
+		joint.axialMass = angularMassInverse > 0 ? 1 / angularMassInverse : 0;
+		joint.linearSoftness = makeSoftness(joint.linearHertz, joint.linearDampingRatio, subStepTime);
+		joint.angularSoftness = makeSoftness(MOUSE_ANGULAR_HERTZ, MOUSE_ANGULAR_DAMPING_RATIO, subStepTime);
+	}
 	else {
 		joint.axisAX = bodyDataA.rotationCosine * joint.localAxisAX - bodyDataA.rotationSine * joint.localAxisAY;
 		joint.axisAY = bodyDataA.rotationSine * joint.localAxisAX + bodyDataA.rotationCosine * joint.localAxisAY;
@@ -1100,6 +1403,10 @@ export function prepareJoint(joint, bodyDataA, bodyDataB, solverBodyList, contex
 		joint.axialMass = axialMassInverse > 0 ? 1 / axialMassInverse : 0;
 		joint.motorMass = angularMassInverse > 0 ? 1 / angularMassInverse : 0;
 		joint.springSoftness = makeSoftness(joint.hertz, joint.dampingRatio, subStepTime);
+	}
+	if ((joint.type === JointType2D.motor || joint.type === JointType2D.mouse) && !(joint.linearHertz > 0 && joint.maxSpringForce > 0)) {
+		joint.linearImpulseX = 0;
+		joint.linearImpulseY = 0;
 	}
 }
 
@@ -1156,6 +1463,15 @@ export function warmStartJoint(joint, solverBodyList) {
 		impulseY = joint.linearImpulseY;
 		angularImpulseA = anchorAX * impulseY - anchorAY * impulseX + joint.angularImpulse;
 		angularImpulseB = anchorBX * impulseY - anchorBY * impulseX + joint.angularImpulse;
+	}
+	else if (joint.type === JointType2D.motor || joint.type === JointType2D.mouse) {
+		impulseX = joint.linearImpulseX + joint.motorLinearImpulseX;
+		impulseY = joint.linearImpulseY + joint.motorLinearImpulseY;
+		const turnImpulse = joint.angularImpulse + joint.motorImpulse;
+		const leverAX = solverBodyB.deltaPositionX - solverBodyA.deltaPositionX + joint.deltaCenterX + anchorBX;
+		const leverAY = solverBodyB.deltaPositionY - solverBodyA.deltaPositionY + joint.deltaCenterY + anchorBY;
+		angularImpulseA = leverAX * impulseY - leverAY * impulseX + turnImpulse;
+		angularImpulseB = anchorBX * impulseY - anchorBY * impulseX + turnImpulse;
 	}
 	else {
 		const offsetX = solverBodyB.deltaPositionX - solverBodyA.deltaPositionX + joint.deltaCenterX + anchorBX - anchorAX;
@@ -1422,6 +1738,91 @@ export function solveJoint(joint, solverBodyList, context, useBias) {
 		velocityBX += inverseMassBX * impulseX;
 		velocityBY += inverseMassBY * impulseY;
 		angularVelocityB += inverseInertiaB * (anchorBX * impulseY - anchorBY * impulseX);
+	}
+	else if (joint.type === JointType2D.motor || joint.type === JointType2D.mouse) {
+		const isMouse = joint.type === JointType2D.mouse;
+		// 각도 용수철. (마우스 이음매는 목표 각도 없이 도는 속도만 누그러뜨린다)
+		if (!isFixedRotation && (isMouse || (joint.angularHertz > 0 && joint.maxSpringTorque > 0))) {
+			const angularSoftness = joint.angularSoftness;
+			let bias = 0;
+			if (!isMouse) {
+				const relativeAngle = computeRelativeAngle(solverBodyB.deltaRotationCosine, solverBodyB.deltaRotationSine, solverBodyA.deltaRotationCosine, solverBodyA.deltaRotationSine);
+				bias = angularSoftness.biasRate * PhysicsMath2D.unwindAngle(relativeAngle + joint.deltaAngle);
+			}
+			const oldImpulse = joint.angularImpulse;
+			const maximumImpulse = isMouse ? System.Infinity : subStepTime * joint.maxSpringTorque;
+			const wantedImpulse = oldImpulse - angularSoftness.massScale * joint.axialMass * (angularVelocityB - angularVelocityA + bias) - angularSoftness.impulseScale * oldImpulse;
+			joint.angularImpulse = System.Math.max(-maximumImpulse, System.Math.min(wantedImpulse, maximumImpulse));
+			const impulse = joint.angularImpulse - oldImpulse;
+			angularVelocityA -= inverseInertiaA * impulse;
+			angularVelocityB += inverseInertiaB * impulse;
+		}
+
+		// 각속도.
+		if (!isFixedRotation && joint.maxMotorTorque > 0) {
+			const oldImpulse = joint.motorImpulse;
+			const maximumImpulse = subStepTime * joint.maxMotorTorque;
+			const wantedImpulse = oldImpulse - joint.axialMass * (angularVelocityB - angularVelocityA - joint.motorSpeed);
+			joint.motorImpulse = System.Math.max(-maximumImpulse, System.Math.min(wantedImpulse, maximumImpulse));
+			const impulse = joint.motorImpulse - oldImpulse;
+			angularVelocityA -= inverseInertiaA * impulse;
+			angularVelocityB += inverseInertiaB * impulse;
+		}
+
+		// 자리 용수철(side 0)과 속도(side 1). A 도 B 의 닻 자리에서 힘을 받는다. (떨어져 있어도 두 힘이 한 점에서 맞서 저절로 돌지 않는다)
+		const leverAX = deltaPositionX + joint.deltaCenterX + anchorBX;
+		const leverAY = deltaPositionY + joint.deltaCenterY + anchorBY;
+		const k11 = inverseMassAX + inverseMassBX + leverAY * leverAY * inverseInertiaA + anchorBY * anchorBY * inverseInertiaB;
+		const k12 = -leverAY * leverAX * inverseInertiaA - anchorBY * anchorBX * inverseInertiaB;
+		const k22 = inverseMassAY + inverseMassBY + leverAX * leverAX * inverseInertiaA + anchorBX * anchorBX * inverseInertiaB;
+		for (let side = 0; side < 2; ++side) {
+			const isSpring = side === 0;
+			const maximumForce = isSpring ? joint.maxSpringForce : joint.maxMotorForce;
+			if (!(maximumForce > 0) || (isSpring && !(joint.linearHertz > 0))) {
+				continue;
+			}
+			let biasX = -joint.motorVelocityX;
+			let biasY = -joint.motorVelocityY;
+			let massScale = 1;
+			let impulseScale = 0;
+			if (isSpring) {
+				const linearSoftness = joint.linearSoftness;
+				biasX = linearSoftness.biasRate * (leverAX - anchorAX);
+				biasY = linearSoftness.biasRate * (leverAY - anchorAY);
+				massScale = linearSoftness.massScale;
+				impulseScale = linearSoftness.impulseScale;
+			}
+			const relativeVelocityX = velocityBX - angularVelocityB * anchorBY - velocityAX + angularVelocityA * leverAY;
+			const relativeVelocityY = velocityBY + angularVelocityB * anchorBX - velocityAY - angularVelocityA * leverAX;
+			const solution = solveSymmetric22(k11, k12, k22, relativeVelocityX + biasX, relativeVelocityY + biasY);
+			const oldImpulseX = isSpring ? joint.linearImpulseX : joint.motorLinearImpulseX;
+			const oldImpulseY = isSpring ? joint.linearImpulseY : joint.motorLinearImpulseY;
+			let newImpulseX = oldImpulseX - massScale * solution[0] - impulseScale * oldImpulseX;
+			let newImpulseY = oldImpulseY - massScale * solution[1] - impulseScale * oldImpulseY;
+			const maximumImpulse = subStepTime * maximumForce;
+			const impulseLength = System.Math.sqrt(newImpulseX * newImpulseX + newImpulseY * newImpulseY);
+			if (impulseLength > maximumImpulse) {
+				const impulseRatio = maximumImpulse / impulseLength;
+				newImpulseX *= impulseRatio;
+				newImpulseY *= impulseRatio;
+			}
+			if (isSpring) {
+				joint.linearImpulseX = newImpulseX;
+				joint.linearImpulseY = newImpulseY;
+			}
+			else {
+				joint.motorLinearImpulseX = newImpulseX;
+				joint.motorLinearImpulseY = newImpulseY;
+			}
+			const impulseX = newImpulseX - oldImpulseX;
+			const impulseY = newImpulseY - oldImpulseY;
+			velocityAX -= inverseMassAX * impulseX;
+			velocityAY -= inverseMassAY * impulseY;
+			angularVelocityA -= inverseInertiaA * (leverAX * impulseY - leverAY * impulseX);
+			velocityBX += inverseMassBX * impulseX;
+			velocityBY += inverseMassBY * impulseY;
+			angularVelocityB += inverseInertiaB * (anchorBX * impulseY - anchorBY * impulseX);
+		}
 	}
 	else {
 		// 미닫이와 바퀴.

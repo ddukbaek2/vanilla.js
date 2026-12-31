@@ -277,7 +277,7 @@ export { ShapeType2D, Circle2D, Capsule2D, Segment2D, Polygon2D, PHYSICS2D_MAXIM
 export { BodyId2D, ShapeId2D, JointId2D } from "./src/physics2d/physicsid2d.js";
 export { BodyType2D, MotionLock2D, BodyDefinition2D, Body2D } from "./src/physics2d/body2d.js";
 export { CollisionFilter2D, QueryFilter2D, ShapeDefinition2D, ChainDefinition2D, Shape2D } from "./src/physics2d/shape2d.js";
-export { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, Joint2D } from "./src/physics2d/joint2d.js";
+export { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, MotorJointDefinition2D, MouseJointDefinition2D, Joint2D } from "./src/physics2d/joint2d.js";
 export { WorldDefinition2D, ContactEvent2D, ContactHitEvent2D, SensorEvent2D, RayResult2D, ShapeCastResult2D, ClosestPointResult2D, PhysicsWorld2D } from "./src/physics2d/physicsworld2d.js";
 export { PhysicsDebugDraw2D } from "./src/physics2d/physicsdebugdraw2d.js";
 export { RigidBody2D } from "./src/physics2d/rigidbody2d.js";

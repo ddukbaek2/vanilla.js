@@ -6,8 +6,8 @@
 // - 장면: 땅 선분과 사슬, 상자 피라미드, 튀는 공, 캡슐, 둥근 육각형, 경첩 사슬, 바퀴 이음매 수레, 거리 용수철, 고정 이음매, 센서, 운동학 발판,
 //   충격과 순간 이동. 600 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 100 걸음마다 질의(가장 가까운 광선, 모든 광선, 상자, 점, 모양 겹침)를 적고,
 //   끝에 몸마다 자리, 회전, 속도를 f64 비트(16 진수)로 적는다.
-//   이어서 작은 장면 넷을 더 돌린다. 구름 저항(평지, 비탈, 사슬), 기능(미닫이, 용수철 목표, 한쪽만 막는 발판, 벨트, 총알, 세게 부딪힌 사건, 축 잠금, 질의),
-//   캐릭터(계단, 비탈, 발판, 벨트), 깨진 값.
+//   이어서 작은 장면 다섯을 더 돌린다. 구름 저항(평지, 비탈, 사슬), 기능(미닫이, 용수철 목표, 한쪽만 막는 발판, 벨트, 총알, 세게 부딪힌 사건, 축 잠금, 질의),
+//   캐릭터(계단, 비탈, 발판, 벨트), 깨진 값, 끄는 이음매(모터와 마우스).
 // - 러스트 쪽은 src/physics2d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
 import * as E from "../import.js";
@@ -252,6 +252,7 @@ export function runComparisonScene() {
 	runFeatureScene(lineList);
 	runCharacterScene(lineList);
 	runBrokenScene(lineList);
+	runDriveScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 
@@ -634,6 +635,134 @@ function runBrokenScene(lineList) {
 		lineList.push("broken walker " + toBits(position.x) + " " + toBits(position.y));
 		for (const bodyId of [...bodyIdList, brokenId]) {
 			lineList.push("broken body " + bodyId.getIndex() + " " + describeBody(world, bodyId));
+		}
+	}
+}
+
+//==============================================================================
+// 끄는 이음매 장면. (모터 이음매의 마찰, 도는 발판, 용수철, 두 동적 몸, 마우스 이음매로 상자 더미 헤집기, 깨진 값)
+//==============================================================================
+function runDriveScene(lineList) {
+	const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+	const plain = new E.ShapeDefinition2D();
+	const groundId = world.createBody(new E.BodyDefinition2D());
+	world.createShape(groundId, plain, E.Polygon2D.makeOffsetBox(40, 0.5, Vector2.create(0, 0.5), 0));
+	const bodyIdList = [];
+
+	// 도는 발판과 그 위의 몸. (중력 없는 몸)
+	const turntableId = createSimpleBody(world, E.BodyType2D.kinematic, -20, -10, plain, E.Circle2D.create(Vector2.zero(), 3));
+	world.getBody(turntableId).setAngularVelocity(0.8);
+	const riderId = createSimpleBody(world, E.BodyType2D.dynamic, -18, -10.5, plain, E.Polygon2D.makeBox(0.3, 0.2));
+	world.getBody(riderId).setGravityScale(0);
+	const rideDefinition = new E.MotorJointDefinition2D();
+	rideDefinition.bodyIdA = turntableId;
+	rideDefinition.bodyIdB = riderId;
+	rideDefinition.localAnchorB = Vector2.create(0.1, 0.05);
+	rideDefinition.maxMotorForce = 1.5;
+	rideDefinition.maxMotorTorque = 0.2;
+	const rideJointId = world.createMotorJoint(rideDefinition);
+
+	// 용수철로 이은 두 동적 몸.
+	const leadId = createSimpleBody(world, E.BodyType2D.dynamic, 10, -6, plain, E.Polygon2D.makeBox(0.6, 0.3));
+	const followId = createSimpleBody(world, E.BodyType2D.dynamic, 12, -7, plain, E.Circle2D.create(Vector2.create(0.1, 0), 0.3));
+	const followDefinition = new E.MotorJointDefinition2D();
+	followDefinition.bodyIdA = leadId;
+	followDefinition.bodyIdB = followId;
+	followDefinition.setWorldFrame(world, Vector2.create(11.5, -6.5));
+	followDefinition.linearHertz = 3;
+	followDefinition.linearDampingRatio = 0.4;
+	followDefinition.maxSpringForce = 25;
+	followDefinition.angularHertz = 2;
+	followDefinition.angularDampingRatio = 0.5;
+	followDefinition.maxSpringTorque = 3;
+	followDefinition.motorSpeed = 0.5;
+	followDefinition.maxMotorTorque = 0.1;
+	const followJointId = world.createMotorJoint(followDefinition);
+
+	// 상자 더미와 마우스 이음매.
+	for (let index = 0; index < 12; ++index) {
+		bodyIdList.push(createSimpleBody(world, E.BodyType2D.dynamic, -2 + (index % 4) * 1.05, -0.5 - Math.floor(index / 4) * 1.02, plain, E.Polygon2D.makeBox(0.5, 0.5)));
+	}
+	const mouseDefinition = new E.MouseJointDefinition2D();
+	mouseDefinition.bodyIdA = groundId;
+	mouseDefinition.bodyIdB = bodyIdList[5];
+	mouseDefinition.setWorldFrame(world, Vector2.create(-0.7, -1.7));
+	let mouseJointId = null;
+
+	// 한 축과 돌기가 잠긴 몸.
+	const railDefinition = new E.BodyDefinition2D();
+	railDefinition.type = E.BodyType2D.dynamic;
+	railDefinition.position = Vector2.create(20, -5);
+	railDefinition.motionLocks = E.MotionLock2D.positionX | E.MotionLock2D.rotation;
+	const railId = world.createBody(railDefinition);
+	world.createShape(railId, plain, E.Polygon2D.makeBox(0.4, 0.4));
+	const railJointDefinition = new E.MouseJointDefinition2D();
+	railJointDefinition.bodyIdA = groundId;
+	railJointDefinition.bodyIdB = railId;
+	railJointDefinition.target = Vector2.create(23, -8);
+	railJointDefinition.hertz = 2;
+	railJointDefinition.dampingRatio = 0.3;
+	railJointDefinition.maxForce = 40;
+	const railJointId = world.createMouseJoint(railJointDefinition);
+	bodyIdList.push(turntableId, riderId, leadId, followId, railId);
+
+	for (let stepIndex = 0; stepIndex < 360; ++stepIndex) {
+		if (stepIndex === 40) {
+			mouseJointId = world.createMouseJoint(mouseDefinition);
+		}
+		if (stepIndex > 40 && stepIndex < 240) {
+			const phase = (stepIndex - 40) / 200;
+			world.getJoint(mouseJointId).setTarget(Vector2.create(-0.7 + 6 * phase, -1.7 - 16 * phase * (1 - phase)));
+		}
+		if (stepIndex === 150) {
+			world.getJoint(mouseJointId).setMaxSpringForce(15);
+			world.getJoint(rideJointId).setLinearVelocity(Vector2.create(0.5, -0.25));
+			world.getJoint(rideJointId).setMotorSpeed(-1);
+			world.getJoint(followJointId).setAngularSpring(0, 0);
+			world.getJoint(railJointId).setLinearSpring(5, 1);
+		}
+		if (stepIndex === 240) {
+			world.destroyJoint(mouseJointId);
+			world.getJoint(rideJointId).setMaxMotorForce(0);
+			world.getJoint(followJointId).setMaxSpringTorque(0);
+			world.getJoint(followJointId).setLinearSpring(0, 1);
+			for (const value of [NaN, Infinity, 1e300]) {
+				world.getJoint(railJointId).setTarget(Vector2.create(value, NaN));
+				world.getJoint(railJointId).setMaxSpringForce(value);
+				world.getJoint(rideJointId).setLinearVelocity(Vector2.create(Infinity, NaN));
+			}
+		}
+		world.step(1 / 60, 4);
+		if (stepIndex % 30 !== 29) {
+			continue;
+		}
+		for (const bodyId of bodyIdList) {
+			lineList.push("drive " + stepIndex + " body " + bodyId.getIndex() + " " + describeBody(world, bodyId));
+		}
+		const target = world.getJoint(railJointId).getTarget();
+		const velocity = world.getJoint(rideJointId).getLinearVelocity();
+		lineList.push("drive " + stepIndex + " joints " + [target.x, target.y, velocity.x, velocity.y, world.getJoint(rideJointId).getMotorTorque(240)].map(toBits).join(" "));
+	}
+	for (const value of [NaN, Infinity, 1e300]) {
+		const brokenDefinition = new E.MotorJointDefinition2D();
+		brokenDefinition.bodyIdA = bodyIdList[0];
+		brokenDefinition.bodyIdB = bodyIdList[1];
+		brokenDefinition.linearVelocity = Vector2.create(value, 1);
+		brokenDefinition.maxMotorForce = value;
+		brokenDefinition.linearHertz = value;
+		brokenDefinition.angularHertz = value;
+		brokenDefinition.maxSpringTorque = value;
+		const isMotorMade = world.createMotorJoint(brokenDefinition) !== null;
+		const brokenMouseDefinition = new E.MouseJointDefinition2D();
+		brokenMouseDefinition.bodyIdA = groundId;
+		brokenMouseDefinition.bodyIdB = bodyIdList[2];
+		brokenMouseDefinition.target = Vector2.create(0, value);
+		lineList.push("drive broken " + (isMotorMade ? 1 : 0) + " " + (world.createMouseJoint(brokenMouseDefinition) === null ? 0 : 1));
+		for (let stepIndex = 0; stepIndex < 20; ++stepIndex) {
+			world.step(1 / 60, 4);
+		}
+		for (const bodyId of bodyIdList) {
+			lineList.push("drive broken body " + bodyId.getIndex() + " " + describeBody(world, bodyId));
 		}
 	}
 }
