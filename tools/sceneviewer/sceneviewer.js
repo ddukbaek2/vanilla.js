@@ -71,7 +71,8 @@ const FOLIAGE_FILL_LIMIT = 60000; // 땅 전체에 심을 때 한 종류가 더 
 const NORMAL_PICTURE_PATTERN = /(normal|nrm|nor|_n)(?![a-z])/i; // 이름으로 알아보는 노멀 그림.
 const MODEL_EXTENSION_LIST = [".glb", ".vrm", ".fbx"];
 const ENVIRONMENT_FILE_PATTERN = /\.hdr$/i;
-const TEXTURE_FILE_PATTERN = /\.(png|jpe?g|webp)$/i;
+const TEXTURE_FILE_PATTERN = /\.(png|jpe?g|webp|tga|psd)$/i;
+const TEXTURE_EXTENSION_LIST = [".png", ".jpg", ".jpeg", ".webp", ".tga", ".psd"];
 const FIT_MARGIN = 1.15;
 const START_VIEW_DROP = 0.16; // 시작 화면의 카드 위로 예시 장면이 보이게 내려다보는 몫. (거리의 비율)
 const START_VIEW_SCALE = 1.5;
@@ -1924,7 +1925,7 @@ class SceneViewer {
 			}
 			catch (error) {
 				unreadablePathSet.add(path);
-				this.#toast(readViewerText(error.code === "asciiFbx" ? "modelAsciiFbx" : "modelUnknownFormat", [readFileName(path)]), { isError: true });
+				this.#toast(readViewerText(error.code === "oldFbx" ? "modelOldFbx" : "modelUnknownFormat", [readFileName(path)]), { isError: true });
 			}
 		}
 		return unreadablePathSet;
@@ -3127,7 +3128,7 @@ class SceneViewer {
 	// 파일 고르는 창으로 열기.
 	//==============================================================================
 	async #openChosenFiles() {
-		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".terrain", ".foliage", ".navigation", ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".terrain", ".foliage", ".navigation", ".hdr", ...TEXTURE_EXTENSION_LIST], isMultiple: true });
 		if (chosenList.length === 0) {
 			return;
 		}
@@ -3140,14 +3141,14 @@ class SceneViewer {
 	}
 
 	async #importModels() {
-		const chosenList = await chooseFiles({ extensions: [...MODEL_EXTENSION_LIST, ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [...MODEL_EXTENSION_LIST, ...TEXTURE_EXTENSION_LIST], isMultiple: true });
 		if (chosenList.length > 0) {
 			await this.openFiles(new System.Map(chosenList.map(({ file }) => [file.name, file])));
 		}
 	}
 
 	async #importPrefabs() {
-		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ...TEXTURE_EXTENSION_LIST], isMultiple: true });
 		if (chosenList.length > 0) {
 			await this.openFiles(new System.Map(chosenList.map(({ file }) => [file.name, file])), null, true);
 		}
@@ -3174,7 +3175,7 @@ class SceneViewer {
 	}
 
 	async #chooseAssetFile(kind, receive) {
-		const [chosen] = await chooseFiles({ extensions: kind === "environment" ? [".hdr"] : (kind === "model" ? MODEL_EXTENSION_LIST : [".png", ".jpg", ".jpeg", ".webp"]), isMultiple: false });
+		const [chosen] = await chooseFiles({ extensions: kind === "environment" ? [".hdr"] : (kind === "model" ? MODEL_EXTENSION_LIST : TEXTURE_EXTENSION_LIST), isMultiple: false });
 		if (chosen !== undefined) {
 			receive(this.#document.addFile(chosen.file.name, new System.Uint8Array(await chosen.file.arrayBuffer())));
 		}

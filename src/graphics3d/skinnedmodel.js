@@ -674,7 +674,7 @@ function checkRequiredExtensions(json) {
 
 //==============================================================================
 // 스킨드 모델. (모델 인스턴스, 메시/본/스킨/머티리얼/애니메이션 데이터 + 포즈 상태)
-// - GLB(바이너리 glTF)와 바이너리 FBX 를 공통 중립 스키마로 해석해 GL 리소스를 구성한다.
+// - GLB(바이너리 glTF)와 FBX(바이너리와 글로 저장한 것)를 공통 중립 스키마로 해석해 GL 리소스를 구성한다.
 // - 스킨 없는 정적 메시는 합성 스킨(조인트 1개)으로, 모프 타깃은 실수 텍스처로 올려 같은 스키닝 경로로 그린다.
 // - 애니메이션 크로스페이드와 조인트 회전 오프셋(절차 포즈 가공), 모프 가중치(glTF weights / 프로그램)를 지원한다.
 // - 렌더링은 렌더러가 담당한다. (모델은 렌더 기능을 갖지 않는다) 그리는 길은 둘이다.
@@ -1003,11 +1003,11 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
-	// URL 로부터 로드. (정적, 바이너리 FBX)
+	// URL 로부터 로드. (정적, FBX)
 	//==============================================================================
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
-	 * @param { string } url 바이너리 FBX 파일 주소.
+	 * @param { string } url FBX 파일 주소.
 	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델. (loadFromUrl 처럼 자산 캐시를 쓴다)
 	 */
@@ -1023,11 +1023,11 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
-	// 바이트로부터 로드. (정적, 바이너리 FBX, loadFromFbxUrl 의 fetch 뒤 부분)
+	// 바이트로부터 로드. (정적, FBX, loadFromFbxUrl 의 fetch 뒤 부분)
 	//==============================================================================
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
-	 * @param { ArrayBuffer } arrayBuffer 바이너리 FBX 파일 바이트.
+	 * @param { ArrayBuffer } arrayBuffer FBX 파일 바이트.
 	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델.
 	 */

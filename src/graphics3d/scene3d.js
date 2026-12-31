@@ -23,6 +23,7 @@ import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, transformDirection, transformPosition, uniteBounds } from "./scene3dbounds.js";
 import { checkSceneAttachments, checkSceneCamera, checkSceneLightBaking, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isAbsolutePath, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText, readPartLightmapName, STREAMING_UNLOAD_RATIO } from "./scene3ddocument.js";
 import { SceneError3D } from "./sceneerror3d.js";
+import { convertTextureImage } from "./textureimage.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { createSceneLightBake } from "./scene3dlightbake.js";
@@ -147,10 +148,10 @@ function isHdrFile(bytes) {
 }
 
 //==============================================================================
-// 그림 파일 풀기. (알파를 곱하지 않고 색 프로필로 바꾸지 않는다)
+// 그림 파일 풀기. (알파를 곱하지 않고 색 프로필로 바꾸지 않는다, TGA 와 PSD 도 푼다)
 //==============================================================================
 function decodeImageBytes(bytes) {
-	return decodeStraightImage(new System.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+	return decodeStraightImage(new System.Blob([convertTextureImage(bytes)]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 
 //==============================================================================
@@ -709,8 +710,9 @@ export class SceneObject3D extends Object {
 //   스포트라이트는 물체의 -Z 쪽을 비춘다. (glTF 의 KHR_lights_punctual) 물체의 크기는 빛의 범위를 바꾸지 않는다. 모형이나 도형이 있는 물체에도 단다.
 //   light 구역의 pointLights 는 이름도 부모도 없는 월드의 빛이다. 둘을 함께 쓸 수 있고, 걸리는 차례는 pointLights 가 앞이다.
 // - 카메라와 반사 프로브의 parent: 물체의 이름을 적으면 그 물체를 따라간다. 카메라의 세 자리는 부모의 좌표로 읽고, 반사 프로브는 옮기기만 한다. (상자는 돌거나 커지지 않는다, 유니티와 같다)
+// - 그림 파일: 브라우저가 푸는 꼴(PNG, JPEG, WebP, GIF, BMP)과 TGA, PSD(합쳐 둔 그림), GPU 압축 텍스처(KTX2). 모형에 든 그림도 같다.
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
-// - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
+// - 모형 파일: GLB(.glb, .vrm)와 FBX(.fbx, 이진이나 7.0 부터의 글자). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
 // - VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.
 // - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다. isLoop 를 false 로 적으면 끝에서 그 자세로 멈춘다. (다시 돌리려면 time 을 0 으로 고친다)
 // - 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.
@@ -3851,7 +3853,7 @@ export class Scene3D extends Object {
 			const renderer = this.#renderer;
 			let texture = null;
 			try {
-				texture = await renderer.createTextureAsync(bytes, { ...options, uploadBytesPerFrame: 0 });
+				texture = await renderer.createTextureAsync(convertTextureImage(bytes), { ...options, uploadBytesPerFrame: 0 });
 			}
 			catch (error) {
 				this.#checkSerial(serial);

@@ -38,7 +38,7 @@ checkEqual(readErrorText(new Error("Failed to fetch")), "Failed to fetch", "씬�
 
 // 엔진의 코드가 모두 에디터의 글에 있다.
 const source = ["scene3ddocument", "scene3d", "scene3dfbx"].map((name) => readSource(`src/graphics3d/${name}.js`)).join("") + ["scenecolliderreader3d", "scenenavigation3d"].map((name) => readSource(`src/scenecollision3d/${name}.js`)).join("");
-const codeSet = new Set(["terrainRotated", "terrainScaled", "foliageRotated", "foliageScaled", "asciiFbx", "unknownFormat"]);
+const codeSet = new Set(["terrainRotated", "terrainScaled", "foliageRotated", "foliageScaled", "oldFbx", "unknownFormat"]);
 for (const pattern of [/new SceneError3D\((?:isFoliage \? "(\w+)" : )?"(\w+)"/g, /createExpectation\("(\w+)"/g, /\bfail\("(\w+)"/g]) {
 	for (const match of source.matchAll(pattern)) {
 		match.slice(1).filter((code) => code !== undefined).forEach((code) => codeSet.add(code));

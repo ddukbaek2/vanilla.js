@@ -7,6 +7,8 @@ import { isResponseSuccess } from "../resource/responsecheck.js";
 import { attachFbxBlendShapes, createFbxMorphChannels } from "./fbxblendshape.js";
 import { applyFbxPivots } from "./fbxpivot.js";
 import { findProperty, readFbxObjectName, readPropertyVector } from "./fbxproperty.js";
+import { isOldFbx, isTextFbx, parseTextFbx } from "./fbxtext.js";
+import { convertTextureImage } from "./textureimage.js";
 
 
 //==============================================================================
@@ -67,7 +69,8 @@ function writeFlatNormals(positions, normals) {
 
 
 //==============================================================================
-// FBX 로더. (바이너리 FBX → GL 무관 중간 표현 데이터)
+// FBX 로더. (바이너리 FBX 와 글로 저장한 FBX → GL 무관 중간 표현 데이터)
+// - 이진이든 글(ASCII)이든 7.0 부터 읽는다. 꼴은 확장자가 아니라 첫머리로 가른다.
 // - 저수준 노드/프로퍼티 파싱 후, 오브젝트/커넥션 그래프를 해석하여
 //   노드 계층 / 스키닝 메시 / 블렌드 셰이프 / 머티리얼 / 임베디드 텍스처 / 골격과 가중치 애니메이션을 추출한다.
 // - 블렌드 셰이프는 지오메트리의 morphTargets([{ name, positionDeltas, normalDeltas, weight }])이고, DeformPercent 의 클립은 path 가 "weights" 인 채널이다.
@@ -120,20 +123,23 @@ export class FbxLoader extends Object {
 	}
 
 	//==============================================================================
-	// 파싱. (바이너리 → 중간 표현)
+	// 파싱. (바이너리나 글로 저장한 FBX → 중간 표현)
 	//==============================================================================
 	/**
 	 * @param { ArrayBuffer } arrayBuffer
 	 * @returns { Promise<object> }
 	 */
 	async parse(arrayBuffer) {
+		if (isOldFbx(new System.Uint8Array(arrayBuffer))) {
+			throw new Error("FbxLoader: FBX older than 7.0 is not supported.");
+		}
 		const topNodeList = await this.parseNodeRecords(arrayBuffer);
 		const sceneData = await this.interpret(topNodeList);
 		return sceneData;
 	}
 
 	//==============================================================================
-	// 최상위 노드 목록 파싱. (머리 확인 + 버전별 오프셋 크기 + 노드 레코드들, parse 의 앞부분)
+	// 최상위 노드 목록 파싱. (머리 확인 + 버전별 오프셋 크기 + 노드 레코드들, 글로 저장한 FBX 도 같은 꼴, parse 의 앞부분)
 	//==============================================================================
 	/**
 	 * @param { ArrayBuffer } arrayBuffer
@@ -145,7 +151,10 @@ export class FbxLoader extends Object {
 
 		const magicText = this.#textDecoder.decode(this.#fileBytes.subarray(0, 20));
 		if (!magicText.startsWith("Kaydara FBX Binary")) {
-			throw new Error("FbxLoader: not a binary FBX file.");
+			if (isTextFbx(this.#fileBytes)) {
+				return parseTextFbx(this.#fileBytes);
+			}
+			throw new Error("FbxLoader: not an FBX file.");
 		}
 		const fbxVersion = FbxLoader.readVersion(arrayBuffer);
 		this.#useWideOffsets = fbxVersion >= 7500;
@@ -164,7 +173,7 @@ export class FbxLoader extends Object {
 	}
 
 	//==============================================================================
-	// FBX 버전 반환. (정적, 머리의 버전 번호, 7400 = 7.4)
+	// FBX 버전 반환. (정적, 바이너리 FBX 의 머리에 적힌 버전 번호, 7400 = 7.4)
 	//==============================================================================
 	/**
 	 * @param { ArrayBuffer } arrayBuffer
@@ -315,10 +324,17 @@ export class FbxLoader extends Object {
 				this.#readCursor += 2;
 				return { type: typeCode, value: value };
 			}
+			case "Z": {
+				// 8비트 정수. (소리가 든 파일에 있다, 16비트 정수로 낸다)
+				const value = dataView.getUint8(this.#readCursor);
+				this.#readCursor += 1;
+				return { type: "Y", value: value };
+			}
+			case "B":
 			case "C": {
 				const value = dataView.getUint8(this.#readCursor);
 				this.#readCursor += 1;
-				return { type: typeCode, value: value !== 0 };
+				return { type: "C", value: value !== 0 };
 			}
 			case "I": {
 				const value = dataView.getInt32(this.#readCursor, true);
@@ -356,9 +372,10 @@ export class FbxLoader extends Object {
 				const value = await this.readArrayProperty(4, (view, offset) => view.getInt32(offset, true));
 				return { type: typeCode, value: value };
 			}
-			case "b": {
+			case "b":
+			case "c": {
 				const value = await this.readArrayProperty(1, (view, offset) => view.getUint8(offset));
-				return { type: typeCode, value: value };
+				return { type: "b", value: value };
 			}
 			case "S": {
 				const stringLength = dataView.getUint32(this.#readCursor, true);
@@ -732,7 +749,7 @@ export class FbxLoader extends Object {
 	}
 
 	//==============================================================================
-	// 비디오 해석. (임베디드 이미지 바이트)
+	// 비디오 해석. (임베디드 이미지 바이트, TGA 와 PSD 는 PNG 로 바꿔 담는다)
 	//==============================================================================
 	/**
 	 * @param { object } objectsNode
@@ -746,9 +763,10 @@ export class FbxLoader extends Object {
 			}
 			const videoId = objectNode.properties[0].value;
 			const contentNode = objectNode.children.find((child) => child.name === "Content");
+			const contentBytes = contentNode && contentNode.properties.length > 0 ? contentNode.properties[0].value : null;
 			const filenameNode = objectNode.children.find((child) => child.name === "RelativeFilename" || child.name === "Filename");
 			const video = {
-				contentBytes: contentNode && contentNode.properties.length > 0 ? contentNode.properties[0].value : null,
+				contentBytes: contentBytes instanceof System.Uint8Array ? convertTextureImage(contentBytes) : contentBytes,
 				filename: filenameNode ? filenameNode.properties[0].value : "",
 			};
 			videoById.set(videoId, video);

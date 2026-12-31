@@ -4,6 +4,8 @@
 const System = globalThis;
 import { Matrix4 } from "../base/matrix4.js";
 import { FbxLoader } from "./fbxloader.js";
+import { isOldFbx, isTextFbx } from "./fbxtext.js";
+import { convertTextureImage, isReadableImage } from "./textureimage.js";
 import { FBX_PIVOT_NODE_NAME } from "./fbxpivot.js";
 import { findProperty, readFbxObjectName, readNumberProperty, readVectorProperty } from "./fbxproperty.js";
 import { isAbsolutePath, joinScenePath, readSceneDirectory } from "./scene3ddocument.js";
@@ -16,7 +18,8 @@ import { createQuaternionFromFbxEuler, MORPH_TARGET_MAXIMUM } from "./skinnedmod
 // - 단위와 축: 파일의 GlobalSettings(UnitScaleFactor 는 단위 하나의 센티미터, UpAxis, FrontAxis)를 뿌리 노드 하나로 풀어 미터와 +Y 위, +Z 앞이 되게 한다. (glTF 와 같은 뜻, 적지 않은 파일은 센티미터와 +Y 위)
 // - 스킨이 없는 메시: 제 노드 하나에 매인 스킨을 붙여 그리게 한다. (노드의 클립도 그대로 따라 움직인다, 3ds Max 의 Geometric 자리도 여기 담는다)
 // - 바깥 텍스처: 파일에 든 그림이 없으면 적힌 상대 경로, 모형 옆의 같은 이름 차례로 찾는다. 찾지 못한 것은 그 그림 없이 그리고 글로 알린다.
-// - 읽지 않는 것: 글로 저장한 FBX 는 까닭을 담아 던진다. 왼손 좌표, 사이 셰이프, 처음 보는 디포머, 구면 회전 차례, 부모의 크기를 달리 물려받는 노드는 되는 만큼 읽고 이름과 함께 알린다.
+// - 이진과 글로 저장한(ASCII) FBX 를 읽는다. 7.0 보다 옛 것은 까닭을 담아 던진다.
+// - 읽지 않는 것: 왼손 좌표, 사이 셰이프, 처음 보는 디포머, 구면 회전 차례, 부모의 크기를 달리 물려받는 노드는 되는 만큼 읽고 이름과 함께 알린다.
 //==============================================================================
 
 
@@ -25,7 +28,7 @@ import { createQuaternionFromFbxEuler, MORPH_TARGET_MAXIMUM } from "./skinnedmod
 //==============================================================================
 const GLB_MAGIC = "glTF";
 const BINARY_FBX_MAGIC = "Kaydara FBX Binary";
-const HEAD_BYTE_COUNT = 1024; // 글로 저장한 FBX 인지 볼 앞머리.
+const MAGIC_BYTE_COUNT = 32; // 꼴을 가를 앞머리.
 const METER_PER_CENTIMETER = 0.01;
 
 // 읽는 디포머의 종류.
@@ -42,20 +45,11 @@ const SCALE_TOLERANCE = 1e-5;
 
 const RADIAN_TO_DEGREE = 180 / System.Math.PI;
 
-// 두 엔진이 모두 푸는 그림의 첫머리. ([자리, 바이트])
-const IMAGE_MAGIC_LIST = [
-	[0, [0x89, 0x50, 0x4e, 0x47]], // PNG
-	[0, [0xff, 0xd8, 0xff]], // JPEG
-	[8, [0x57, 0x45, 0x42, 0x50]], // WebP
-	[0, [0x47, 0x49, 0x46, 0x38]], // GIF
-	[0, [0x42, 0x4d]], // BMP
-];
-
 // 다 읽지 못한 것의 코드마다 알릴 글. (이름의 글, 경로의 글)
 const WARNING_TEXT_TABLE = {
 	noMesh: () => "그릴 메시가 없다. (뼈대나 애니메이션만 든 FBX)",
 	textureMissing: (nameText, pathText) => `텍스처 ${nameText} 이(가) 없다. (찾은 자리: ${pathText})`,
-	textureUnreadable: (nameText) => `텍스처 ${nameText} 은(는) 읽지 못하는 꼴이다. (PNG, JPEG, WebP, GIF, BMP 를 읽는다)`,
+	textureUnreadable: (nameText) => `텍스처 ${nameText} 은(는) 읽지 못하는 꼴이다. (PNG, JPEG, WebP, GIF, BMP, TGA, PSD 를 읽는다)`,
 	leftHandedAxes: () => "왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다",
 	inBetweenShape: (nameText) => `블렌드 셰이프 ${nameText} 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)`,
 	unknownDeformer: (nameText) => `디포머 ${nameText} 은(는) 읽지 않는 종류다`,
@@ -73,27 +67,27 @@ const WARNING_TEXT_TABLE = {
 //==============================================================================
 /**
  * @param { Uint8Array } bytes - 모형 파일의 바이트.
- * @returns { string } "glb" 나 "fbx". (글로 저장한 FBX 이거나 모르는 꼴이면 까닭과 code (asciiFbx, unknownFormat)를 담아 던진다)
+ * @returns { string } "glb" 나 "fbx". (7.0 앞의 FBX 이거나 모르는 꼴이면 까닭과 code (oldFbx, unknownFormat)를 담아 던진다)
  */
 export function readSceneModelFormat(bytes) {
-	const headText = System.String.fromCharCode(...bytes.subarray(0, HEAD_BYTE_COUNT));
+	const headText = System.String.fromCharCode(...bytes.subarray(0, MAGIC_BYTE_COUNT));
 	if (headText.startsWith(GLB_MAGIC)) {
 		return "glb";
 	}
-	if (headText.startsWith(BINARY_FBX_MAGIC)) {
+	if (headText.startsWith(BINARY_FBX_MAGIC) || isTextFbx(bytes)) {
+		if (isOldFbx(bytes)) {
+			throw System.Object.assign(new System.Error("7.0 보다 옛 FBX 는 읽지 않는다. FBX 7.4 이상으로 다시 내보낸다"), { code: "oldFbx" });
+		}
 		return "fbx";
 	}
-	if (headText.includes("FBXHeaderExtension") || (headText.trimStart().startsWith(";") && headText.includes("FBX"))) {
-		throw System.Object.assign(new System.Error("글로 저장한 FBX 는 읽지 않는다. 이진(Binary) FBX 로 다시 내보낸다"), { code: "asciiFbx" });
-	}
-	throw System.Object.assign(new System.Error("GLB(.glb, .vrm)도 이진 FBX(.fbx)도 아니다"), { code: "unknownFormat" });
+	throw System.Object.assign(new System.Error("GLB(.glb, .vrm)도 FBX(.fbx)도 아니다"), { code: "unknownFormat" });
 }
 
 //==============================================================================
 // FBX 를 읽어 씬의 약속에 맞춘 중간 표현.
 //==============================================================================
 /**
- * @param { ArrayBuffer } arrayBuffer - 이진 FBX 파일 전체.
+ * @param { ArrayBuffer } arrayBuffer - FBX 파일 전체.
  * @param { string } file - 씬 파일의 폴더에서 본 모형 파일의 경로. (바깥 텍스처를 찾을 자리)
  * @returns { Promise<{ sceneData: object, missingTextureList: Array<{ textureId: number, name: string, pathList: Array<string> }>, warningList: Array<{ code: string, nameList: Array<string>, pathList: Array<string>, text: string }> }> } SkinnedModel.parseFbxContent 에 줄 중간 표현과, 파일에 그림이 들지 않은 텍스처(찾을 경로의 차례), 알릴 것.
  */
@@ -144,10 +138,11 @@ export function writeSceneFbxTexture(sceneData, missingTexture, bytes) {
 	if (bytes === null) {
 		return createWarning("textureMissing", [name], pathList);
 	}
-	if (!isReadableImage(bytes)) {
+	const imageBytes = convertTextureImage(bytes);
+	if (!isReadableImage(imageBytes)) {
 		return createWarning("textureUnreadable", [name]);
 	}
-	sceneData.videoById.set(textureId, { contentBytes: bytes, filename: name });
+	sceneData.videoById.set(textureId, { contentBytes: imageBytes, filename: name });
 	sceneData.textureById.get(textureId).videoId = textureId;
 	return null;
 }
@@ -217,13 +212,6 @@ function readFileNames(record) {
 //==============================================================================
 function joinModelPath(directory, path) {
 	return isAbsolutePath(directory) ? `${directory}/${path.replaceAll("\\", "/")}` : joinScenePath(directory, path);
-}
-
-//==============================================================================
-// 두 엔진이 모두 푸는 그림인지.
-//==============================================================================
-function isReadableImage(bytes) {
-	return IMAGE_MAGIC_LIST.some(([offset, magic]) => magic.every((value, index) => bytes[offset + index] === value));
 }
 
 //==============================================================================
