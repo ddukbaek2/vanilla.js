@@ -5,7 +5,7 @@
 //         node tools/physics3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
 // - 장면: 물결치는 메시 땅과 높이판, 상자 벽, 공과 캡슐과 다면체 비, 합친 몸, 관성이 다른 몸, 센서, 운동학 발판, 총알과 얇은 벽, 축 잠금,
 //   이음매 여섯 가지(사슬, 용수철 추, 문, 서랍, 고정, 수레), 걷고 뛰는 캐릭터 넷, 충격과 순간 이동과 없애기.
-//   마지막에 구름 저항이 다른 공과 캡슐이 평지, 비탈, 메시를 구르는 작은 장면과, 쓸 수 없는 값(NaN, 무한, 아주 큰 수)을 넣는 장면을 더 돌린다.
+//   마지막에 구름 저항이 다른 공과 캡슐이 평지, 비탈, 메시를 구르는 작은 장면과, 쓸 수 없는 값(NaN, 무한, 아주 큰 수)을 넣는 장면, 몸 종류를 바꾸는 장면을 더 돌린다.
 //   400 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 50 걸음마다 질의(광선, 쓸기, 겹침, 가장 가까운 점)와 접점 수를 적고,
 //   끝에 다면체 자료와 몸마다 자리, 돌림, 속도, 확인용 선분의 합을 f64 비트(16 진수)로 적는다.
 // - 러스트 쪽은 src/physics3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
@@ -381,6 +381,7 @@ export function runComparisonScene() {
 	runRollingScene(lineList);
 	runBrokenScene(lineList);
 	runDriveScene(lineList);
+	runSwitchScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 
@@ -592,6 +593,78 @@ function runDriveScene(lineList) {
 	for (const bodyId of bodyIdList) {
 		const body = world.getBody(bodyId);
 		lineList.push("drive broken body " + bodyId.getIndex() + " " + vectorBits(body.getPosition()) + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
+	}
+}
+
+//==============================================================================
+// 몸 종류 바꾸기 장면. (떨어지는 발판, 멈춰 세운 상자, 나르는 상자, 중심이 치우친 몸, 이음매로 매단 몸, 센서, 순간 이동과 함께)
+//==============================================================================
+function runSwitchScene(lineList) {
+	const createTypedBody = (world, type, position, geometry) => {
+		const bodyDefinition = new E.BodyDefinition3D();
+		bodyDefinition.type = type;
+		bodyDefinition.position = position;
+		const bodyId = world.createBody(bodyDefinition);
+		world.createShape(bodyId, new E.ShapeDefinition3D(), geometry);
+		return bodyId;
+	};
+	const { static: fixed, kinematic, dynamic } = E.BodyType3D;
+	const world = new E.PhysicsWorld3D(new E.WorldDefinition3D(1));
+	createTypedBody(world, fixed, Vector3.create(0, 0, 0), E.Box3D.makeOffsetBox(40, 0.5, 40, Vector3.create(0, -0.5, 0), Quaternion.identity()));
+	const ledgeId = createTypedBody(world, E.BodyType3D.static, Vector3.create(0, 4, 0), E.Box3D.makeBox(3, 0.25, 3));
+	const bodyIdList = [ledgeId];
+	for (let index = 0; index < 9; ++index) {
+		bodyIdList.push(createTypedBody(world, dynamic, Vector3.create(-1.1 + (index % 3) * 1.1, 4.75 + System.Math.floor(index / 3) * 1.01, 0), E.Box3D.makeBox(0.5, 0.5, 0.5)));
+	}
+	const lopsidedId = createTypedBody(world, E.BodyType3D.dynamic, Vector3.create(8, 9, 0), E.Sphere3D.create(Vector3.create(0.4, 0, 0), 0.4));
+	world.getBody(lopsidedId).setAngularVelocity(Vector3.create(0.5, 0, 2));
+	const hookId = createTypedBody(world, E.BodyType3D.static, Vector3.create(-8, 9, 0), E.Box3D.makeBox(0.2, 0.2, 0.2));
+	const hangingId = createTypedBody(world, E.BodyType3D.dynamic, Vector3.create(-6, 9, 0), E.Box3D.makeBox(0.4, 0.3, 0.4));
+	const ropeDefinition = new E.DistanceJointDefinition3D();
+	ropeDefinition.bodyIdA = hookId;
+	ropeDefinition.bodyIdB = hangingId;
+	ropeDefinition.length = 2;
+	world.createDistanceJoint(ropeDefinition);
+	const sensorDefinition = new E.ShapeDefinition3D();
+	sensorDefinition.isSensor = true;
+	world.createShape(hookId, sensorDefinition, E.Box3D.makeBox(3, 3, 3));
+	const visitorDefinition = new E.ShapeDefinition3D();
+	visitorDefinition.enableSensorEvents = true;
+	world.createShape(hangingId, visitorDefinition, E.Box3D.makeBox(0.1, 0.6, 0.1));
+	bodyIdList.push(lopsidedId, hookId, hangingId);
+
+	const switchList = [
+		[100, ledgeId, dynamic], [130, bodyIdList[3], fixed], [170, bodyIdList[3], kinematic], [210, bodyIdList[3], dynamic],
+		[30, lopsidedId, kinematic], [45, lopsidedId, dynamic], [60, hangingId, fixed], [80, hangingId, dynamic], [120, hookId, dynamic], [125, hangingId, kinematic], [160, hangingId, dynamic],
+		[220, ledgeId, fixed], [250, ledgeId, kinematic], [290, ledgeId, dynamic],
+	];
+	for (let stepIndex = 0; stepIndex < 420; ++stepIndex) {
+		for (const [switchStep, bodyId, type] of switchList) {
+			if (switchStep === stepIndex) {
+				world.setBodyType(bodyId, type);
+			}
+		}
+		if (stepIndex === 170) {
+			world.getBody(bodyIdList[3]).setLinearVelocity(Vector3.create(0.5, 1, 0));
+		}
+		if (stepIndex === 250) {
+			world.getBody(ledgeId).setAngularVelocity(Vector3.create(0, 0.5, 0));
+		}
+		if (stepIndex === 300) {
+			world.getBody(bodyIdList[5]).setTransform(Vector3.create(3, 4, 0), Quaternion.identity());
+			world.setBodyType(bodyIdList[5], fixed);
+		}
+		world.step(1 / 60, 4);
+		const countList = [world.getContactBeginEvents(), world.getContactEndEvents(), world.getSensorBeginEvents(), world.getSensorEndEvents()].map((eventList) => eventList.length);
+		lineList.push("switch " + stepIndex + " " + countList.join(" ") + " " + world.getContactCount() + " " + world.getAwakeBodyCount());
+		if (stepIndex % 20 !== 19) {
+			continue;
+		}
+		for (const bodyId of bodyIdList) {
+			const body = world.getBody(bodyId);
+			const rotation = body.getRotation();
+			lineList.push("switch " + stepIndex + " body " + bodyId.getIndex() + " " + body.getType() + " " + vectorBits(body.getPosition()) + " " + [rotation.x, rotation.y, rotation.z, rotation.w, body.getMass()].map(toBits).join(" ") + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
+		}
 	}
 }
 

@@ -710,6 +710,89 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
+	// 몸 종류 바꾸기. (부서져 떨어지는 문, 손에 들었다 놓는 물건, 멈춰 세운 상자)
+	//==============================================================================
+	/**
+	 * 만든 뒤에 몸의 종류를 바꾼다. 모양, 이음매, 아이디, 자리는 그대로다.
+	 * - 질량을 바로 다시 셈하고, 닿아 있거나 이음매로 이은 몸을 깨운다.
+	 * - 정적 몸이 되면 속도와 힘이 0 이 된다. 다른 종류가 되면 깨어나고, 움직이던 속도를 이어 간다.
+	 * - 새 종류로는 부딪히지 않는 짝의 닿음은 끝난다. (끝 사건을 낸다)
+	 * - 삼각형 메시나 높이맵이 붙은 몸은 동적 몸이 되지 못한다. (createShape 와 같은 한도)
+	 * @param { BodyId3D } bodyId 몸 아이디.
+	 * @param { number } type BodyType3D 값.
+	 * @returns { boolean } 그 종류가 되었으면 참. (이미 그 종류여도 참, 몸이 없거나 될 수 없는 종류면 거짓)
+	 * @example
+	 * import { BodyDefinition3D, BodyType3D, Box3D, PhysicsWorld3D, ShapeDefinition3D, WorldDefinition3D } from "./vanilla.js";
+	 *
+	 * const world = new PhysicsWorld3D(new WorldDefinition3D());
+	 * const crateId = world.createBody(new BodyDefinition3D());
+	 * world.createShape(crateId, new ShapeDefinition3D(), Box3D.makeBox(0.5, 0.5, 0.5));
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y); // 0
+	 * world.setBodyType(crateId, BodyType3D.dynamic);
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y < 0); // true
+	 */
+	setBodyType(bodyId, type) {
+		const state = this.getState();
+		const index = this.resolveBodyIndex(bodyId);
+		if (index < 0 || (type !== BodyType3D.static && type !== BodyType3D.kinematic && type !== BodyType3D.dynamic)) {
+			return false;
+		}
+		const data = state.bodyDataList[index];
+		if (data.type === type) {
+			return true;
+		}
+		if (type === BodyType3D.dynamic && data.shapeIdList.some((shapeId) => isStaticOnlyShape(state.shapeDataList[shapeId.getIndex()].type))) {
+			return false;
+		}
+		// 기대거나 디디던 몸은 잠들어 있어도 다시 셈해야 한다.
+		for (const contact of state.contactList) {
+			if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === index || contact.bodyIndexB === index)) {
+				this.wakeBodyIndex(contact.bodyIndexA);
+				this.wakeBodyIndex(contact.bodyIndexB);
+			}
+		}
+		for (const jointIndex of data.jointIndexList) {
+			const jointData = state.jointDataList[jointIndex];
+			this.wakeBodyIndex(jointData.bodyIndexA);
+			this.wakeBodyIndex(jointData.bodyIndexB);
+		}
+		data.type = type;
+		data.isAwake = type !== BodyType3D.static;
+		data.sleepTime = 0;
+		if (type === BodyType3D.static) {
+			data.linearVelocityX = 0;
+			data.linearVelocityY = 0;
+			data.linearVelocityZ = 0;
+			data.angularVelocityX = 0;
+			data.angularVelocityY = 0;
+			data.angularVelocityZ = 0;
+		}
+		if (type !== BodyType3D.dynamic) {
+			data.forceX = 0;
+			data.forceY = 0;
+			data.forceZ = 0;
+			data.torqueX = 0;
+			data.torqueY = 0;
+			data.torqueZ = 0;
+		}
+		this.updateBodyMass(index);
+		applyMotionLocks(data);
+		for (let contactIndex = 0; contactIndex < state.contactList.length; ++contactIndex) {
+			const contact = state.contactList[contactIndex];
+			if (contact.isAlive && (contact.bodyIndexA === index || contact.bodyIndexB === index) && !this.shouldShapesCollide(contact.shapeIndexA, contact.shapeIndexB)) {
+				this.destroyContact(contactIndex);
+			}
+		}
+		// 상자의 여유가 종류마다 다르고, 새로 부딪히게 된 짝을 찾아야 한다.
+		for (const shapeId of data.shapeIdList) {
+			this.synchronizeProxy(shapeId.getIndex(), true);
+		}
+		return true;
+	}
+
+	//==============================================================================
 	// 몸 아이디의 칸 번호. (없거나 세대가 다르면 -1, 안에서 쓴다)
 	//==============================================================================
 	/**
@@ -880,7 +963,7 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		const bodyData = state.bodyDataList[bodyIndex];
-		if (bodyData.type === BodyType3D.dynamic && (data.type === ShapeType3D.triangleMesh || data.type === ShapeType3D.heightField)) {
+		if (bodyData.type === BodyType3D.dynamic && isStaticOnlyShape(data.type)) {
 			return null;
 		}
 		let index = state.shapeDataList.length;
@@ -3057,6 +3140,17 @@ function createQueryShape(geometry, position, rotation) {
 	writeRotationMatrix(rotation.x, rotation.y, rotation.z, rotation.w, matrix, 0);
 	moveShape(queryData, position.x, position.y, position.z, matrix);
 	return queryData;
+}
+
+//==============================================================================
+// 동적 몸에 붙지 못하는 모양인지. (속이 비어 질량이 없는 삼각형 메시와 높이맵, 안에서 쓴다)
+//==============================================================================
+/**
+ * @param { number } type ShapeType3D 값.
+ * @returns { boolean }
+ */
+function isStaticOnlyShape(type) {
+	return type === ShapeType3D.triangleMesh || type === ShapeType3D.heightField;
 }
 
 //==============================================================================

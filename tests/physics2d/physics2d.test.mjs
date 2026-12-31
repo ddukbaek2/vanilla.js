@@ -1043,6 +1043,87 @@ test("determinism", () => {
 	check(first.every((value, index) => Number.isFinite(value) && Object.is(value, second[index])), "두 번이 같음");
 });
 
+// 만든 뒤에 몸의 종류를 바꾼다.
+test("bodyType", () => {
+	const types = E.BodyType2D;
+	// 정적 발판 위에 잠든 상자: 발판이 동적 몸이 되면 상자도 깨어 같이 떨어진다.
+	const world = createWorld();
+	createGround(world);
+	const ledge = createBody(world, types.static, vector(0, -5), E.Polygon2D.makeBox(2, 0.5));
+	const rider = createBody(world, types.dynamic, vector(0, -6), E.Polygon2D.makeBox(0.5, 0.5));
+	run(world, 120);
+	check(!rider.body.isAwake() && world.getAwakeBodyCount() === 0, "상자가 잠듦");
+	checkEqual(ledge.body.getMass(), 0, "정적 몸의 질량");
+	check(world.setBodyType(ledge.bodyId, types.dynamic), "동적으로");
+	check(ledge.body.getType() === types.dynamic && ledge.body.isAwake() && rider.body.isAwake(), "둘 다 깸");
+	checkNear(ledge.body.getMass(), 4, 1e-9, "질량을 바로 셈함");
+	run(world, 180);
+	checkNear(Math.abs(ledge.body.getPosition().y), 0.5, 0.02, "발판이 바닥에");
+	checkNear(Math.abs(rider.body.getPosition().y), 1.5, 0.03, "상자가 그 위에");
+
+	// 동적에서 정적: 그 자리에 선다. 바닥과의 닿음이 끝나고 위의 상자는 그대로 얹혀 있다.
+	check(world.setBodyType(ledge.bodyId, types.static), "정적으로");
+	checkEqual(ledge.body.getMass(), 0, "다시 질량 0");
+	check(!ledge.body.isAwake(), "정적 몸은 깨어 있지 않음");
+	const restPosition = toArray(ledge.body.getPosition());
+	world.step(STEP, 4);
+	checkEqual(world.getContactEndEvents().length, 1, "바닥과의 닿음 끝");
+	run(world, 120);
+	checkEqual(toArray(ledge.body.getPosition()).join(), restPosition.join(), "자리가 그대로");
+	checkNear(Math.abs(rider.body.getPosition().y), 1.5, 0.03, "상자도 그대로");
+
+	// 날아가던 몸을 세우면 속도가 0 이고, 다시 풀면 거기서 떨어진다.
+	const flying = createBody(world, types.dynamic, vector(20, -10), E.Polygon2D.makeBox(0.5, 0.5), { linearVelocity: vector(1, 2), angularVelocity: 3 });
+	run(world, 5);
+	world.setBodyType(flying.bodyId, types.static);
+	checkEqual(toArray(flying.body.getLinearVelocity()).join(), [0, 0].join(), "멈춤");
+	const stopped = toArray(flying.body.getPosition());
+	run(world, 30);
+	checkEqual(toArray(flying.body.getPosition()).join(), stopped.join(), "떠 있음");
+	world.setBodyType(flying.bodyId, types.dynamic);
+	run(world, 200);
+	checkNear(Math.abs(flying.body.getPosition().y), 0.5, 0.02, "다시 떨어짐");
+
+	// 바닥을 지나던 운동학 몸이 동적 몸이 되면 그때부터 바닥과 부딪힌다.
+	const lift = createBody(world, types.kinematic, vector(-20, -0.4), E.Polygon2D.makeBox(0.5, 0.5));
+	run(world, 3);
+	check(!world.getContactBeginEvents().some((event) => event.shapeIdA.equals(lift.shapeId) || event.shapeIdB.equals(lift.shapeId)), "운동학 몸은 바닥과 닿지 않음");
+	world.setBodyType(lift.bodyId, types.dynamic);
+	world.step(STEP, 4);
+	checkEqual(world.getContactBeginEvents().length, 1, "바닥과 닿기 시작");
+	run(world, 120);
+	checkNear(Math.abs(lift.body.getPosition().y), 0.5, 0.02, "바닥 위로 밀려 나옴");
+
+	// 질량 중심이 원점과 다른 몸은 운동학 몸이 되어도 원점의 속도가 이어진다.
+	const lopsided = createBody(world, types.dynamic, vector(30, -30), E.Circle2D.create(vector(1, 0), 0.5), { linearVelocity: vector(1, 2), angularVelocity: 3 });
+	const before = toArray(lopsided.body.getWorldPointVelocity(lopsided.body.getPosition()));
+	world.setBodyType(lopsided.bodyId, types.kinematic);
+	checkNear(toArray(lopsided.body.getWorldPointVelocity(lopsided.body.getPosition())), before, 1e-12, "원점의 속도");
+	checkNear(toArray(lopsided.body.getLinearVelocity()), before, 1e-12, "운동학 몸의 속도는 원점의 속도");
+	world.setBodyType(lopsided.bodyId, types.dynamic);
+	checkNear(toArray(lopsided.body.getWorldPointVelocity(lopsided.body.getPosition())), before, 1e-12, "돌아와도 같음");
+
+	// 정적 몸에 붙은 센서: 안에 있는 정적 몸은 보지 않다가, 운동학 몸이 되면 들어오고, 돌아가면 나간다.
+	const sensorWorld = createWorld();
+	createBody(sensorWorld, types.static, vector(0, 0), E.Polygon2D.makeBox(2, 0.5), { shape: { isSensor: true } });
+	const visitor = createBody(sensorWorld, types.static, vector(0, 0), E.Polygon2D.makeBox(0.5, 0.5), { shape: { enableSensorEvents: true } });
+	sensorWorld.step(STEP, 4);
+	checkEqual(sensorWorld.getSensorBeginEvents().length, 0, "정적끼리는 보지 않음");
+	sensorWorld.setBodyType(visitor.bodyId, types.kinematic);
+	sensorWorld.step(STEP, 4);
+	checkEqual(sensorWorld.getSensorBeginEvents().length, 1, "들어옴");
+	sensorWorld.setBodyType(visitor.bodyId, types.static);
+	sensorWorld.step(STEP, 4);
+	checkEqual(sensorWorld.getSensorEndEvents().length, 1, "나감");
+
+	// 될 수 없는 것.
+	check(world.setBodyType(ledge.bodyId, types.static), "같은 종류는 참");
+	check(!world.setBodyType(ledge.bodyId, 7) && ledge.body.getType() === types.static, "없는 종류");
+	world.destroyBody(ledge.bodyId);
+	check(!world.setBodyType(ledge.bodyId, types.dynamic), "없앤 몸");
+	check(world.getBroadPhaseTree().validate(), "넓은 단계 나무");
+});
+
 for (const [name, action] of testList) {
 	if (argumentList.length > 0 && !argumentList.includes(name)) {
 		continue;

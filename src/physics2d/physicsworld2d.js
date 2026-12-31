@@ -687,6 +687,85 @@ export class PhysicsWorld2D extends Object {
 	}
 
 	//==============================================================================
+	// 몸 종류 바꾸기. (부서져 떨어지는 문, 손에 들었다 놓는 물건, 멈춰 세운 상자)
+	//==============================================================================
+	/**
+	 * 만든 뒤에 몸의 종류를 바꾼다. 모양, 이음매, 아이디, 자리는 그대로다.
+	 * - 질량을 바로 다시 셈하고, 닿아 있거나 이음매로 이은 몸을 깨운다.
+	 * - 정적 몸이 되면 속도와 힘이 0 이 된다. 다른 종류가 되면 깨어나고, 움직이던 속도를 이어 간다.
+	 * - 새 종류로는 부딪히지 않는 짝의 닿음은 끝난다. (끝 사건을 낸다)
+	 * @param { BodyId2D } bodyId 몸 아이디.
+	 * @param { number } type BodyType2D 값.
+	 * @returns { boolean } 그 종류가 되었으면 참. (이미 그 종류여도 참, 몸이 없거나 될 수 없는 종류면 거짓)
+	 * @example
+	 * import { BodyDefinition2D, BodyType2D, Polygon2D, PhysicsWorld2D, ShapeDefinition2D, WorldDefinition2D } from "./vanilla.js";
+	 *
+	 * const world = new PhysicsWorld2D(new WorldDefinition2D());
+	 * const crateId = world.createBody(new BodyDefinition2D());
+	 * world.createShape(crateId, new ShapeDefinition2D(), Polygon2D.makeBox(0.5, 0.5));
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y); // 0
+	 * world.setBodyType(crateId, BodyType2D.dynamic);
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y !== 0); // true
+	 */
+	setBodyType(bodyId, type) {
+		const state = this.getState();
+		const index = this.resolveBodyIndex(bodyId);
+		if (index < 0 || (type !== BodyType2D.static && type !== BodyType2D.kinematic && type !== BodyType2D.dynamic)) {
+			return false;
+		}
+		const data = state.bodyDataList[index];
+		if (data.type === type) {
+			return true;
+		}
+		// 기대거나 디디던 몸은 잠들어 있어도 다시 셈해야 한다.
+		for (const contact of state.contactList) {
+			if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === index || contact.bodyIndexB === index)) {
+				this.wakeBodyIndex(contact.bodyIndexA);
+				this.wakeBodyIndex(contact.bodyIndexB);
+			}
+		}
+		for (const jointIndex of data.jointIndexList) {
+			const jointData = state.jointDataList[jointIndex];
+			this.wakeBodyIndex(jointData.bodyIndexA);
+			this.wakeBodyIndex(jointData.bodyIndexB);
+		}
+		data.type = type;
+		data.isAwake = type !== BodyType2D.static;
+		data.sleepTime = 0;
+		if (type === BodyType2D.static) {
+			data.linearVelocityX = 0;
+			data.linearVelocityY = 0;
+			data.angularVelocity = 0;
+		}
+		if (type !== BodyType2D.dynamic) {
+			data.forceX = 0;
+			data.forceY = 0;
+			data.torque = 0;
+		}
+		const [oldCenterX, oldCenterY] = [data.centerX, data.centerY];
+		this.updateBodyMass(index);
+		if (type !== BodyType2D.dynamic) {
+			// 질량 중심이 원점으로 돌아왔으니 원점의 속도가 그대로이게 고친다. (동적 몸은 updateBodyMass 가 고친다)
+			data.linearVelocityX += -data.angularVelocity * (data.centerY - oldCenterY);
+			data.linearVelocityY += data.angularVelocity * (data.centerX - oldCenterX);
+		}
+		applyMotionLocks(data);
+		for (let contactIndex = 0; contactIndex < state.contactList.length; ++contactIndex) {
+			const contact = state.contactList[contactIndex];
+			if (contact.isAlive && (contact.bodyIndexA === index || contact.bodyIndexB === index) && !this.shouldShapesCollide(contact.shapeIndexA, contact.shapeIndexB)) {
+				this.destroyContact(contactIndex);
+			}
+		}
+		// 상자의 여유가 종류마다 다르고, 새로 부딪히게 된 짝을 찾아야 한다.
+		for (const shapeId of data.shapeIdList) {
+			this.synchronizeProxy(shapeId.getIndex(), true);
+		}
+		return true;
+	}
+
+	//==============================================================================
 	// 몸 아이디의 칸 번호. (없거나 세대가 다르면 -1, 안에서 쓴다)
 	//==============================================================================
 	/**

@@ -6,8 +6,8 @@
 // - 장면: 땅 선분과 사슬, 상자 피라미드, 튀는 공, 캡슐, 둥근 육각형, 경첩 사슬, 바퀴 이음매 수레, 거리 용수철, 고정 이음매, 센서, 운동학 발판,
 //   충격과 순간 이동. 600 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 100 걸음마다 질의(가장 가까운 광선, 모든 광선, 상자, 점, 모양 겹침)를 적고,
 //   끝에 몸마다 자리, 회전, 속도를 f64 비트(16 진수)로 적는다.
-//   이어서 작은 장면 다섯을 더 돌린다. 구름 저항(평지, 비탈, 사슬), 기능(미닫이, 용수철 목표, 한쪽만 막는 발판, 벨트, 총알, 세게 부딪힌 사건, 축 잠금, 질의),
-//   캐릭터(계단, 비탈, 발판, 벨트), 깨진 값, 끄는 이음매(모터와 마우스).
+//   이어서 작은 장면 여섯을 더 돌린다. 구름 저항(평지, 비탈, 사슬), 기능(미닫이, 용수철 목표, 한쪽만 막는 발판, 벨트, 총알, 세게 부딪힌 사건, 축 잠금, 질의),
+//   캐릭터(계단, 비탈, 발판, 벨트), 깨진 값, 끄는 이음매(모터와 마우스), 몸 종류 바꾸기.
 // - 러스트 쪽은 src/physics2d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
 import * as E from "../import.js";
@@ -253,6 +253,7 @@ export function runComparisonScene() {
 	runCharacterScene(lineList);
 	runBrokenScene(lineList);
 	runDriveScene(lineList);
+	runSwitchScene(lineList);
 	return lineList.join("\n") + "\n";
 }
 
@@ -763,6 +764,77 @@ function runDriveScene(lineList) {
 		}
 		for (const bodyId of bodyIdList) {
 			lineList.push("drive broken body " + bodyId.getIndex() + " " + describeBody(world, bodyId));
+		}
+	}
+}
+
+//==============================================================================
+// 몸 종류 바꾸기 장면. (떨어지는 발판, 멈춰 세운 상자, 나르는 상자, 중심이 치우친 몸, 이음매로 매단 몸, 센서, 순간 이동과 함께)
+//==============================================================================
+function runSwitchScene(lineList) {
+	const createTypedBody = (world, type, position, geometry) => {
+		const bodyDefinition = new E.BodyDefinition2D();
+		bodyDefinition.type = type;
+		bodyDefinition.position = position;
+		const bodyId = world.createBody(bodyDefinition);
+		world.createShape(bodyId, new E.ShapeDefinition2D(), geometry);
+		return bodyId;
+	};
+	const { static: fixed, kinematic, dynamic } = E.BodyType2D;
+	const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+	createTypedBody(world, fixed, Vector2.create(0, 0), E.Polygon2D.makeOffsetBox(40, 0.5, Vector2.create(0, 0.5), 0));
+	const ledgeId = createTypedBody(world, E.BodyType2D.static, Vector2.create(0, -4), E.Polygon2D.makeBox(3, 0.25));
+	const bodyIdList = [ledgeId];
+	for (let index = 0; index < 9; ++index) {
+		bodyIdList.push(createTypedBody(world, dynamic, Vector2.create(-1.1 + (index % 3) * 1.1, -4.75 - Math.floor(index / 3) * 1.01), E.Polygon2D.makeBox(0.5, 0.5)));
+	}
+	const lopsidedId = createTypedBody(world, E.BodyType2D.dynamic, Vector2.create(8, -9), E.Circle2D.create(Vector2.create(0.4, 0), 0.4));
+	world.getBody(lopsidedId).setAngularVelocity(2);
+	const hookId = createTypedBody(world, E.BodyType2D.static, Vector2.create(-8, -9), E.Polygon2D.makeBox(0.2, 0.2));
+	const hangingId = createTypedBody(world, E.BodyType2D.dynamic, Vector2.create(-6, -9), E.Polygon2D.makeBox(0.4, 0.3));
+	const ropeDefinition = new E.DistanceJointDefinition2D();
+	ropeDefinition.bodyIdA = hookId;
+	ropeDefinition.bodyIdB = hangingId;
+	ropeDefinition.length = 2;
+	world.createDistanceJoint(ropeDefinition);
+	const sensorDefinition = new E.ShapeDefinition2D();
+	sensorDefinition.isSensor = true;
+	world.createShape(hookId, sensorDefinition, E.Polygon2D.makeBox(3, 3));
+	const visitorDefinition = new E.ShapeDefinition2D();
+	visitorDefinition.enableSensorEvents = true;
+	world.createShape(hangingId, visitorDefinition, E.Polygon2D.makeBox(0.1, 0.6));
+	bodyIdList.push(lopsidedId, hookId, hangingId);
+
+	const switchList = [
+		[100, ledgeId, dynamic], [130, bodyIdList[3], fixed], [170, bodyIdList[3], kinematic], [210, bodyIdList[3], dynamic],
+		[30, lopsidedId, kinematic], [45, lopsidedId, dynamic], [60, hangingId, fixed], [80, hangingId, dynamic], [120, hookId, dynamic], [125, hangingId, kinematic], [160, hangingId, dynamic],
+		[220, ledgeId, fixed], [250, ledgeId, kinematic], [290, ledgeId, dynamic],
+	];
+	for (let stepIndex = 0; stepIndex < 420; ++stepIndex) {
+		for (const [switchStep, bodyId, type] of switchList) {
+			if (switchStep === stepIndex) {
+				world.setBodyType(bodyId, type);
+			}
+		}
+		if (stepIndex === 170) {
+			world.getBody(bodyIdList[3]).setLinearVelocity(Vector2.create(0.5, -1));
+		}
+		if (stepIndex === 250) {
+			world.getBody(ledgeId).setAngularVelocity(0.5);
+		}
+		if (stepIndex === 300) {
+			world.getBody(bodyIdList[5]).setTransform(Vector2.create(3, -4), 0.3);
+			world.setBodyType(bodyIdList[5], fixed);
+		}
+		world.step(1 / 60, 4);
+		const countList = [world.getContactBeginEvents(), world.getContactEndEvents(), world.getSensorBeginEvents(), world.getSensorEndEvents()].map((eventList) => eventList.length);
+		lineList.push("switch " + stepIndex + " " + countList.join(" ") + " " + world.getContactCount() + " " + world.getAwakeBodyCount());
+		if (stepIndex % 20 !== 19) {
+			continue;
+		}
+		for (const bodyId of bodyIdList) {
+			const body = world.getBody(bodyId);
+			lineList.push("switch " + stepIndex + " body " + bodyId.getIndex() + " " + body.getType() + " " + toBits(body.getMass()) + " " + describeBody(world, bodyId));
 		}
 	}
 }
