@@ -9,6 +9,7 @@
   - Scene3D.setStreamingOrigins 로 재는 자리를 정하면 순간 이동할 곳을 미리 읽는다. Scene3D.waitUntilStreamed 와 Scene3D.isStreamed 로 다 읽었는지 알고, SceneObject3D.isStreamedIn 은 구역 하나를 알려 준다.
   - 씬의 충돌(ScenePhysics3D)은 synchronize 에서 읽은 구역을 따라간다. 길 찾기 메시를 굽거나 낡았는지 볼 때는 Scene3D.setStreamingEnabled 로 꺼서 모두 읽어 둔다.
   - 씬 에디터의 프리팹 인스펙터에서 켜고, 거리와 상자를 고친다. 에디터에서는 늘 모두 읽어 둔다. streaming 을 적지 않은 씬은 전과 같다.
+- 라이트맵을 구운 씬에서 물체를 프리팹으로 묶거나 풀어도 다시 굽지 않는다. 놓은 물체의 lightmapNames 가 안쪽 물체마다 구울 때의 이름을 쥐고(씬 에디터가 적는다), 풀면 그 이름이 물체로 돌아간다. 앞에서는 묶은 물체가 구운 빛을 잃었다.
 
 # 0.4.5 (2026-12-29)
 

@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readSceneDirectory, readTerrainLayers, SCENE3D_KIND, SCENE3D_VERSION, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readPartLightmapName, readSceneDirectory, readTerrainLayers, SCENE3D_KIND, SCENE3D_VERSION, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { isGroundObject, mapFoliageLevels, NameMaker, readList, readTextureNameList, readTexturePath, readWholeFileTable } from "./scenedata.js";
 import { attach, convertFitObjects, convertReference, mapCameras, readAttachedIdList } from "./sceneedits.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
@@ -18,7 +18,7 @@ import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 // 전역 상수 목록.
 //==============================================================================
 const PLACED_NAME_LIST = ["position", "rotation", "scale", "isVisible", "editor"]; // 파일에 넣지 않고 놓은 물체에 남기는 칸.
-const LEFT_NAME_LIST = ["parent", "isSlot", "lightmapName", "editor"]; // 파일에도 놓은 물체에도 옮기지 않는 칸. (parent 는 따로 적는다)
+const LEFT_NAME_LIST = ["parent", "isSlot", "lightmapName", "lightmapNames", "editor"]; // 파일에도 놓은 물체에도 옮기지 않는 칸. (parent 는 따로 적는다)
 const TRANSFORM_NAME_LIST = ["position", "rotation", "scale"];
 
 
@@ -54,6 +54,10 @@ export function readPrefabName(path) {
 //==============================================================================
 // 고른 칸을 뺀 사본.
 //==============================================================================
+function hasLightmapShape(object) {
+	return object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined;
+}
+
 function omitNames(object, nameList) {
 	return System.Object.fromEntries(System.Object.entries(object).filter(([name]) => !nameList.includes(name)));
 }
@@ -124,6 +128,17 @@ export function createPrefab(data, layout, rootName, path) {
 	});
 	const file = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: readPrefabName(path), ...(data.colorSpace !== undefined ? { colorSpace: data.colorSpace } : {}), materials: materials, objects: objects };
 	const placedObject = { name: rootName, ...(root.parent !== undefined ? { parent: root.parent } : {}), prefab: path, ...pickNames(root, PLACED_NAME_LIST) };
+	// 구운 라이트맵은 구울 때의 이름으로 찾는다.
+	const lightmapNames = {};
+	for (const object of typeof data.lightmap === "string" ? readList(data, "objects").filter((entry) => branchNameSet.has(entry.name) && hasLightmapShape(entry)) : []) {
+		lightmapNames[object.name] = object.lightmapName !== undefined ? object.lightmapName : object.name;
+		System.Object.entries(object.lightmapNames !== undefined ? object.lightmapNames : {}).forEach(([partName, bakedName]) => {
+			lightmapNames[`${object.name}/${partName}`] = bakedName;
+		});
+	}
+	if (System.Object.keys(lightmapNames).length > 0) {
+		placedObject.lightmapNames = lightmapNames;
+	}
 	// 안으로 들어간 물체에 달린 카메라와 반사 프로브는 놓은 물체에 단다. (프리팹에는 물체와 재질만 든다)
 	const attachedData = attach(data, layout, System.Array.from(branchNameSet).filter((name) => name !== rootName).flatMap((name) => readAttachedIdList(data, name)), rootName);
 	const nextData = { ...attachedData, objects: readList(data, "objects").filter((object) => object === root || !branchNameSet.has(object.name)).map((object) => object === root ? placedObject : object) };
@@ -192,8 +207,7 @@ export function unpackPrefab(data, name, prefab) {
 
 	const nameMaker = new NameMaker(objects);
 	const nameTable = new System.Map(prefab.objects.map((object) => [object.name, object === mergedObject ? name : nameMaker.make(object.name)]));
-	const lightmapName = placedObject.lightmapName !== undefined ? placedObject.lightmapName : name;
-	const placedValues = omitNames(placedObject, ["name", "parent", "prefab", "streaming", "lightmapName"]);
+	const placedValues = omitNames(placedObject, ["name", "parent", "prefab", "streaming", "lightmapName", "lightmapNames"]);
 	const rootObject = { name: name, ...(placedObject.parent !== undefined ? { parent: placedObject.parent } : {}) };
 	const innerList = [];
 	for (const object of prefab.objects) {
@@ -201,8 +215,12 @@ export function unpackPrefab(data, name, prefab) {
 		if (rest.foliage !== undefined && nameTable.has(rest.foliage.surface)) {
 			rest.foliage = { ...rest.foliage, surface: nameTable.get(rest.foliage.surface) };
 		}
-		// 구운 라이트맵은 "놓은 물체/안의 물체" 로 담겨 있다.
-		const lightmap = typeof data.lightmap === "string" && (object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined) ? { lightmapName: `${lightmapName}/${innerName}` } : {};
+		// 구울 때의 이름을 옮긴다. (안의 프리팹은 그 안쪽의 이름까지)
+		const lightmap = typeof data.lightmap === "string" && hasLightmapShape(object) ? { lightmapName: readPartLightmapName(placedObject, innerName) } : {};
+		const innerNameList = object.prefab !== undefined && lightmap.lightmapName !== undefined && placedObject.lightmapNames !== undefined ? System.Object.entries(placedObject.lightmapNames).filter(([partName]) => partName.startsWith(innerName + "/")) : [];
+		if (innerNameList.length > 0) {
+			lightmap.lightmapNames = System.Object.fromEntries(innerNameList.map(([partName, bakedName]) => [partName.slice(innerName.length + 1), bakedName]));
+		}
 		if (object === mergedObject) {
 			System.Object.assign(rootObject, rest, lightmap);
 		}

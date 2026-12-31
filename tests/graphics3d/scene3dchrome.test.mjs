@@ -629,6 +629,26 @@ try {
 			materials: room.objects.map((object) => ({ name: object.name, baseColorFactor: object.color })), objects: objects,
 		});
 		const bakedPixels = drawScene(scene);
+		// 구운 뒤에 프리팹으로 묶은 것. (lightmapNames 가 구울 때의 이름을 남긴다, 안의 프리팹과 이름 바꾸기까지)
+		const roomData = JSON.parse(scene.toJsonText());
+		const writePrefabFile = (list) => new TextEncoder().encode(JSON.stringify({ kind: "scene3d", version: 1, colorSpace: "gamma", materials: roomData.materials, objects: list }));
+		const [firstObject, ...otherObjectList] = roomData.objects;
+		const groupedDifferenceList = [];
+		for (const lightmapNames of [Object.fromEntries([[`inner/${firstObject.name}`, firstObject.name], ...otherObjectList.map((object) => [object.name, object.name])]), undefined]) {
+			const groupedScene = await createScene({ ...roomData, objects: [] });
+			groupedScene.setFileBytes("inner.scene3d.json", writePrefabFile([firstObject]));
+			groupedScene.setFileBytes("room.scene3d.json", writePrefabFile([{ name: "inner", prefab: "inner.scene3d.json" }, ...otherObjectList]));
+			await groupedScene.addObject({ name: "room", prefab: "room.scene3d.json", ...(lightmapNames !== undefined ? { lightmapNames: lightmapNames } : {}) });
+			groupedDifferenceList.push(countDifferences(bakedPixels, drawScene(groupedScene)));
+			if (lightmapNames !== undefined) {
+				groupedScene.renameObject("room", "hall");
+				await groupedScene.reloadPrefab("room.scene3d.json");
+				groupedDifferenceList.push(countDifferences(bakedPixels, drawScene(groupedScene)));
+				await groupedScene.setObjectSettingsList([{ name: "hall", lightmapNames: null }]);
+				groupedDifferenceList.push(countDifferences(bakedPixels, drawScene(groupedScene)));
+			}
+			groupedScene.destroy();
+		}
 		await scene.setSettings(SceneSection3D.lightmap, null);
 		const plainPixels = drawScene(scene);
 		await scene.setSettings(SceneSection3D.lightProbes, folder + "lightprobes.json");
@@ -696,8 +716,10 @@ try {
 		const center = [canvas.width / 2, canvas.height / 2];
 		const result = { darkTop: readPixel(darkPixels, center[0], center[1] + 40), litTop: readPixel(litPixels, center[0], center[1] + 40), litBottom: readPixel(litPixels, center[0], center[1] - 40), redCenter: readPixel(redPixels, ...center), largeRedCenter: readPixel(largeRedPixels, ...center), capturedCenter: readPixel(capturedPixels, ...center) };
 		hdrScene.destroy();
-		return { ...result, bakedDifference: countDifferences(bakedPixels, handPixels), plainDifference: countDifferences(bakedPixels, plainPixels), probeDifference: countDifferences(plainPixels, probePixels), error: gl.getError() };
+		return { groupedDifferences: groupedDifferenceList, ...result, bakedDifference: countDifferences(bakedPixels, handPixels), plainDifference: countDifferences(bakedPixels, plainPixels), probeDifference: countDifferences(plainPixels, probePixels), error: gl.getError() };
 	});
+	checkEqual(baked.groupedDifferences.slice(0, 2).join(), "0,0", "구운 것을 프리팹으로 묶은 화면의 다른 화소");
+	check(baked.groupedDifferences.slice(2).every((difference) => difference > 500), "구울 때의 이름이 없으면 라이트맵이 걸리지 않는다: " + baked.groupedDifferences.join());
 	checkEqual(baked.bakedDifference, 0, "손으로 건 라이트맵과 다른 화소");
 	check(baked.plainDifference > 10000, "라이트맵을 뺀 화면: 다른 화소 " + baked.plainDifference);
 	check(baked.probeDifference > 10000, "라이트 프로브를 건 화면: 다른 화소 " + baked.probeDifference);

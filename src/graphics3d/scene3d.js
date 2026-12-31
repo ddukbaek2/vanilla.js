@@ -21,7 +21,7 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, transformDirection, transformPosition, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText, STREAMING_UNLOAD_RATIO } from "./scene3ddocument.js";
+import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText, readPartLightmapName, STREAMING_UNLOAD_RATIO } from "./scene3ddocument.js";
 import { SceneError3D } from "./sceneerror3d.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
@@ -50,7 +50,7 @@ const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음
 const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
 const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
 const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
-const SOURCE_VALUE_NAME_LIST = ["prefab", "streaming", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
+const SOURCE_VALUE_NAME_LIST = ["prefab", "streaming", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName", "lightmapNames"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
 const DEFAULT_STREAMING_BUDGET = 4; // 나눠 읽기가 한 프레임에 쓰는 시간. (밀리초)
 const STREAMING_FRAME_TIMEOUT = 100; // 화면 프레임이 오지 않을 때 기다릴 시간. (밀리초, 가려진 탭)
 const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
@@ -280,7 +280,7 @@ export class SceneObject3D extends Object {
 	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
 	//==============================================================================
 	/**
-	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions, light)
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, lightmapNames, drawOptions, light)
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
 	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
 	 * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -307,7 +307,7 @@ export class SceneObject3D extends Object {
 	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
 	 */
 	setModel(file, bytes = null) {
-		const values = { prefab: null, terrain: null, foliage: null, model: file, mesh: null, animation: null, morphWeights: null };
+		const values = { prefab: null, terrain: null, foliage: null, model: file, mesh: null, animation: null, morphWeights: null, streaming: null, lightmapNames: null };
 		if (file === null || bytes === null) {
 			return this.#scene.changeObject(this.#record, values);
 		}
@@ -4399,7 +4399,7 @@ export class Scene3D extends Object {
 		const data = part.data;
 		data.name = `${root.data.name}/${part.partName}`;
 		data.parent = part.partParentName !== "" ? `${root.data.name}/${part.partParentName}` : root.data.name;
-		data.lightmapName = `${readLightmapName(root.data)}/${part.partName}`;
+		data.lightmapName = readPartLightmapName(root.data, part.partName);
 		if (part.partSurfaceName !== "") {
 			data.foliage.surface = `${root.data.name}/${part.partSurfaceName}`;
 		}
@@ -4553,7 +4553,7 @@ export class Scene3D extends Object {
 		}
 		try {
 			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
-			const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
+			const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}|${isGiven(data.lightmapNames) ? System.JSON.stringify(data.lightmapNames) : ""}` : "";
 			const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
 			const source = nextSource !== null ? nextSource : record;
 			const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;

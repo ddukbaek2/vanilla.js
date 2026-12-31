@@ -1778,7 +1778,7 @@ function readRenamedTable(from, to, listName) {
 	}
 	const [fromNameSet, toNameSet] = [fromList, toList].map((list) => new System.Set(list.map((item) => item.name)));
 	for (const [item, toItem] of pairList) {
-		const isSame = System.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName"].includes(name));
+		const isSame = System.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName", "lightmapNames"].includes(name));
 		if (isSame && !toNameSet.has(item.name) && !fromNameSet.has(toItem.name)) {
 			renamedTable.set(item.name, toItem.name);
 		}

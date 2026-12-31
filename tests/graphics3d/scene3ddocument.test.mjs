@@ -201,6 +201,7 @@ for (const [extra, word] of [
 	[{ objects: [{ name: "a", navigationVolume: {} }] }, "objects[0].navigationVolume.size"],
 	[{ objects: [{ name: "a", mesh: { type: "box" }, streaming: { loadDistance: 1 } }] }, "objects[0].streaming 은(는) prefab 이 있는"],
 	[{ objects: [{ name: "a", prefab: "a.scene3d.json", streaming: {} }] }, "objects[0].streaming.loadDistance"],
+	[{ objects: [{ name: "a", prefab: "a.scene3d.json", lightmapNames: { b: 1 } }] }, "objects[0].lightmapNames"],
 	[{ objects: [{ name: "a", prefab: "a.scene3d.json", streaming: { loadDistance: -1 } }] }, "objects[0].streaming.loadDistance"],
 	[{ objects: [{ name: "a", prefab: "a.scene3d.json", streaming: { loadDistance: 10, unloadDistance: 9.5 } }] }, "objects[0].streaming.unloadDistance"],
 	[{ objects: [{ name: "a", prefab: "a.scene3d.json", streaming: { loadDistance: 10, size: [1, 0, 1] } }] }, "objects[0].streaming.size"],

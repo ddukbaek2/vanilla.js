@@ -315,7 +315,7 @@ const OBJECT_TABLE = {
 	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
-	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", lightmapNames: "names", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
 	light: { table: OBJECT_LIGHT_TABLE },
 	collider: { table: COLLIDER_TABLE }, navigation: { table: OBJECT_NAVIGATION_TABLE }, navigationVolume: { table: NAVIGATION_VOLUME_TABLE },
 };
@@ -352,6 +352,7 @@ const ARRAY_EXPECTED = createExpectation("arrayExpected", "배열");
 const OBJECT_EXPECTED = createExpectation("objectExpected", "객체");
 const NUMBER_ARRAY_EXPECTED = createExpectation("numberArrayExpected", "수의 배열");
 const WEIGHTS_EXPECTED = createExpectation("weightsExpected", "이름마다 수인 객체");
+const NAMES_EXPECTED = createExpectation("namesExpected", "이름마다 글인 객체");
 const TEXTURE_EXPECTED = createExpectation("textureExpected", "그림 파일의 경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
 const POSITIVE_NUMBER_EXPECTED = createExpectation("positiveNumberExpected", "0 보다 큰 수");
 const POSITIVE_VECTOR_EXPECTED = createExpectation("positiveVectorExpected", "0 보다 큰 수 3 개의 배열", [3]);
@@ -488,6 +489,12 @@ export function checkSceneValue(value, type, path) {
 		case "weights": {
 			if (!isRecord(value) || !System.Object.values(value).every(isNumber)) {
 				throwInvalid(path, WEIGHTS_EXPECTED);
+			}
+			return;
+		}
+		case "names": {
+			if (!isRecord(value) || !System.Object.values(value).every((name) => typeof name === "string")) {
+				throwInvalid(path, NAMES_EXPECTED);
 			}
 			return;
 		}
@@ -1045,6 +1052,28 @@ export function parseSceneText(jsonText) {
 }
 
 //==============================================================================
+// 프리팹 안의 물체를 구웠을 때의 이름. (놓은 물체의 lightmapNames 에 적은 이름, 적지 않았으면 "놓은 물체/안의 물체")
+// - 라이트맵을 구운 뒤에 물체를 프리팹으로 묶어도 다시 굽지 않게 한다. 안의 프리팹에 적으면 그 안쪽은 "적은 이름/나머지" 가 된다.
+//==============================================================================
+/**
+ * @param { object } data - 놓은 물체의 칸.
+ * @param { string } partName - 프리팹 안에서의 이름. (안의 프리팹의 것은 "안의 프리팹/물체")
+ * @returns { string } 구웠을 때의 이름.
+ */
+export function readPartLightmapName(data, partName) {
+	const names = data.lightmapNames;
+	if (isRecord(names)) {
+		for (let length = partName.length; length > 0; length = partName.lastIndexOf("/", length - 1)) {
+			const name = partName.slice(0, length);
+			if (System.Object.prototype.hasOwnProperty.call(names, name)) {
+				return names[name] + partName.slice(length);
+			}
+		}
+	}
+	return `${typeof data.lightmapName === "string" ? data.lightmapName : data.name}/${partName}`;
+}
+
+//==============================================================================
 // 프리팹 파일의 물체와 재질을 씬에서 본 것으로. (파일의 경로는 프리팹의 폴더에서 풀고, 재질의 이름은 파일마다 따로인 "파일#이름" 이 된다)
 // - 카메라와 빛, 환경, 후처리 같은 구역은 읽지 않는다. 빈 자리(isSlot)와 구울 때의 이름은 그 파일의 것이라 뺀다.
 //==============================================================================
@@ -1076,6 +1105,7 @@ export function readScenePrefab(data, file) {
 		const result = cloneSceneValue(object);
 		delete result.isSlot;
 		delete result.lightmapName;
+		delete result.lightmapNames;
 		for (const name of ["model", "prefab"]) {
 			if (typeof result[name] === "string") {
 				result[name] = joinScenePath(directory, result[name]);

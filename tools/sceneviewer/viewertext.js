@@ -609,6 +609,7 @@ const VIEWER_TEXT_TABLE = {
 	sceneErrorObjectExpected: ["{1} 값은 객체여야 합니다.", "{1} must be an object."],
 	sceneErrorNumberArrayExpected: ["{1} 값은 숫자 배열이어야 합니다.", "{1} must be an array of numbers."],
 	sceneErrorWeightsExpected: ["{1} 값은 이름마다 숫자를 적은 객체여야 합니다.", "{1} must be an object of numbers by name."],
+	sceneErrorNamesExpected: ["{1} 값은 이름마다 글자를 적은 객체여야 합니다.", "{1} must be an object of texts by name."],
 	sceneErrorTextureExpected: ["{1} 값은 이미지 파일 경로나 file 을 적은 객체여야 합니다.", "{1} must be an image path or an object with a file."],
 	sceneErrorVectorExpected: ["{1} 값은 숫자 {2}개의 배열이어야 합니다.", "{1} must be an array of {2} numbers."],
 	sceneErrorChoiceExpected: ["{1} 값은 다음 중 하나여야 합니다: {0}.", "{1} must be one of: {0}."],

@@ -4986,6 +4986,7 @@
     animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } },
     morphWeights: "weights",
     lightmapName: "string",
+    lightmapNames: "names",
     drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
     light: { table: OBJECT_LIGHT_TABLE },
     collider: { table: COLLIDER_TABLE },
@@ -5028,6 +5029,7 @@
   var OBJECT_EXPECTED = createExpectation("objectExpected", "\uAC1D\uCCB4");
   var NUMBER_ARRAY_EXPECTED = createExpectation("numberArrayExpected", "\uC218\uC758 \uBC30\uC5F4");
   var WEIGHTS_EXPECTED = createExpectation("weightsExpected", "\uC774\uB984\uB9C8\uB2E4 \uC218\uC778 \uAC1D\uCCB4");
+  var NAMES_EXPECTED = createExpectation("namesExpected", "\uC774\uB984\uB9C8\uB2E4 \uAE00\uC778 \uAC1D\uCCB4");
   var TEXTURE_EXPECTED = createExpectation("textureExpected", "\uADF8\uB9BC \uD30C\uC77C\uC758 \uACBD\uB85C\uB098 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
   var POSITIVE_NUMBER_EXPECTED = createExpectation("positiveNumberExpected", "0 \uBCF4\uB2E4 \uD070 \uC218");
   var POSITIVE_VECTOR_EXPECTED = createExpectation("positiveVectorExpected", "0 \uBCF4\uB2E4 \uD070 \uC218 3 \uAC1C\uC758 \uBC30\uC5F4", [3]);
@@ -5131,6 +5133,12 @@
       case "weights": {
         if (!isRecord(value) || !System8.Object.values(value).every(isNumber)) {
           throwInvalid(path, WEIGHTS_EXPECTED);
+        }
+        return;
+      }
+      case "names": {
+        if (!isRecord(value) || !System8.Object.values(value).every((name) => typeof name === "string")) {
+          throwInvalid(path, NAMES_EXPECTED);
         }
         return;
       }
@@ -5558,6 +5566,19 @@
     return data;
   }
   __name(parseSceneText, "parseSceneText");
+  function readPartLightmapName(data, partName) {
+    const names = data.lightmapNames;
+    if (isRecord(names)) {
+      for (let length = partName.length; length > 0; length = partName.lastIndexOf("/", length - 1)) {
+        const name = partName.slice(0, length);
+        if (System8.Object.prototype.hasOwnProperty.call(names, name)) {
+          return names[name] + partName.slice(length);
+        }
+      }
+    }
+    return `${typeof data.lightmapName === "string" ? data.lightmapName : data.name}/${partName}`;
+  }
+  __name(readPartLightmapName, "readPartLightmapName");
   function readScenePrefab(data, file) {
     const directory = readSceneDirectory(file);
     const readMaterialName = /* @__PURE__ */ __name((name) => `${file}#${name}`, "readMaterialName");
@@ -5580,6 +5601,7 @@
       const result = cloneSceneValue(object);
       delete result.isSlot;
       delete result.lightmapName;
+      delete result.lightmapNames;
       for (const name of ["model", "prefab"]) {
         if (typeof result[name] === "string") {
           result[name] = joinScenePath(directory, result[name]);
@@ -30314,6 +30336,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     sceneErrorObjectExpected: ["{1} \uAC12\uC740 \uAC1D\uCCB4\uC5EC\uC57C \uD569\uB2C8\uB2E4.", "{1} must be an object."],
     sceneErrorNumberArrayExpected: ["{1} \uAC12\uC740 \uC22B\uC790 \uBC30\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.", "{1} must be an array of numbers."],
     sceneErrorWeightsExpected: ["{1} \uAC12\uC740 \uC774\uB984\uB9C8\uB2E4 \uC22B\uC790\uB97C \uC801\uC740 \uAC1D\uCCB4\uC5EC\uC57C \uD569\uB2C8\uB2E4.", "{1} must be an object of numbers by name."],
+    sceneErrorNamesExpected: ["{1} \uAC12\uC740 \uC774\uB984\uB9C8\uB2E4 \uAE00\uC790\uB97C \uC801\uC740 \uAC1D\uCCB4\uC5EC\uC57C \uD569\uB2C8\uB2E4.", "{1} must be an object of texts by name."],
     sceneErrorTextureExpected: ["{1} \uAC12\uC740 \uC774\uBBF8\uC9C0 \uD30C\uC77C \uACBD\uB85C\uB098 file \uC744 \uC801\uC740 \uAC1D\uCCB4\uC5EC\uC57C \uD569\uB2C8\uB2E4.", "{1} must be an image path or an object with a file."],
     sceneErrorVectorExpected: ["{1} \uAC12\uC740 \uC22B\uC790 {2}\uAC1C\uC758 \uBC30\uC5F4\uC774\uC5B4\uC57C \uD569\uB2C8\uB2E4.", "{1} must be an array of {2} numbers."],
     sceneErrorChoiceExpected: ["{1} \uAC12\uC740 \uB2E4\uC74C \uC911 \uD558\uB098\uC5EC\uC57C \uD569\uB2C8\uB2E4: {0}.", "{1} must be one of: {0}."],
@@ -32392,7 +32415,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
   // ../vanilla.js/.worktrees/streaming/tools/sceneviewer/prefabedits.js
   var System54 = globalThis;
   var PLACED_NAME_LIST = ["position", "rotation", "scale", "isVisible", "editor"];
-  var LEFT_NAME_LIST = ["parent", "isSlot", "lightmapName", "editor"];
+  var LEFT_NAME_LIST = ["parent", "isSlot", "lightmapName", "lightmapNames", "editor"];
   var TRANSFORM_NAME_LIST = ["position", "rotation", "scale"];
   function convertTerrainPaths(terrain, convertPath) {
     const convertLayer = /* @__PURE__ */ __name((layer) => {
@@ -32414,6 +32437,10 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     return fileName.toLowerCase().endsWith(SCENE_FILE_SUFFIX) ? fileName.slice(0, -SCENE_FILE_SUFFIX.length) : fileName.replace(/\.[^.]+$/, "");
   }
   __name(readPrefabName, "readPrefabName");
+  function hasLightmapShape(object) {
+    return object.mesh !== void 0 || object.model !== void 0 || object.prefab !== void 0;
+  }
+  __name(hasLightmapShape, "hasLightmapShape");
   function omitNames(object, nameList) {
     return System54.Object.fromEntries(System54.Object.entries(object).filter(([name]) => !nameList.includes(name)));
   }
@@ -32470,6 +32497,16 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     });
     const file = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: readPrefabName(path), ...data.colorSpace !== void 0 ? { colorSpace: data.colorSpace } : {}, materials, objects };
     const placedObject = { name: rootName, ...root.parent !== void 0 ? { parent: root.parent } : {}, prefab: path, ...pickNames(root, PLACED_NAME_LIST) };
+    const lightmapNames = {};
+    for (const object of typeof data.lightmap === "string" ? readList(data, "objects").filter((entry) => branchNameSet.has(entry.name) && hasLightmapShape(entry)) : []) {
+      lightmapNames[object.name] = object.lightmapName !== void 0 ? object.lightmapName : object.name;
+      System54.Object.entries(object.lightmapNames !== void 0 ? object.lightmapNames : {}).forEach(([partName, bakedName]) => {
+        lightmapNames[`${object.name}/${partName}`] = bakedName;
+      });
+    }
+    if (System54.Object.keys(lightmapNames).length > 0) {
+      placedObject.lightmapNames = lightmapNames;
+    }
     const attachedData = attach(data, layout, System54.Array.from(branchNameSet).filter((name) => name !== rootName).flatMap((name) => readAttachedIdList(data, name)), rootName);
     const nextData = { ...attachedData, objects: readList(data, "objects").filter((object) => object === root || !branchNameSet.has(object.name)).map((object) => object === root ? placedObject : object) };
     const goneNameTable = new System54.Map(System54.Array.from(branchNameSet, (name) => [name, void 0]));
@@ -32514,8 +32551,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     }, "convertMaterials");
     const nameMaker = new NameMaker(objects);
     const nameTable = new System54.Map(prefab.objects.map((object) => [object.name, object === mergedObject ? name : nameMaker.make(object.name)]));
-    const lightmapName = placedObject.lightmapName !== void 0 ? placedObject.lightmapName : name;
-    const placedValues = omitNames(placedObject, ["name", "parent", "prefab", "streaming", "lightmapName"]);
+    const placedValues = omitNames(placedObject, ["name", "parent", "prefab", "streaming", "lightmapName", "lightmapNames"]);
     const rootObject = { name, ...placedObject.parent !== void 0 ? { parent: placedObject.parent } : {} };
     const innerList = [];
     for (const object of prefab.objects) {
@@ -32523,7 +32559,11 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
       if (rest.foliage !== void 0 && nameTable.has(rest.foliage.surface)) {
         rest.foliage = { ...rest.foliage, surface: nameTable.get(rest.foliage.surface) };
       }
-      const lightmap = typeof data.lightmap === "string" && (object.mesh !== void 0 || object.model !== void 0 || object.prefab !== void 0) ? { lightmapName: `${lightmapName}/${innerName}` } : {};
+      const lightmap = typeof data.lightmap === "string" && hasLightmapShape(object) ? { lightmapName: readPartLightmapName(placedObject, innerName) } : {};
+      const innerNameList = object.prefab !== void 0 && lightmap.lightmapName !== void 0 && placedObject.lightmapNames !== void 0 ? System54.Object.entries(placedObject.lightmapNames).filter(([partName]) => partName.startsWith(innerName + "/")) : [];
+      if (innerNameList.length > 0) {
+        lightmap.lightmapNames = System54.Object.fromEntries(innerNameList.map(([partName, bakedName]) => [partName.slice(innerName.length + 1), bakedName]));
+      }
       if (object === mergedObject) {
         System54.Object.assign(rootObject, rest, lightmap);
       } else {
@@ -79114,7 +79154,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
   var DEFAULT_SHADOW_MARGIN = 0.05;
   var DEFAULT_FIT_MARGIN = 1.1;
   var DEFAULT_PROBE_EXTENT = 5;
-  var SOURCE_VALUE_NAME_LIST = ["prefab", "streaming", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"];
+  var SOURCE_VALUE_NAME_LIST = ["prefab", "streaming", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName", "lightmapNames"];
   var DEFAULT_STREAMING_BUDGET = 4;
   var STREAMING_FRAME_TIMEOUT = 100;
   var MOTION_SAMPLE_COUNT = 12;
@@ -79288,7 +79328,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     // - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
     //==============================================================================
     /**
-     * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions, light)
+     * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, lightmapNames, drawOptions, light)
      * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
      * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
      * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -79314,7 +79354,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
      * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
      */
     setModel(file, bytes = null) {
-      const values = { prefab: null, terrain: null, foliage: null, model: file, mesh: null, animation: null, morphWeights: null };
+      const values = { prefab: null, terrain: null, foliage: null, model: file, mesh: null, animation: null, morphWeights: null, streaming: null, lightmapNames: null };
       if (file === null || bytes === null) {
         return this.#scene.changeObject(this.#record, values);
       }
@@ -83228,7 +83268,7 @@ ${isLoop}`;
       const data = part.data;
       data.name = `${root.data.name}/${part.partName}`;
       data.parent = part.partParentName !== "" ? `${root.data.name}/${part.partParentName}` : root.data.name;
-      data.lightmapName = `${readLightmapName(root.data)}/${part.partName}`;
+      data.lightmapName = readPartLightmapName(root.data, part.partName);
       if (part.partSurfaceName !== "") {
         data.foliage.surface = `${root.data.name}/${part.partSurfaceName}`;
       }
@@ -83370,7 +83410,7 @@ ${isLoop}`;
         this.#loadingSourceSet.add(nextSource);
       }
       try {
-        const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
+        const prefabKey = record.root === null && isGiven(data.prefab) && !this.#isStreamedOut(record) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}|${isGiven(data.lightmapNames) ? System111.JSON.stringify(data.lightmapNames) : ""}` : "";
         const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
         const source = nextSource !== null ? nextSource : record;
         const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;
@@ -85636,7 +85676,7 @@ ${isLoop}`;
     }
     const [fromNameSet, toNameSet] = [fromList, toList].map((list) => new System112.Set(list.map((item) => item.name)));
     for (const [item, toItem] of pairList) {
-      const isSame = System112.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName"].includes(name));
+      const isSame = System112.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName", "lightmapNames"].includes(name));
       if (isSame && !toNameSet.has(item.name) && !fromNameSet.has(toItem.name)) {
         renamedTable.set(item.name, toItem.name);
       }
