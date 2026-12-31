@@ -1035,7 +1035,7 @@ export class FoliageData extends Object {
 	 *   density = 0.1 (제곱미터마다 심는 수), minimumSpacing = 0 (같은 종류끼리의 최소 간격), minimumScale = 1, maximumScale = 1, heightVariation = 0 (높이만 더 바뀌는 몫, 0 ~ 0.9), minimumYaw = 0, maximumYaw = 한 바퀴 (라디안),
 	 *   surfaceAlign = 0 (면의 기울기에 눕는 몫, 0 ~ 1), minimumSlope = 0, maximumSlope = 파이 (심을 수 있는 기울기, 라디안), minimumHeight, maximumHeight (심을 수 있는 높이), layerIndex = -1 (심을 지형 레이어, -1 이면 가리지 않음), minimumLayerWeight = 0.5,
 	 *   verticalOffset = 0 (땅에서 띄우는 미터), windInfluence = 0 (바람을 받는 몫, 0 이면 바람의 셈이 셰이더에서 빠진다), minimumTint = [1, 1, 1], maximumTint = [1, 1, 1] (심을 때 이 둘 사이에서 고르는 틴트),
-	 *   isDensityScaled = false (엔진 전역 밀도 배율 Engine.setFoliageDensityScale 을 받을지, 풀과 꽃처럼 솎아도 되는 것만 켠다) }
+	 *   isDensityScaled = false (엔진 전역 밀도 배율 Engine.setFoliageDensityScale 과 품질 항목 foliageDensityScale 을 받을지, 풀과 꽃처럼 솎아도 되는 것만 켠다) }
 	 * @returns { number } 종류 번호. (값이 맞지 않거나 자리가 없으면 -1)
 	 * @example <caption>비탈에는 나지 않는 풀</caption>
 	 * import { FoliageData } from "./vanilla.js";

@@ -62,6 +62,7 @@ const expectedLevelTable = {
 	frontHairShadowPath: ["mesh", "mesh", "screenSpace", "screenSpace"],
 	shadowPenetration: [false, true, true, true],
 	lodBias: [0.4, 1, 1, 2],
+	foliageDensityScale: [0.5, 1, 1, 1],
 	backdropBlurEnabled: [false, true, true, true],
 	backdropBlurResolutionScale: [0.25, 1, 1, 1],
 };
