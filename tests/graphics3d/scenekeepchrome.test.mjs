@@ -250,8 +250,17 @@ try {
 	//==============================================================================
 	// 5. 붓질 중에는 되돌리기 단축키를 받지 않고, 밖에서 되돌리면 붓질이 끝난다.
 	//==============================================================================
-	await execute(page, "newFromTemplate", "terrain");
-	await page.evaluate(() => document.querySelector("dialog[open]") !== null && window.pressButton("Don't Save"));
+	await page.evaluate(async () => {
+		let isOpened = false;
+		const openPromise = window.sceneViewer.executeCommand("newFromTemplate", "terrain").then(() => {
+			isOpened = true;
+		});
+		await window.waitUntil(() => isOpened || document.querySelector("dialog[open]") !== null);
+		if (!isOpened) {
+			await window.pressButton("Don't Save");
+		}
+		await openPromise;
+	});
 	await settle(page);
 	const viewportBox = await page.evaluate(() => {
 		const rect = document.querySelector(".sceneViewport").getBoundingClientRect();

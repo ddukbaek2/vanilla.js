@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const puppeteer = require("puppeteer-core");
 const repositoryPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../..");
 const contentTypeTable = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json" };
-const WAIT_MILLISECONDS = 60000;
+const WAIT_MILLISECONDS = 600000; // GPU 가 없는 기계는 한 걸음이 몇 분일 수 있다.
 export const FOX_PATH = "examples/ancientmountain/assets/fox.glb";
 export const FOX_ADDRESS = "../../" + FOX_PATH;
 
@@ -61,6 +61,7 @@ export async function startViewer(virtualFileTable = {}) {
 	//==============================================================================
 	async function openViewer(query, options = {}) {
 		const page = await browser.newPage();
+		page.setDefaultTimeout(WAIT_MILLISECONDS);
 		await page.setViewport({ width: 1280, height: 800, ...(options.viewport ?? {}) });
 		if (process.env.VANILLA_CHROME_SLOWDOWN !== undefined) { // 느린 기계를 흉내 낸다. (VANILLA_CHROME_SOFTWARE_GL=1 과 함께, 4 면 네 배 느리게)
 			await page.emulateCPUThrottling(Number(process.env.VANILLA_CHROME_SLOWDOWN));
