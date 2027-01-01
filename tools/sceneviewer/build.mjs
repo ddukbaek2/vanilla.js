@@ -12,6 +12,7 @@ const bundlePath = join(scriptDirectory, "sceneviewer.bundle.js");
 const outputPath = join(scriptDirectory, "sceneviewer.html");
 
 // 뷰어 + 엔진을 IIFE 로 번들. (file:// 에서는 ES 모듈 import 가 막히므로 인라인이 필요, 씬은 글 그대로, 그림은 주소로 넣는다)
+// 라이트맵을 굽는 워커도 글 그대로, wasm(buildlightbaker.mjs 로 짓는다)은 base64 로 넣는다. (서버가 .wasm 의 형을 몰라도 되고 file:// 로도 굽는다)
 execFileSync("esbuild", [
 	join(scriptDirectory, "sceneviewer.js"),
 	"--bundle",
@@ -21,6 +22,8 @@ execFileSync("esbuild", [
 	"--loader:.json=text",
 	"--loader:.webp=dataurl",
 	"--loader:.png=dataurl",
+	"--loader:.worker.js=text",
+	"--loader:.wasm=base64",
 ], { stdio: "inherit", shell: true });
 
 // 엔진 라이선스 한 줄. (묶음 build/vanilla.js, vanilla.min.js 머리와 같은 글, README 의 esbuild 명령)
