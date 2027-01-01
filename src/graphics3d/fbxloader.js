@@ -8,7 +8,7 @@ import { attachFbxBlendShapes, createFbxMorphChannels } from "./fbxblendshape.js
 import { applyFbxPivots } from "./fbxpivot.js";
 import { findProperty, readFbxObjectName, readPropertyVector } from "./fbxproperty.js";
 import { isOldFbx, isTextFbx, parseTextFbx } from "./fbxtext.js";
-import { convertTextureImage } from "./textureimage.js";
+import { convertModelTextureImage } from "./textureimage.js";
 
 
 //==============================================================================
@@ -766,7 +766,7 @@ export class FbxLoader extends Object {
 			const contentBytes = contentNode && contentNode.properties.length > 0 ? contentNode.properties[0].value : null;
 			const filenameNode = objectNode.children.find((child) => child.name === "RelativeFilename" || child.name === "Filename");
 			const video = {
-				contentBytes: contentBytes instanceof System.Uint8Array ? convertTextureImage(contentBytes) : contentBytes,
+				contentBytes: contentBytes instanceof System.Uint8Array ? convertModelTextureImage(contentBytes) : contentBytes,
 				filename: filenameNode ? filenameNode.properties[0].value : "",
 			};
 			videoById.set(videoId, video);

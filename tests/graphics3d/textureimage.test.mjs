@@ -3,7 +3,7 @@
 // - 러스트 판 짝: src/graphics3d/textureimage.rs 의 시험들. (같은 바이트의 파일과 같은 화소)
 //==============================================================================
 import zlib from "node:zlib";
-import { convertTextureImage, isReadableImage } from "../../src/graphics3d/textureimage.js";
+import { convertModelTextureImage, convertTextureImage, isReadableImage } from "../../src/graphics3d/textureimage.js";
 import { check, checkEqual, finish } from "../testcheck.mjs";
 
 //==============================================================================
@@ -133,5 +133,43 @@ for (const [name, bytes] of [
 ]) {
 	check(convertTextureImage(bytes) === bytes, `${name} 은(는) 그대로`);
 }
+
+//==============================================================================
+// 화소가 한도(16384 x 8192)를 넘으면 까닭을 알린다. (크기만 크고 내용이 모자라면 깨진 파일이라 그대로)
+//==============================================================================
+const createLargeTga = (packetCount) => {
+	const bytes = new Uint8Array(18 + packetCount * 2);
+	bytes.set([0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 1, 0x20, 8, 0]); // 16384 x 8193, 한 덩어리가 128 화소.
+	for (let offset = 18; offset < bytes.length; offset += 2) {
+		bytes[offset] = 0xff;
+	}
+	return bytes;
+};
+const createLargePsd = (size) => {
+	const body = new Uint8Array(8193 * (2 + 256));
+	for (let y = 0; y < 8193; ++y) {
+		body.set([size >> 8, size & 255], y * 2);
+	}
+	return createPsd({ channelCount: 1, width: 16384, height: 8193, mode: 1, compression: 1, body: body });
+};
+for (const [name, bytes] of [["TGA", createLargeTga(128 * 8193)], ["PSD", createLargePsd(256)]]) {
+	let message = "";
+	try {
+		convertTextureImage(bytes);
+	}
+	catch (error) {
+		message = error.message;
+	}
+	checkEqual(message, "그림이 너무 크다. (16384 x 8193, 화소 134217728 개까지 읽는다)", `너무 큰 ${name}`);
+	check(convertModelTextureImage(bytes) === bytes, `모형에 든 너무 큰 ${name} 은(는) 그대로`);
+}
+for (const [name, bytes] of [["TGA", createLargeTga(128 * 8193 - 1)], ["PSD", createLargePsd(255)]]) {
+	check(convertTextureImage(bytes) === bytes, `내용이 모자란 큰 ${name} 은(는) 그대로`);
+}
+
+//==============================================================================
+// 줄을 넘는 RLE 덩어리와 아래부터 적은 줄. (줄마다 읽을 자리를 따로 찾는다)
+//==============================================================================
+checkEqual(readPng(convertTextureImage(createTga({ kind: 11, width: 3, height: 3, depth: 8, descriptor: 0, body: [0x83, 1, 0x03, 2, 3, 4, 5, 0x80, 6] }))), "3x3 4 4 4, 5 5 5, 6 6 6, 1 1 1, 2 2 2, 3 3 3, 1 1 1, 1 1 1, 1 1 1", "줄을 넘는 덩어리");
 
 finish("TGA 와 PSD 그림");

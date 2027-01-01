@@ -9,6 +9,7 @@ const System = globalThis;
 // - TGA: 색인, 트루컬러(15, 16, 24, 32 비트), 회색(8, 16 비트), 저마다 RLE 도. 32 비트의 알파가 모두 0 이면 알파를 쓰지 않는 파일로 보고 불투명으로 읽는다.
 // - PSD: 합쳐 둔 그림만 읽는다. RGB, 회색, 색인의 8, 16 비트, RLE 도. 투명한 자리에 흰색을 섞어 둔 파일(포토샵)이면 걷어 낸다. CMYK 와 PSB 는 읽지 않는다.
 // - TGA 에는 첫머리 표시가 없어, 머리의 칸이 모두 맞고 화소가 다 들어 있을 때만 TGA 로 본다.
+// - 푼 화소를 따로 쥐지 않고 한 줄씩 풀어 PNG 의 자리에 바로 적는다. 그래서 받은 바이트 말고는 PNG 한 벌만큼만 잡고, 깨진 파일은 잡기 전에 가려낸다.
 //==============================================================================
 
 
@@ -31,6 +32,7 @@ const PSD_BLOCK_MARK = 0x3842494d; // "8BIM".
 const PSD_BLOCK_MARK_64 = 0x38423634; // "8B64".
 const PSD_LAYER_16_KEY = 0x4c723136; // "Lr16".
 const MAXIMUM_SIZE = 30000; // 한 변의 한도. (PSD 의 한도)
+const MAXIMUM_PIXEL_COUNT = 134217728; // 화소 수의 한도. (RGBA 512 MiB, 러스트 판의 그림 해독기가 푸는 한도)
 const RUN_LENGTH_MAXIMUM = 128; // RLE 한 덩어리의 화소 수.
 const MATTE_TOLERANCE = 2; // 흰색을 섞을 때의 반올림 차이.
 
@@ -68,6 +70,7 @@ export function isReadableImage(bytes) {
 /**
  * @param { Uint8Array } bytes - 그림 파일의 바이트.
  * @returns { Uint8Array }
+ * @throws { Error } 화소가 한도보다 많거나 메모리를 잡지 못하면.
  */
 export function convertTextureImage(bytes) {
 	if (isReadableImage(bytes)) {
@@ -75,6 +78,31 @@ export function convertTextureImage(bytes) {
 	}
 	const image = PSD_MAGIC.every((value, index) => bytes[index] === value) ? decodePsd(bytes) : decodeTga(bytes);
 	return image !== null ? encodePng(image) : bytes;
+}
+
+//==============================================================================
+// 모형에 든 TGA 와 PSD 를 PNG 로. (너무 큰 것도 받은 그대로라, 모형은 그 텍스처만 빼고 읽는다)
+//==============================================================================
+/**
+ * @param { Uint8Array } bytes - 그림 파일의 바이트.
+ * @returns { Uint8Array }
+ */
+export function convertModelTextureImage(bytes) {
+	try {
+		return convertTextureImage(bytes);
+	}
+	catch {
+		return bytes;
+	}
+}
+
+//==============================================================================
+// 화소 수가 한도 안인지. (넘으면 던진다)
+//==============================================================================
+function checkPixelCount(width, height) {
+	if (width * height > MAXIMUM_PIXEL_COUNT) {
+		throw new System.Error(`그림이 너무 크다. (${width} x ${height}, 화소 ${MAXIMUM_PIXEL_COUNT} 개까지 읽는다)`);
+	}
 }
 
 //==============================================================================
@@ -104,104 +132,133 @@ function decodeTga(bytes) {
 	const colorMapEntrySize = colorMapType === 1 ? (colorMapDepth + 7) >> 3 : 0;
 	const pixelStart = colorMapStart + colorMapLength * colorMapEntrySize;
 	const pixelSize = (depth + 7) >> 3;
-	const pixelCount = width * height;
-	const source = readTgaPixels(bytes, pixelStart, pixelCount, pixelSize, isRunLength);
-	if (source === null) {
+	const readRow = createTgaRowReader(bytes, pixelStart, width, height, pixelSize, isRunLength);
+	if (readRow === null) {
 		return null;
 	}
-	const pixels = new System.Uint8Array(pixelCount * 4);
+	checkPixelCount(width, height);
+	// 알파가 모두 255 이거나 모두 0(알파를 쓰지 않는 32 비트 파일)이면 불투명이다. 색인은 색 표 안인지도 본다.
+	const hasAlpha = kind === 3 ? pixelSize === 2 : (kind === 1 ? colorMapEntrySize : pixelSize) === 4;
+	let isFull = true;
+	let isClear = true;
+	for (let y = 0; y < height && (kind === 1 || (hasAlpha && (isFull || isClear))); ++y) {
+		const source = readRow(y);
+		for (let x = 0; x < width; ++x) {
+			const index = source[x] - colorMapFirst;
+			if (kind === 1 && (index < 0 || index >= colorMapLength)) {
+				return null;
+			}
+			if (hasAlpha) {
+				const alpha = kind === 1 ? bytes[colorMapStart + index * colorMapEntrySize + 3] : source[(x + 1) * pixelSize - 1];
+				isFull = isFull && alpha === 255;
+				isClear = isClear && alpha === 0;
+			}
+		}
+	}
+	const isOpaque = !hasAlpha || isFull || isClear;
 	const isBottomFirst = (descriptor & 0x20) === 0;
 	const isRightFirst = (descriptor & 0x10) !== 0;
-	for (let y = 0; y < height; ++y) {
+	const writeRow = (y, rows, start, size) => {
+		const source = readRow(isBottomFirst ? height - 1 - y : y);
 		for (let x = 0; x < width; ++x) {
-			const sourceOffset = (y * width + x) * pixelSize;
-			const offset = ((isBottomFirst ? height - 1 - y : y) * width + (isRightFirst ? width - 1 - x : x)) * 4;
+			const offset = start + (isRightFirst ? width - 1 - x : x) * size;
 			if (kind === 1) {
-				const index = source[sourceOffset] - colorMapFirst;
-				if (index < 0 || index >= colorMapLength) {
-					return null;
-				}
-				writeTgaColor(pixels, offset, bytes, colorMapStart + index * colorMapEntrySize, colorMapEntrySize);
+				writeTgaColor(rows, offset, size, bytes, colorMapStart + (source[x] - colorMapFirst) * colorMapEntrySize, colorMapEntrySize);
 			}
 			else if (kind === 2) {
-				writeTgaColor(pixels, offset, source, sourceOffset, pixelSize);
+				writeTgaColor(rows, offset, size, source, x * pixelSize, pixelSize);
 			}
 			else {
-				pixels.fill(source[sourceOffset], offset, offset + 3);
-				pixels[offset + 3] = pixelSize === 2 ? source[sourceOffset + 1] : 255;
+				const value = source[x * pixelSize];
+				rows[offset] = value;
+				rows[offset + 1] = value;
+				rows[offset + 2] = value;
+				if (size === 4) {
+					rows[offset + 3] = source[x * pixelSize + 1];
+				}
+			}
+		}
+	};
+	return { width: width, height: height, isOpaque: isOpaque, writeRow: writeRow };
+}
+
+//==============================================================================
+// TGA 의 파일 차례 y 째 줄의 화소 바이트를 주는 함수. (다음에 부를 때까지만 쓴다, 화소가 모자라면 null)
+//==============================================================================
+function createTgaRowReader(bytes, start, width, height, pixelSize, isRunLength) {
+	const rowSize = width * pixelSize;
+	if (!isRunLength) {
+		return start + rowSize * height <= bytes.length ? (y) => bytes.subarray(start + y * rowSize, start + (y + 1) * rowSize) : null;
+	}
+	// 덩어리가 줄을 넘을 수 있어, 줄마다 읽을 자리와 앞 덩어리에서 남은 화소 수를 적어 둔다. (풀지 않고 덩어리의 머리만 지난다)
+	const cursorList = new System.Uint32Array(height);
+	const restList = new System.Uint8Array(height);
+	const runList = new System.Uint8Array(height);
+	let cursor = start;
+	let rest = 0;
+	let isRun = false;
+	for (let y = 0; y < height; ++y) {
+		cursorList[y] = cursor;
+		restList[y] = rest;
+		runList[y] = isRun ? 1 : 0;
+		for (let x = 0; x < width;) {
+			if (rest === 0) {
+				if (cursor >= bytes.length) {
+					return null;
+				}
+				isRun = (bytes[cursor] & 0x80) !== 0;
+				rest = (bytes[cursor] & 0x7f) + 1;
+				++cursor;
+			}
+			const count = System.Math.min(rest, width - x);
+			x += count;
+			rest -= count;
+			// 이어지는 색은 남은 화소가 다음 줄에서 또 읽는다.
+			cursor += isRun ? (rest === 0 ? pixelSize : 0) : count * pixelSize;
+			if (cursor + (isRun && rest > 0 ? pixelSize : 0) > bytes.length) {
+				return null;
 			}
 		}
 	}
-	clearUnusedAlpha(pixels);
-	return { width: width, height: height, pixels: pixels };
+	const row = new System.Uint8Array(rowSize);
+	return (y) => {
+		let cursor = cursorList[y];
+		let rest = restList[y];
+		let isRun = runList[y] === 1;
+		for (let offset = 0; offset < rowSize;) {
+			if (rest === 0) {
+				isRun = (bytes[cursor] & 0x80) !== 0;
+				rest = (bytes[cursor] & 0x7f) + 1;
+				++cursor;
+			}
+			const size = System.Math.min(rest * pixelSize, rowSize - offset);
+			for (let index = 0; index < size; ++index) {
+				row[offset + index] = bytes[cursor + (isRun ? index % pixelSize : index)];
+			}
+			cursor += isRun ? pixelSize : size;
+			offset += size;
+			rest = 0;
+		}
+		return row;
+	};
 }
 
 //==============================================================================
-// TGA 의 화소 바이트. (RLE 를 푼다, 모자라면 null)
+// TGA 의 색 하나. (BGR 차례, 두 바이트면 5 비트씩, size 가 4 면 알파도)
 //==============================================================================
-function readTgaPixels(bytes, start, pixelCount, pixelSize, isRunLength) {
-	const byteCount = pixelCount * pixelSize;
-	const restSize = bytes.length - start;
-	if (!isRunLength) {
-		return restSize >= byteCount ? bytes.subarray(start, start + byteCount) : null;
-	}
-	// 가장 잘 눌려도 못 채울 크기면 메모리를 잡지 않는다.
-	if (restSize <= 0 || pixelCount > restSize / (1 + pixelSize) * RUN_LENGTH_MAXIMUM) {
-		return null;
-	}
-	const pixels = new System.Uint8Array(byteCount);
-	let cursor = start;
-	let offset = 0;
-	while (offset < byteCount) {
-		if (cursor >= bytes.length) {
-			return null;
-		}
-		const head = bytes[cursor];
-		const size = System.Math.min(((head & 0x7f) + 1) * pixelSize, byteCount - offset);
-		const isRun = (head & 0x80) !== 0;
-		const readSize = isRun ? pixelSize : size;
-		++cursor;
-		if (cursor + readSize > bytes.length) {
-			return null;
-		}
-		for (let index = 0; index < size; ++index) {
-			pixels[offset + index] = bytes[cursor + (isRun ? index % pixelSize : index)];
-		}
-		cursor += readSize;
-		offset += size;
-	}
-	return pixels;
-}
-
-//==============================================================================
-// TGA 의 색 하나. (BGR 차례, 두 바이트면 5 비트씩)
-//==============================================================================
-function writeTgaColor(pixels, offset, source, sourceOffset, size) {
-	if (size === 2) {
+function writeTgaColor(rows, offset, size, source, sourceOffset, sourceSize) {
+	if (sourceSize === 2) {
 		const value = source[sourceOffset] | (source[sourceOffset + 1] << 8);
-		pixels[offset] = System.Math.floor(((value >> 10) & 31) * 255 / 31);
-		pixels[offset + 1] = System.Math.floor(((value >> 5) & 31) * 255 / 31);
-		pixels[offset + 2] = System.Math.floor((value & 31) * 255 / 31);
-		pixels[offset + 3] = 255;
+		rows[offset] = System.Math.floor(((value >> 10) & 31) * 255 / 31);
+		rows[offset + 1] = System.Math.floor(((value >> 5) & 31) * 255 / 31);
+		rows[offset + 2] = System.Math.floor((value & 31) * 255 / 31);
 		return;
 	}
-	pixels[offset] = source[sourceOffset + 2];
-	pixels[offset + 1] = source[sourceOffset + 1];
-	pixels[offset + 2] = source[sourceOffset];
-	pixels[offset + 3] = size === 4 ? source[sourceOffset + 3] : 255;
-}
-
-//==============================================================================
-// 알파가 모두 0 이면 불투명으로. (알파를 쓰지 않는 32 비트 파일)
-//==============================================================================
-function clearUnusedAlpha(pixels) {
-	for (let offset = 3; offset < pixels.length; offset += 4) {
-		if (pixels[offset] !== 0) {
-			return;
-		}
-	}
-	for (let offset = 3; offset < pixels.length; offset += 4) {
-		pixels[offset] = 255;
+	rows[offset] = source[sourceOffset + 2];
+	rows[offset + 1] = source[sourceOffset + 1];
+	rows[offset + 2] = source[sourceOffset];
+	if (size === 4) {
+		rows[offset + 3] = source[sourceOffset + 3];
 	}
 }
 
@@ -241,30 +298,54 @@ function decodePsd(bytes) {
 	const compression = view.getUint16(cursor);
 	const sampleSize = depth >> 3;
 	const readCount = System.Math.min(channelCount, mode === 2 ? 1 : colorChannelCount + 1);
-	const planeList = readPsdPlanes(bytes, view, cursor + 2, compression, width * sampleSize, height, channelCount, readCount);
-	if (planeList === null) {
+	const readRow = createPsdRowReader(bytes, view, cursor + 2, compression, width * sampleSize, height, channelCount, readCount);
+	if (readRow === null) {
 		return null;
 	}
-	const pixels = new System.Uint8Array(width * height * 4);
-	const alphaPlane = readCount > colorChannelCount ? planeList[colorChannelCount] : null;
-	const isMatted = hasTransparency && alphaPlane !== null && isWhiteMatted(planeList.slice(0, colorChannelCount), alphaPlane, sampleSize);
-	for (let index = 0; index < width * height; ++index) {
-		const offset = index * 4;
-		const alpha = alphaPlane !== null ? alphaPlane[index * sampleSize] : 255;
-		for (let component = 0; component < 3; ++component) {
-			let value = planeList[mode === 3 ? component : 0][index * sampleSize];
-			if (mode === 2) {
-				value = bytes[paletteStart + component * 256 + value];
-			}
-			else if (isMatted && alpha > 0 && alpha < 255) {
-				// 합칠 때 섞인 흰색을 걷는다. (섞인 색 = 색 x 알파 + 흰색 x (1 - 알파))
-				value = System.Math.max(0, System.Math.floor(((value - 255 + alpha) * 255 + (alpha >> 1)) / alpha));
-			}
-			pixels[offset + component] = value;
+	checkPixelCount(width, height);
+	// 줄이 모두 풀리는지, 알파가 모두 255 인지, 흰색을 섞어 합친 그림인지.
+	const hasAlpha = readCount > colorChannelCount;
+	let isOpaque = true;
+	let isMatted = hasTransparency && hasAlpha;
+	for (let y = 0; y < height && (hasAlpha || compression !== 0); ++y) {
+		const alphaRow = hasAlpha ? readRow(colorChannelCount, y) : null;
+		if (hasAlpha && alphaRow === null) {
+			return null;
 		}
-		pixels[offset + 3] = alpha;
+		for (let index = 0; index < width && hasAlpha && isOpaque; ++index) {
+			isOpaque = alphaRow[index * sampleSize] === 255;
+		}
+		for (let channel = 0; channel < colorChannelCount && (isMatted || compression !== 0); ++channel) {
+			const row = readRow(channel, y);
+			if (row === null) {
+				return null;
+			}
+			isMatted = isMatted && isWhiteMatted(row, alphaRow, sampleSize);
+		}
 	}
-	return { width: width, height: height, pixels: pixels };
+	const writeRow = (y, rows, start, size) => {
+		const alphaRow = size === 4 ? readRow(colorChannelCount, y) : null;
+		let row = null;
+		for (let component = 0; component < 3; ++component) {
+			row = mode === 3 || component === 0 ? readRow(component, y) : row;
+			for (let index = 0; index < width; ++index) {
+				let value = row[index * sampleSize];
+				const alpha = alphaRow !== null ? alphaRow[index * sampleSize] : 255;
+				if (mode === 2) {
+					value = bytes[paletteStart + component * 256 + value];
+				}
+				else if (isMatted && alpha > 0 && alpha < 255) {
+					// 합칠 때 섞인 흰색을 걷는다. (섞인 색 = 색 x 알파 + 흰색 x (1 - 알파))
+					value = System.Math.max(0, System.Math.floor(((value - 255 + alpha) * 255 + (alpha >> 1)) / alpha));
+				}
+				rows[start + index * size + component] = value;
+			}
+		}
+		for (let index = 0; index < width && alphaRow !== null; ++index) {
+			rows[start + index * size + 3] = alphaRow[index * sampleSize];
+		}
+	};
+	return { width: width, height: height, isOpaque: isOpaque, writeRow: writeRow };
 }
 
 //==============================================================================
@@ -293,93 +374,83 @@ function hasPsdTransparency(view, start, end) {
 }
 
 //==============================================================================
-// 흰색을 섞어 합친 그림인지. (섞었으면 색은 255 - 알파보다 어두울 수 없다, 맥의 이미지 입출력은 섞지 않고 적는다)
+// 흰색을 섞어 합친 줄인지. (섞었으면 색은 255 - 알파보다 어두울 수 없다, 맥의 이미지 입출력은 섞지 않고 적는다)
 //==============================================================================
-function isWhiteMatted(colorPlaneList, alphaPlane, sampleSize) {
-	for (const plane of colorPlaneList) {
-		for (let index = 0; index < plane.length; index += sampleSize) {
-			if (plane[index] + alphaPlane[index] < 255 - MATTE_TOLERANCE) {
-				return false;
-			}
+function isWhiteMatted(colorRow, alphaRow, sampleSize) {
+	for (let index = 0; index < colorRow.length; index += sampleSize) {
+		if (colorRow[index] + alphaRow[index] < 255 - MATTE_TOLERANCE) {
+			return false;
 		}
 	}
 	return true;
 }
 
 //==============================================================================
-// PSD 의 채널들. (앞의 readCount 개만, 읽지 못하면 null)
+// PSD 의 한 채널 한 줄을 주는 함수. (앞의 readCount 채널만, 같은 채널을 다시 부를 때까지만 쓴다, 줄이 깨졌으면 그 함수가 null, 읽지 못하는 꼴이거나 모자라면 이 함수가 null)
 //==============================================================================
-function readPsdPlanes(bytes, view, start, compression, rowSize, height, channelCount, readCount) {
+function createPsdRowReader(bytes, view, start, compression, rowSize, height, channelCount, readCount) {
 	const planeSize = rowSize * height;
 	if (compression === 0) {
-		return start + planeSize * readCount <= bytes.length ? System.Array.from({ length: readCount }, (value, channel) => bytes.subarray(start + channel * planeSize, start + (channel + 1) * planeSize)) : null;
+		return start + planeSize * readCount <= bytes.length ? (channel, y) => bytes.subarray(start + channel * planeSize + y * rowSize, start + channel * planeSize + (y + 1) * rowSize) : null;
 	}
 	let cursor = start + height * channelCount * 2;
-	// 가장 잘 눌려도 못 채울 크기면 메모리를 잡지 않는다.
-	if (compression !== 1 || cursor > bytes.length || planeSize * readCount > (bytes.length - cursor) / 2 * RUN_LENGTH_MAXIMUM) {
+	if (compression !== 1 || cursor > bytes.length) {
 		return null;
 	}
-	const planeList = [];
-	for (let channel = 0; channel < readCount; ++channel) {
-		const plane = new System.Uint8Array(planeSize);
-		for (let y = 0; y < height; ++y) {
-			const end = cursor + view.getUint16(start + (channel * height + y) * 2);
-			if (end > bytes.length || !readPackedRow(bytes, cursor, end, plane, y * rowSize, rowSize)) {
-				return null;
-			}
-			cursor = end;
+	// 줄마다의 첫 자리. (가장 잘 눌려도 못 채울 길이의 줄이 있으면 깨진 파일이다)
+	const minimumSize = System.Math.ceil(rowSize / RUN_LENGTH_MAXIMUM) * 2;
+	const cursorList = new System.Uint32Array(readCount * height + 1);
+	for (let index = 0; index < readCount * height; ++index) {
+		const size = view.getUint16(start + index * 2);
+		cursorList[index] = cursor;
+		cursor += size;
+		if (size < minimumSize || cursor > bytes.length) {
+			return null;
 		}
-		planeList.push(plane);
 	}
-	return planeList;
+	cursorList[readCount * height] = cursor;
+	const rowList = System.Array.from({ length: readCount }, () => new System.Uint8Array(rowSize));
+	return (channel, y) => {
+		const index = channel * height + y;
+		return readPackedRow(bytes, cursorList[index], cursorList[index + 1], rowList[channel]) ? rowList[channel] : null;
+	};
 }
 
 //==============================================================================
 // PackBits 한 줄 풀기. (줄을 다 채웠는지 돌려준다)
 //==============================================================================
-function readPackedRow(bytes, start, end, plane, rowStart, rowSize) {
+function readPackedRow(bytes, start, end, row) {
 	let cursor = start;
 	let offset = 0;
-	while (offset < rowSize && cursor < end) {
+	while (offset < row.length && cursor < end) {
 		const head = bytes[cursor];
 		++cursor;
 		if (head === 128) {
 			continue;
 		}
 		const isRun = head > 128;
-		const size = System.Math.min(isRun ? 257 - head : head + 1, rowSize - offset);
+		const size = System.Math.min(isRun ? 257 - head : head + 1, row.length - offset);
 		if (cursor + (isRun ? 1 : size) > end) {
 			return false;
 		}
 		for (let index = 0; index < size; ++index) {
-			plane[rowStart + offset + index] = bytes[cursor + (isRun ? 0 : index)];
+			row[offset + index] = bytes[cursor + (isRun ? 0 : index)];
 		}
 		cursor += isRun ? 1 : size;
 		offset += size;
 	}
-	return offset === rowSize;
+	return offset === row.length;
 }
 
 //==============================================================================
 // PNG 로 적기. (누르지 않는다, 바로 다시 풀 것이라 빠른 쪽으로)
 //==============================================================================
-function encodePng({ width, height, pixels }) {
-	let isOpaque = true;
-	for (let offset = 3; offset < pixels.length && isOpaque; offset += 4) {
-		isOpaque = pixels[offset] === 255;
-	}
+function encodePng({ width, height, isOpaque, writeRow }) {
 	const pixelSize = isOpaque ? 3 : 4;
 	const rowSize = 1 + width * pixelSize;
-	const rows = new System.Uint8Array(rowSize * height);
-	for (let y = 0; y < height; ++y) {
-		for (let x = 0; x < width; ++x) {
-			for (let component = 0; component < pixelSize; ++component) {
-				rows[y * rowSize + 1 + x * pixelSize + component] = pixels[(y * width + x) * 4 + component];
-			}
-		}
-	}
-	const blockCount = System.Math.ceil(rows.length / STORED_BLOCK_SIZE);
-	const zlibSize = 2 + blockCount * 5 + rows.length + 4;
+	const rowsSize = rowSize * height;
+	const blockCount = System.Math.ceil(rowsSize / STORED_BLOCK_SIZE);
+	const zlibSize = 2 + blockCount * 5 + rowsSize + 4;
 	const file = new System.Uint8Array(PNG_SIGNATURE.length + 12 * 3 + 13 + zlibSize);
 	const view = new System.DataView(file.buffer);
 	file.set(PNG_SIGNATURE);
@@ -398,17 +469,23 @@ function encodePng({ width, height, pixels }) {
 	});
 	writeChunk("IDAT", zlibSize, (start) => {
 		file.set([0x78, 0x01], start);
+		// 덩어리 머리의 자리만큼 뒤에 줄을 이어 적고, 앞에서부터 덩어리를 제자리로 당긴다. (메모리를 한 벌만 쓴다)
+		const rowsStart = start + 2 + blockCount * 5;
+		for (let y = 0; y < height; ++y) {
+			writeRow(y, file, rowsStart + y * rowSize + 1, pixelSize);
+		}
+		const adler = computeAdler(file, rowsStart, rowsStart + rowsSize);
 		let offset = start + 2;
 		for (let block = 0; block < blockCount; ++block) {
-			const blockStart = block * STORED_BLOCK_SIZE;
-			const size = System.Math.min(STORED_BLOCK_SIZE, rows.length - blockStart);
+			const blockStart = rowsStart + block * STORED_BLOCK_SIZE;
+			const size = System.Math.min(STORED_BLOCK_SIZE, rowsStart + rowsSize - blockStart);
+			file.copyWithin(offset + 5, blockStart, blockStart + size);
 			file[offset] = block === blockCount - 1 ? 1 : 0;
 			view.setUint16(offset + 1, size, true);
 			view.setUint16(offset + 3, size ^ 0xffff, true);
-			file.set(rows.subarray(blockStart, blockStart + size), offset + 5);
 			offset += 5 + size;
 		}
-		view.setUint32(offset, computeAdler(rows));
+		view.setUint32(offset, adler);
 	});
 	writeChunk("IEND", 0, () => {});
 	return file;
@@ -428,12 +505,12 @@ function computeCrc(bytes, start, end) {
 //==============================================================================
 // Adler-32.
 //==============================================================================
-function computeAdler(bytes) {
+function computeAdler(bytes, start, end) {
 	let low = 1;
 	let high = 0;
-	for (let start = 0; start < bytes.length; start += ADLER_BLOCK_SIZE) {
-		const end = System.Math.min(start + ADLER_BLOCK_SIZE, bytes.length);
-		for (let index = start; index < end; ++index) {
+	for (let blockStart = start; blockStart < end; blockStart += ADLER_BLOCK_SIZE) {
+		const blockEnd = System.Math.min(blockStart + ADLER_BLOCK_SIZE, end);
+		for (let index = blockStart; index < blockEnd; ++index) {
 			low += bytes[index];
 			high += low;
 		}
