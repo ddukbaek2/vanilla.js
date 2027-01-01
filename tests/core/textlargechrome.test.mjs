@@ -181,18 +181,22 @@ try {
 	});
 
 	checkEqual(pageErrorList.length, 0, "페이지 오류 없음: " + pageErrorList.join(" / "));
+	// 단계의 수는 운영체제의 글자 래스터라이저마다 다르다(맥은 100 을 넘고 윈도우는 54 도 나온다). 네 표본의 세 단계와 갈리는 만큼만 본다.
+	const levelText = ` (채움 ${result.sizeList.map((size) => size.fillLevelCount).join()}, 바깥선 ${result.sizeList.map((size) => size.strokeLevelCount).join()}, 그림자 ${result.shadowLevelCount}, 아틀라스 ${result.atlasLevelCount}, 캔버스와의 차 ${result.sizeList.map((size) => size.canvasDifference).join()})`;
+	const MINIMUM_LEVEL_COUNT = 32;
+	console.log("가장자리 단계" + levelText);
 	for (const size of result.sizeList) {
 		const isLarge = size.fontSize >= 256;
 		checkEqual(size.softwareBakeCounts.every((count) => count > 0), isLarge, size.fontSize + " 픽셀은 " + (isLarge ? "CPU 캔버스" : "보통 캔버스") + "에 굽기");
 		checkEqual(size.softwareBakeCounts.some((count) => count > 0), isLarge, size.fontSize + " 픽셀의 채우기와 바깥선이 같은 캔버스");
 		if (isLarge) {
-			check(size.fillLevelCount >= 100, size.fontSize + " 픽셀 채운 글자의 가장자리 단계 " + size.fillLevelCount);
-			check(size.strokeLevelCount >= 100, size.fontSize + " 픽셀 바깥선 글자의 가장자리 단계 " + size.strokeLevelCount);
+			check(size.fillLevelCount >= MINIMUM_LEVEL_COUNT, size.fontSize + " 픽셀 채운 글자의 가장자리 단계 " + size.fillLevelCount + levelText);
+			check(size.strokeLevelCount >= MINIMUM_LEVEL_COUNT, size.fontSize + " 픽셀 바깥선 글자의 가장자리 단계 " + size.strokeLevelCount);
 			check(size.canvasDifference <= 2, size.fontSize + " 픽셀 글자가 CPU 캔버스에 쓴 글과 같음 " + size.canvasDifference);
 		}
 	}
-	check(result.shadowLevelCount >= 100, "380 픽셀 그림자 글의 가장자리 단계 " + result.shadowLevelCount);
-	check(result.atlasLevelCount >= 100, "380 픽셀 글자 아틀라스의 가장자리 단계 " + result.atlasLevelCount);
+	check(result.shadowLevelCount >= MINIMUM_LEVEL_COUNT, "380 픽셀 그림자 글의 가장자리 단계 " + result.shadowLevelCount);
+	check(result.atlasLevelCount >= MINIMUM_LEVEL_COUNT, "380 픽셀 글자 아틀라스의 가장자리 단계 " + result.atlasLevelCount);
 	checkEqual(result.aliasedLevelCount, 0, "안티앨리어싱을 끈 큰 글자에는 반투명 화소가 없음");
 }
 finally {

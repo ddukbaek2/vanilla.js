@@ -9,7 +9,7 @@ import path from "node:path";
 import url from "node:url";
 import { createRequire } from "node:module";
 import { check } from "../testcheck.mjs";
-import { gotoPage, launchBrowser } from "../chromepage.mjs";
+import { gotoPage, launchBrowser, readIsSoftwareRenderer } from "../chromepage.mjs";
 
 const require = createRequire(import.meta.url);
 const puppeteer = require("puppeteer-core");
@@ -30,7 +30,7 @@ export async function startViewer(virtualFileTable = {}) {
 	const server = http.createServer((request, response) => {
 		const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
 		if (virtualFileTable[requestPath] !== undefined) {
-			response.writeHead(200, { "Content-Type": "application/octet-stream" });
+			response.writeHead(200, { "Content-Type": contentTypeTable[path.extname(requestPath)] ?? "application/octet-stream" });
 			response.end(virtualFileTable[requestPath]);
 			return;
 		}
@@ -53,7 +53,7 @@ export async function startViewer(virtualFileTable = {}) {
 	];
 	const executablePath = chromePathList.find((chromePath) => fs.existsSync(chromePath));
 	check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
-	const browser = await launchBrowser(puppeteer, { executablePath, headless: true, args: ["--mute-audio", ...(process.env.CHROME_ARGUMENTS ?? "").split(" ").filter((argument) => argument !== "")], protocolTimeout: 1800000 }); // GPU 가 없는 기계는 한 걸음이 기본 제한(3 분)을 크게 넘을 수 있다. CHROME_ARGUMENTS 는 그런 기계를 흉내 낼 때 쓴다. (--use-angle=swiftshader --enable-unsafe-swiftshader)
+	const browser = await launchBrowser(puppeteer, { executablePath, headless: true, args: ["--mute-audio"], protocolTimeout: 1800000 }); // GPU 가 없는 기계는 한 걸음이 기본 제한(3 분)을 크게 넘을 수 있다.
 	const pageErrorList = [];
 
 	//==============================================================================
@@ -62,6 +62,9 @@ export async function startViewer(virtualFileTable = {}) {
 	async function openViewer(query, options = {}) {
 		const page = await browser.newPage();
 		await page.setViewport({ width: 1280, height: 800, ...(options.viewport ?? {}) });
+		if (process.env.VANILLA_CHROME_SLOWDOWN !== undefined) { // 느린 기계를 흉내 낸다. (VANILLA_CHROME_SOFTWARE_GL=1 과 함께, 4 면 네 배 느리게)
+			await page.emulateCPUThrottling(Number(process.env.VANILLA_CHROME_SLOWDOWN));
+		}
 		page.on("console", (message) => {
 			if (message.type() === "error" && options.isErrorExpected !== true && !message.text().startsWith("Failed to load resource")) {
 				pageErrorList.push(message.text());
@@ -87,6 +90,7 @@ export async function startViewer(virtualFileTable = {}) {
 
 	return {
 		openViewer: openViewer,
+		isSoftwareRenderer: await readIsSoftwareRenderer(browser),
 		readErrors: () => pageErrorList.join("\n"),
 		close: async () => {
 			await browser.close();
