@@ -6,6 +6,7 @@ import { Object } from "../base/object.js";
 import { Vector2 } from "../base/vector2.js";
 import { Rect } from "../base/rect.js";
 import { Graphic } from "../core/graphic.js";
+import { SOFTWARE_BAKE_FONT_SIZE } from "../core/graphic/textstringtexturecache.js";
 import { FontAsset } from "../resource/fontasset.js";
 import { splitGraphemes } from "../core/component/text.js";
 import { DEFAULT_FONT_FAMILY_STRING } from "../base/platform.js";
@@ -266,7 +267,7 @@ export class DynamicFont extends Object {
 		const atlasCanvas = this.getAtlasCanvas();
 		atlasCanvas.width = ATLAS_MAX_WIDTH;
 		atlasCanvas.height = atlasHeight;
-		const atlasContext = atlasCanvas.getContext("2d");
+		const atlasContext = fontSize >= SOFTWARE_BAKE_FONT_SIZE ? atlasCanvas.getContext("2d", { willReadFrequently: true }) : atlasCanvas.getContext("2d"); // 큰 글자는 CPU 캔버스에. (TextStringTextureCache 와 같은 까닭)
 		atlasContext.font = fontString;
 		atlasContext.fillStyle = "#ffffff";
 		atlasContext.textBaseline = "alphabetic";

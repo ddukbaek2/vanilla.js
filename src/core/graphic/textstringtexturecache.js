@@ -26,6 +26,7 @@ const ATLAS_PAGE_SIZE = 1024; // 글리프 아틀라스 한 장의 너비와 높
 const MAXIMUM_ATLAS_PAGE_COUNT = 8; // 아틀라스 장 수 상한. (넘으면 가장 오래 안 쓴 장을 비워 다시 쓴다)
 const SUBPIXEL_SLOT_COUNT = 8; // 글리프 가로 자리 칸 수. (스키아 서브픽셀 4 칸의 경계 1/8, 3/8, 5/8, 7/8 과 정수 반올림 경계 1/2 를 모두 담는 1/8 칸)
 const MAXIMUM_ATLAS_FONT_SIZE = 256; // 이보다 큰 글꼴은 스키아가 글리프를 패스로 칠해 자리를 칸으로 묶지 않으므로 문자열째 굽는다. (SkStrikeSpec::ShouldDrawAsPath)
+export const SOFTWARE_BAKE_FONT_SIZE = 256; // 이 크기부터는 GPU 를 쓰지 않는 캔버스에 굽는다. (크롬의 GPU 캔버스는 여기서부터 글자를 윤곽으로 칠하며 멀티샘플 네 표본만 써서, 가장자리가 세 단계뿐이라 빗변에 계단이 보인다)
 const CHUNK_END_TOLERANCE = 0.5; // 짝으로 쌓은 끝이 글 전체 너비와 이만큼 넘게 어긋나면 앞에서부터 다시 잰다. (굽는 배율 텍셀, 반올림 오차는 이보다 훨씬 작다)
 const STROKE_MITER_LIMIT = 10; // 캔버스 miterLimit 기본값. (바깥선 글리프 칸의 여유)
 const RIGHT_TO_LEFT_PATTERN = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u; // 오른쪽에서 왼쪽 글자. (히브리, 아랍, 시리아 같은)
@@ -364,6 +365,7 @@ export class TextStringTextureCache extends Object {
 	/** @private @type { number } */ #uploadCount; // 지금까지 아틀라스에 올린 수. (통계, 굽기 캔버스 한 장이 한 번)
 	/** @private @type { HTMLCanvasElement } */ #bakeCanvas;
 	/** @private @type { CanvasRenderingContext2D } */ #bakeCanvasRenderingContext;
+	/** @private @type { CanvasRenderingContext2D | null } */ #softwareBakeCanvasRenderingContext; // 큰 글자 굽기용. (SOFTWARE_BAKE_FONT_SIZE 부터, 처음 쓸 때 만든다)
 	/** @private @type { CanvasRenderingContext2D } */ #measurementCanvasRenderingContext;
 	/** @private @type { CanvasRenderingContext2D } */ #layoutCanvasRenderingContext; // 글 배치 재기용. (글꼴을 바꿀 때만 다시 건다)
 	/** @private @type { CanvasRenderingContext2D | null } */ #distanceFieldCanvasRenderingContext; // 거리장 굽기용. (구운 화소를 읽으므로 따로 둔다, 처음 쓸 때 만든다)
@@ -405,6 +407,7 @@ export class TextStringTextureCache extends Object {
 		const layoutCanvas = System.document.createElement("canvas");
 		this.#layoutCanvasRenderingContext = layoutCanvas.getContext("2d");
 		this.#distanceFieldCanvasRenderingContext = null;
+		this.#softwareBakeCanvasRenderingContext = null;
 		this.#fontPixelSizes = new Map();
 	}
 
@@ -983,10 +986,11 @@ export class TextStringTextureCache extends Object {
 			spans.push(currentSpan);
 		}
 
-		const bakeCanvas = this.getBakeCanvas();
-		const bakeCanvasRenderingContext = this.getBakeCanvasRenderingContext();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		for (const span of spans) {
+			const isSoftwareBake = this.readFontPixelSize(span.glyphs[0].scaledFontString) >= SOFTWARE_BAKE_FONT_SIZE;
+			const bakeCanvasRenderingContext = isSoftwareBake ? this.getSoftwareBakeCanvasRenderingContext() : this.getBakeCanvasRenderingContext();
+			const bakeCanvas = bakeCanvasRenderingContext.canvas;
 			// 캔버스 크기 변경은 상태를 초기화하고 비우므로 이후에 폰트를 다시 설정.
 			bakeCanvas.width = span.width;
 			bakeCanvas.height = span.height;
@@ -1570,6 +1574,20 @@ export class TextStringTextureCache extends Object {
 	 */
 	getMeasurementCanvasRenderingContext() {
 		return this.#measurementCanvasRenderingContext;
+	}
+
+	//==============================================================================
+	// 큰 글자 굽기용 렌더링 컨텍스트 반환. (처음 부를 때 만든다, willReadFrequently 라 브라우저가 GPU 대신 CPU 로 칠한다)
+	//==============================================================================
+	/**
+	 * @returns { CanvasRenderingContext2D }
+	 */
+	getSoftwareBakeCanvasRenderingContext() {
+		if (this.#softwareBakeCanvasRenderingContext === null) {
+			const canvas = System.document.createElement("canvas");
+			this.#softwareBakeCanvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+		}
+		return this.#softwareBakeCanvasRenderingContext;
 	}
 
 	//==============================================================================

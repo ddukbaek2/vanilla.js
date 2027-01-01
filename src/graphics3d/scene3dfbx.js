@@ -5,7 +5,7 @@ const System = globalThis;
 import { Matrix4 } from "../base/matrix4.js";
 import { FbxLoader } from "./fbxloader.js";
 import { isOldFbx, isTextFbx } from "./fbxtext.js";
-import { convertTextureImage, isReadableImage } from "./textureimage.js";
+import { convertModelTextureImage, isReadableImage } from "./textureimage.js";
 import { FBX_PIVOT_NODE_NAME } from "./fbxpivot.js";
 import { findProperty, readFbxObjectName, readNumberProperty, readVectorProperty } from "./fbxproperty.js";
 import { isAbsolutePath, joinScenePath, readSceneDirectory } from "./scene3ddocument.js";
@@ -49,7 +49,7 @@ const RADIAN_TO_DEGREE = 180 / System.Math.PI;
 const WARNING_TEXT_TABLE = {
 	noMesh: () => "그릴 메시가 없다. (뼈대나 애니메이션만 든 FBX)",
 	textureMissing: (nameText, pathText) => `텍스처 ${nameText} 이(가) 없다. (찾은 자리: ${pathText})`,
-	textureUnreadable: (nameText) => `텍스처 ${nameText} 은(는) 읽지 못하는 꼴이다. (PNG, JPEG, WebP, GIF, BMP, TGA, PSD 를 읽는다)`,
+	textureUnreadable: (nameText) => `텍스처 ${nameText} 은(는) 읽지 못하는 꼴이거나 너무 크다. (PNG, JPEG, WebP, GIF, BMP, TGA, PSD 를 읽는다)`,
 	leftHandedAxes: () => "왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다",
 	inBetweenShape: (nameText) => `블렌드 셰이프 ${nameText} 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)`,
 	unknownDeformer: (nameText) => `디포머 ${nameText} 은(는) 읽지 않는 종류다`,
@@ -138,7 +138,7 @@ export function writeSceneFbxTexture(sceneData, missingTexture, bytes) {
 	if (bytes === null) {
 		return createWarning("textureMissing", [name], pathList);
 	}
-	const imageBytes = convertTextureImage(bytes);
+	const imageBytes = convertModelTextureImage(bytes);
 	if (!isReadableImage(imageBytes)) {
 		return createWarning("textureUnreadable", [name]);
 	}
