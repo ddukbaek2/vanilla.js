@@ -2062,7 +2062,7 @@ export class Scene3D extends Object {
 	 * @param { Vector3 } origin - 월드의 시작 자리.
 	 * @param { Vector3 } direction - 방향. (길이는 상관없다, 0 이면 null 을 돌려준다)
 	 * @param { number } [maximumDistance] - 볼 거리. (미터, 기본은 끝없이)
-	 * @param { object } [options]
+	 * @param { object } [options] - 맞힐 물체를 고르는 꼴.
 	 * @param { boolean } [options.includesHidden] - 숨긴 물체도 맞힐지. (기본 false)
 	 * @param { (object: SceneObject3D, prefabObject: SceneObject3D | null) => boolean } [options.filter] - 맞힐 물체면 true. (제 몸을 빼거나 태그로 고르기, 돌려주는 것과 같은 두 물체를 받는다)
 	 * @returns { { object: SceneObject3D, prefabObject: SceneObject3D | null, distance: number, position: Vector3, normal: Vector3, foliageInstanceId: number | null } | null }

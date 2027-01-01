@@ -47,6 +47,13 @@ function createSmoothNormals(positions, indices) {
 	return normals;
 }
 
+//==============================================================================
+// 도형을 구울 장면에 넣을 배열로.
+//==============================================================================
+/**
+ * @param { object } geometry - 도형. (createSceneGeometry 가 지은 것)
+ * @returns { object } MeshBuilder.readArrays 의 배열 묶음.
+ */
 function createArrays(geometry) {
 	const builder = new MeshBuilder();
 	builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff", { hasOutline: false });
