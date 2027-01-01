@@ -358,6 +358,27 @@ export function readWholeFileTable(data, readPrefab) {
 }
 
 //==============================================================================
+// 구운 라이트맵의 자료(lightmap.json)가 곁에 두고 부르는 그림과 모형과 프로브의 이름.
+//==============================================================================
+/**
+ * @param { Uint8Array } bytes - lightmap.json 의 바이트.
+ * @returns { Array<string> } 같은 폴더의 파일 이름들. (읽지 못하는 자료면 빈 것)
+ */
+export function readLightmapFileNames(bytes) {
+	let bake = null;
+	try {
+		bake = System.JSON.parse(new System.TextDecoder().decode(bytes));
+	}
+	catch (error) {
+		return []; // 엔진이 씬을 읽을 때 알린다.
+	}
+	if (!isRecord(bake)) {
+		return [];
+	}
+	return [...readList(bake, "lightmaps").filter(isRecord).flatMap((entry) => [entry.color, entry.colorRgbm, entry.direction]), ...readList(bake, "meshes").filter(isRecord).map((entry) => entry.file), readValue(bake, ["lightProbes"])].filter((name) => typeof name === "string");
+}
+
+//==============================================================================
 // 씬 파일의 글 읽기. (null 을 적은 칸은 적지 않은 것과 같아 뺀다, 게임의 자료인 userData 의 속은 그대로 둔다)
 //==============================================================================
 /**

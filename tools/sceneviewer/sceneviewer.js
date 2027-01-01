@@ -29,6 +29,7 @@ import { getViewerLanguage, readErrorText, readModelWarningText, readViewerText,
 import { ViewerToolbar } from "./viewertoolbar.js";
 import { isTypingTarget, SceneViewport } from "./viewport.js";
 import { CollisionView, NAVIGATION_FILE_NAME } from "./collisionview.js";
+import { LightBakeError, LightBakeJob } from "./lightbakejob.js";
 import { WalkMode } from "./walkmode.js";
 import exampleSceneText from "./scenes/example.scene3d.json";
 import emptySceneText from "./scenes/empty.scene3d.json";
@@ -134,6 +135,7 @@ class SceneViewer {
 	/** @private @type { CollisionView } */ #collisionView;
 	/** @private @type { WalkMode | null } */ #walkMode;
 	/** @private @type { HTMLElement } */ #bakeElement; // 굽는 동안의 진행.
+	/** @private @type { LightBakeJob | null } */ #lightBake; // 굽는 중인 라이트맵.
 	/** @private @type { HTMLElement } */ #startElement;
 	/** @private @type { HTMLElement } */ #statusElement;
 	/** @private @type { HTMLElement } */ #creditElement;
@@ -175,6 +177,7 @@ class SceneViewer {
 		this.#repeat = null;
 		this.#assetDrag = null;
 		this.#walkMode = null;
+		this.#lightBake = null;
 		this.#status = { text: "", isError: false };
 		this.#previousTime = 0;
 		this.#statisticsTime = 0;
@@ -504,7 +507,7 @@ class SceneViewer {
 					command("group", "Ctrl+G", { isDisabled: !hasObjects }), command("ungroup", "Ctrl+Shift+G", { isDisabled: !hasObjects }), null,
 					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("clearFoliageUnder", undefined, { isDisabled: !hasObjects }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }), null,
 					command("addColliders", undefined, { isDisabled: !hasObjects }), command("addAllColliders"), command("bakeNavigation"), null,
-					command("saveLightBake"), command("loadLightmap"), command("removeLightmap", undefined, { isDisabled: typeof document.getData().lightmap !== "string" }),
+					command("bakeLightmap", undefined, { isDisabled: this.#lightBake !== null }), command("saveLightBake"), command("loadLightmap"), command("removeLightmap", undefined, { isDisabled: typeof document.getData().lightmap !== "string" }),
 				] },
 				{ name: "add", itemList: this.#readAddItems() },
 			]),
@@ -769,6 +772,10 @@ class SceneViewer {
 				this.#dirtySet.add("state");
 				return;
 			}
+			case "bakeLightmap": {
+				this.#bakeLightmap().catch((error) => this.#toast(readErrorText(error), { isError: true, key: "lightBake" }));
+				return;
+			}
 			case "saveLightBake": {
 				this.#saveLightBake().catch((error) => this.#toast(readErrorText(error), { isError: true, key: "lightBake" }));
 				return;
@@ -783,7 +790,12 @@ class SceneViewer {
 				return;
 			}
 			case "cancelBake": {
-				this.#collisionView.cancelBake();
+				if (this.#lightBake !== null) {
+					this.#lightBake.cancel();
+				}
+				else {
+					this.#collisionView.cancelBake();
+				}
 				this.#dirtySet.add("state");
 				return;
 			}
@@ -1496,16 +1508,16 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 굽는 진행과 구운 것 담기. (파일과 경로와 지문이 되돌리기 한 칸이다)
+	// 굽는 진행과 구운 것 담기. (파일과 경로와 지문이 되돌리기 한 칸이다, 둘을 함께 구우면 라이트맵의 진행이 보인다)
 	//==============================================================================
 	#showBakeProgress() {
-		const isBaking = this.#collisionView.isBaking();
+		const isBaking = this.#lightBake !== null || this.#collisionView.isBaking();
 		if (this.#bakeElement.hidden === isBaking) {
 			this.#dirtySet.add("state");
 		}
 		this.#bakeElement.hidden = !isBaking;
-		const percent = System.Math.floor(this.#collisionView.getBakeProgress() * 100);
-		this.#bakeElement.firstChild.textContent = readViewerText("bakeProgress", [percent]);
+		const percent = System.Math.floor((this.#lightBake !== null ? this.#lightBake.getProgress() : this.#collisionView.getBakeProgress()) * 100);
+		this.#bakeElement.firstChild.textContent = readViewerText(this.#lightBake !== null ? "lightBakeProgress" : "bakeProgress", [percent]);
 		this.#bakeElement.querySelector(".bakeAmount").style.width = percent + "%";
 	}
 
@@ -1520,7 +1532,68 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 라이트맵 굽기 자료 내려받기. (굽는 셈은 명령줄 도구 tools/lightbaker.mjs 가 한다, 안의 파일은 씬 파일에서 본 자리)
+	// 라이트맵을 바로 구워 걸기. (굽는 셈은 명령줄 도구와 같은 것을 wasm 으로 지어 워커가 한다, 걸기는 구운 파일을 불러올 때와 같다)
+	//==============================================================================
+	async #bakeLightmap() {
+		const document = this.#document;
+		if (this.#lightBake !== null) {
+			return;
+		}
+		await document.waitUntilIdle();
+		const scene = document.getScene();
+		if (scene === null || this.#lightBake !== null) {
+			return;
+		}
+		const sceneText = scene.createLightBakeScene().toJsonText();
+		const description = System.JSON.parse(sceneText);
+		const isEmpty = description.objects.length === 0;
+		if (isEmpty || (description.lightProbes === undefined && !description.objects.some((object) => object.receivesLightmap !== false))) {
+			this.#toast(readViewerText(isEmpty ? "lightBakeEmpty" : "lightBakeNoReceiver"), { isError: true, key: "lightBake" });
+			return;
+		}
+		const fileNameList = LightBakeJob.readFileNames(description);
+		const missingList = fileNameList.filter((name) => document.getFileBytes(name) === null);
+		if (missingList.length > 0) {
+			this.#toast(readViewerText("lightBakeFileMissing", [missingList.join(", ")]), { isError: true, key: "lightBake" });
+			return;
+		}
+		const startTime = System.performance.now();
+		const lightBake = new LightBakeJob(sceneText, new System.Map(fileNameList.map((name) => [name, document.getFileBytes(name)])), () => this.#showBakeProgress());
+		this.#lightBake = lightBake;
+		this.#showBakeProgress();
+		let result = null;
+		try {
+			result = await lightBake.run();
+		}
+		catch (error) {
+			const { fileName } = error;
+			this.#toast(error instanceof LightBakeError && fileName !== "" ? readViewerText("lightBakeFileFailed", [fileName]) : readViewerText("lightBakeFailed"), { isError: true, key: "lightBake" });
+			System.console.warn(error);
+		}
+		finally {
+			this.#lightBake = null;
+			this.#showBakeProgress();
+			this.#dirtySet.add("state");
+		}
+		if (result === null) {
+			return;
+		}
+		// 끌거나 붓질하는 중이면 손을 뗀 뒤에 건다.
+		while (this.#viewport.isBusy() || document.isInteracting() || document.isTerrainStroking() || document.isFoliageStroking() || document.isFrozen()) {
+			await new System.Promise((resolve) => System.requestAnimationFrame(resolve));
+		}
+		if (document.getScene() !== scene) {
+			return; // 그 사이에 다른 씬을 열었다.
+		}
+		const seconds = (System.performance.now() - startTime) / 1000;
+		const isStale = !scene.isReady() || !scene.isStreamed() || scene.createLightBakeScene().toJsonText() !== sceneText;
+		this.#applyLightmap("bakeLightmap", result.fileList.map(({ name, bytes }) => ({ path: `baked/${name}`, bytes: bytes })));
+		const warningName = isStale ? "lightmapBakedStale" : result.hasOverlap ? "lightmapBakedOverlap" : null;
+		this.#toast(warningName !== null ? readViewerText(warningName) : readViewerText("lightmapBaked", [result.lightmapCount, result.probeCount, seconds.toFixed(1)]), { key: "lightBake" });
+	}
+
+	//==============================================================================
+	// 라이트맵 굽기 자료 내려받기. (명령줄 도구 tools/lightbaker.mjs 로 구울 때, 안의 파일은 씬 파일에서 본 자리)
 	//==============================================================================
 	async #saveLightBake() {
 		const document = this.#document;
@@ -1548,14 +1621,18 @@ class SceneViewer {
 			return;
 		}
 		const fileList = await System.Promise.all(chosenList.map(async ({ file }) => ({ path: `baked/${file.name}`, bytes: new System.Uint8Array(await file.arrayBuffer()) })));
-		const hasFile = (name) => fileList.some((entry) => entry.path === `baked/${name}`);
-		if (!hasFile("lightmap.json")) {
+		if (!fileList.some((entry) => entry.path === "baked/lightmap.json")) {
 			this.#toast(readViewerText("lightmapFileMissing"), { isError: true, key: "lightBake" });
 			return;
 		}
-		const { lightProbes, ...rest } = this.#document.getData();
-		this.#document.change("loadLightmap", { ...rest, lightmap: "baked/lightmap.json", ...(hasFile("lightprobes.json") ? { lightProbes: "baked/lightprobes.json" } : {}) }, { fileList: fileList });
+		this.#applyLightmap("loadLightmap", fileList);
 		this.#toast(readViewerText("lightmapLoaded"), { key: "lightBake" });
+	}
+
+	#applyLightmap(label, fileList) {
+		const { lightProbes, ...rest } = this.#document.getData();
+		const hasProbes = fileList.some((entry) => entry.path === "baked/lightprobes.json");
+		this.#document.change(label, { ...rest, lightmap: "baked/lightmap.json", ...(hasProbes ? { lightProbes: "baked/lightprobes.json" } : {}) }, { fileList: fileList });
 	}
 
 	#nudge([x, y], isVertical) {
@@ -1618,6 +1695,9 @@ class SceneViewer {
 		const isOpened = dirtySet.has("open");
 		if (isOpened) {
 			this.#walkMode.stop();
+			if (this.#lightBake !== null) {
+				this.#lightBake.cancel();
+			}
 		}
 		if (["open", "data", "model", "files"].some((reason) => dirtySet.has(reason))) {
 			this.#collisionView.markChanged();

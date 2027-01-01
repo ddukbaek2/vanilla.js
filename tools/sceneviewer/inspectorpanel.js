@@ -1926,11 +1926,12 @@ export class InspectorPanel {
 	}
 
 	//==============================================================================
-	// 라이트맵 굽기. (굽는 설정, 굽기 자료 저장과 구운 것 불러오기)
+	// 라이트맵 굽기. (굽기, 굽는 설정, 명령줄로 구울 때의 굽기 자료 저장과 구운 것 불러오기)
 	//==============================================================================
 	#buildLightBakingRows(parent) {
 		const hasLightmap = () => typeof this.#document.getData().lightmap === "string";
 		this.#addInfo(parent, "lightmapFile", () => hasLightmap() ? this.#document.getData().lightmap : readViewerText("lightmapNone"));
+		this.#addButtons(parent, [{ icon: "light", text: readViewerText("bakeLightmap"), click: () => this.#handlers.execute("bakeLightmap") }]);
 		this.#addButtons(parent, [{ icon: "download", text: readViewerText("saveLightBake"), click: () => this.#handlers.execute("saveLightBake") }]);
 		this.#addButtons(parent, [{ icon: "folder", text: readViewerText("loadLightmap"), click: () => this.#handlers.execute("loadLightmap") }]);
 		this.#addButtons(parent, [{ icon: "trash", text: readViewerText("removeLightmap"), click: () => this.#handlers.execute("removeLightmap") }], hasLightmap);

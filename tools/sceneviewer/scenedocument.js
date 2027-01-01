@@ -6,7 +6,7 @@ import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { Scene3D } from "../../src/graphics3d/scene3d.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { isSameSceneValue, joinScenePath, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
-import { mapFoliageLevels, readDifference, readFileTable, readList, readPrefabBytes, readSceneText, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
+import { mapFoliageLevels, readDifference, readFileTable, readLightmapFileNames, readList, readPrefabBytes, readSceneText, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
 
@@ -60,6 +60,7 @@ export class SceneDocument {
 	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
 	/** @private @type { Set<string> } */ #madeFileSet; // 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
 	/** @private @type { WeakMap<Uint8Array, object> } */ #prefabCache; // 바이트 → { path, prefab }.
+	/** @private @type { WeakMap<Uint8Array, Array<string>> } */ #lightmapNameCache; // lightmap.json 의 바이트 → 곁의 파일 이름들.
 	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey, fileList, terrainEdit, foliageEditList }.
 	/** @private @type { number } */ #historyIndex;
 	/** @private @type { number } */ #savedIndex; // 저장한 때의 자리. (그 자리로 돌아올 수 없으면 -1)
@@ -102,6 +103,7 @@ export class SceneDocument {
 		this.#linkedFileSet = new System.Set();
 		this.#madeFileSet = new System.Set();
 		this.#prefabCache = new System.WeakMap();
+		this.#lightmapNameCache = new System.WeakMap();
 		this.#history = [];
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
@@ -168,6 +170,18 @@ export class SceneDocument {
 			pathList.forEach((path) => readPathSet.add(path));
 			await System.Promise.all(pathList.map(readFile));
 		}
+		// 라이트맵은 지금 품질이 쓰지 않는 그림까지 담아야 다른 자리에 저장해도 빠지지 않는다. (없으면 엔진이 쓸 때 알린다)
+		await System.Promise.all(this.#readLightmapPathList(data, fileTable).filter((path) => !fileTable.has(path)).map(async (path) => {
+			try {
+				const bytes = await source.readFile(path);
+				if (bytes !== null) {
+					fileTable.set(path, bytes);
+				}
+			}
+			catch (error) {
+				return;
+			}
+		}));
 		if (serial !== this.#openSerial) {
 			return false;
 		}
@@ -295,10 +309,28 @@ export class SceneDocument {
 	}
 
 	//==============================================================================
-	// 프리팹 안의 것까지 씬이 쓰는 파일. (경로 → 갈래)
+	// 프리팹 안의 것과 구운 라이트맵의 그림과 모형까지 씬이 쓰는 파일. (경로 → 갈래)
 	//==============================================================================
 	readFileTable() {
-		return readWholeFileTable(this.#data, this.readPrefab);
+		const usedTable = readWholeFileTable(this.#data, this.readPrefab);
+		for (const path of this.#readLightmapPathList(this.#data, this.#fileTable)) {
+			if (!usedTable.has(path)) {
+				usedTable.set(path, "data");
+			}
+		}
+		return usedTable;
+	}
+
+	#readLightmapPathList(data, fileTable) {
+		const bakePath = typeof data.lightmap === "string" ? joinScenePath("", data.lightmap) : "";
+		const bytes = fileTable.get(bakePath);
+		if (bytes === undefined) {
+			return [];
+		}
+		if (!this.#lightmapNameCache.has(bytes)) {
+			this.#lightmapNameCache.set(bytes, readLightmapFileNames(bytes));
+		}
+		return this.#lightmapNameCache.get(bytes).map((name) => joinScenePath(bakePath.slice(0, bakePath.lastIndexOf("/") + 1), name));
 	}
 
 	//==============================================================================
