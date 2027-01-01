@@ -1,9 +1,10 @@
 //==============================================================================
-// 원본 시험 모두 돌리기. (node tests/run.mjs [--node-only] [거를 글 ...])
+// 원본 시험 모두 돌리기. (node tests/run.mjs [--node-only] [--shard=1/4] [거를 글 ...])
 // - tests/ 아래의 *.test.mjs 를 모두 찾아 node 로 따로 돌린다. (testdata 폴더는 보지 않는다)
 // - 이름에 chrome 이 들었거나 글에 puppeteer-core 를 부르는 시험은 헤드리스 크롬 시험이다. puppeteer-core 가 NODE_PATH 에 있어야 한다. (NODE_PATH=$(npm root -g))
 //   크롬 시험은 한 번에 하나씩, node 시험은 코어 수만큼 같이 돌린다.
 // - --node-only 면 크롬 시험을 돌리지 않고 건너뛴 것을 찍는다. 거를 글을 주면 경로에 그 글이 든 시험만 돌린다.
+// - --shard=<차례>/<수> 면 시험을 그 수로 나눈 것 가운데 하나만 돌린다. (기계 여럿에 나눠 돌릴 때, 차례는 1 부터)
 // - 하나라도 실패하면 1 로 끝난다. 시험이 찍은 "두 엔진 차이(건너뜀)" 줄은 끝에 모아 다시 찍는다.
 //==============================================================================
 import { spawn } from "node:child_process";
@@ -15,6 +16,10 @@ import url from "node:url";
 const testsPath = path.dirname(url.fileURLToPath(import.meta.url));
 const argumentList = process.argv.slice(2);
 const isNodeOnly = argumentList.includes("--node-only");
+const [shardNumber, shardCount] = (argumentList.find((argument) => argument.startsWith("--shard=")) ?? "--shard=1/1").slice(8).split("/").map(Number);
+if (!(Number.isInteger(shardNumber) && Number.isInteger(shardCount) && shardNumber >= 1 && shardNumber <= shardCount)) {
+	throw new Error("--shard 는 1/4 처럼 준다.");
+}
 const filterTextList = argumentList.filter((argument) => !argument.startsWith("--"));
 
 //==============================================================================
@@ -91,7 +96,7 @@ function printResult(result) {
 
 const allTestFileList = findTestFileList(testsPath).filter((testFilePath) => {
 	return filterTextList.length === 0 || filterTextList.some((filterText) => getRelativePath(testFilePath).includes(filterText));
-});
+}).filter((testFilePath, index) => index % shardCount === shardNumber - 1);
 const chromeTestFileList = allTestFileList.filter((testFilePath) => path.basename(testFilePath).includes("chrome") || fs.readFileSync(testFilePath, "utf8").includes("puppeteer-core"));
 const nodeTestFileList = allTestFileList.filter((testFilePath) => !chromeTestFileList.includes(testFilePath));
 const parallelCount = Math.max(1, Math.min(nodeTestFileList.length, os.availableParallelism ? os.availableParallelism() : os.cpus().length));

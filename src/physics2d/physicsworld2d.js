@@ -18,7 +18,7 @@ import { computeDistance } from "./distance2d.js";
 import { QueryWork2D, BodySweep2D, rayCastShape, castShapeOnShape, isShapeOverlapped, computeShapePenetration, computeShapeImpact } from "./query2d.js";
 import { StepContext2D, SolverBody2D, OneWayState2D, Contact2D, prepareContact, warmStartContact, solveContact, applyContactRestitution, integrateRotation } from "./solver2d.js";
 import { makeSoftness } from "../base/softness.js";
-import { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, JointData2D, Joint2D, computeRelativeAngle, prepareJoint, setJointLimits, warmStartJoint, solveJoint } from "./joint2d.js";
+import { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, MotorJointDefinition2D, MouseJointDefinition2D, JointData2D, Joint2D, computeRelativeAngle, prepareJoint, setJointLimits, warmStartJoint, solveJoint } from "./joint2d.js";
 
 
 //==============================================================================
@@ -424,7 +424,7 @@ class WorldState2D extends Object {
 
 //==============================================================================
 // 2D 물리 월드.
-// - 강체(정적, 운동학, 동적), 모양(원, 캡슐, 선분, 볼록 다각형, 사슬), 이음매(거리, 경첩, 미닫이, 고정, 바퀴)를 들고 걸음을 돌린다.
+// - 강체(정적, 운동학, 동적), 모양(원, 캡슐, 선분, 볼록 다각형, 사슬), 이음매(거리, 경첩, 미닫이, 고정, 바퀴, 모터, 마우스)를 들고 걸음을 돌린다.
 //   기능은 Box2D 3(Erin Catto)와 유니티 2D 물리(Rigidbody2D, Collider2D)를 기준으로 했다.
 // - 넓은 단계는 동적 AABB 나무(DynamicTree2D), 좁은 단계는 분리축과 변 자르기, 풀이기는 부드러운 걸음(하위 걸음, 웜 스타트, 부드러운 구속, 이완, 반발),
 //   붙어 있는 몸끼리 섬으로 묶어 가만히 있으면 섬째 재운다.
@@ -434,7 +434,7 @@ class WorldState2D extends Object {
 // - 좌표는 엔진 2D 화면과 같다. x 는 오른쪽, y 는 아래로 크고, 각도는 라디안이며 양수가 화면에서 시계 방향이다. (3D 물리는 y 가 위다)
 //   길이 단위는 WorldDefinition2D.lengthUnitsPerMeter 로 정한다. 화소로 쓰면 1 미터를 몇 화소로 볼지 준다. (50 ~ 100 이 흔하다)
 // - 빠른 몸은 지나온 길을 되짚어 정적 모양을 뚫지 않게 하고, BodyDefinition2D.isBullet 이면 움직이는 몸도 뚫지 않는다.
-// - 아직 없는 것: 모터 이음매와 마우스 이음매, 몸 종류 바꾸기, 여러 스레드.
+// - 아직 없는 것: 여러 스레드.
 //==============================================================================
 /**
  * @example <caption>상자를 떨어뜨려 땅에 쌓기</caption>
@@ -684,6 +684,85 @@ export class PhysicsWorld2D extends Object {
 		state.bodyList[index] = null;
 		state.bodyGenerationList[index] += 1;
 		state.bodyFreeList.push(index);
+	}
+
+	//==============================================================================
+	// 몸 종류 바꾸기. (부서져 떨어지는 문, 손에 들었다 놓는 물건, 멈춰 세운 상자)
+	//==============================================================================
+	/**
+	 * 만든 뒤에 몸의 종류를 바꾼다. 모양, 이음매, 아이디, 자리는 그대로다.
+	 * - 질량을 바로 다시 셈하고, 닿아 있거나 이음매로 이은 몸을 깨운다.
+	 * - 정적 몸이 되면 속도와 힘이 0 이 된다. 다른 종류가 되면 깨어나고, 움직이던 속도를 이어 간다.
+	 * - 새 종류로는 부딪히지 않는 짝의 닿음은 끝난다. (끝 사건을 낸다)
+	 * @param { BodyId2D } bodyId 몸 아이디.
+	 * @param { number } type BodyType2D 값.
+	 * @returns { boolean } 그 종류가 되었으면 참. (이미 그 종류여도 참, 몸이 없거나 될 수 없는 종류면 거짓)
+	 * @example
+	 * import { BodyDefinition2D, BodyType2D, Polygon2D, PhysicsWorld2D, ShapeDefinition2D, WorldDefinition2D } from "./vanilla.js";
+	 *
+	 * const world = new PhysicsWorld2D(new WorldDefinition2D());
+	 * const crateId = world.createBody(new BodyDefinition2D());
+	 * world.createShape(crateId, new ShapeDefinition2D(), Polygon2D.makeBox(0.5, 0.5));
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y); // 0
+	 * world.setBodyType(crateId, BodyType2D.dynamic);
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y !== 0); // true
+	 */
+	setBodyType(bodyId, type) {
+		const state = this.getState();
+		const index = this.resolveBodyIndex(bodyId);
+		if (index < 0 || (type !== BodyType2D.static && type !== BodyType2D.kinematic && type !== BodyType2D.dynamic)) {
+			return false;
+		}
+		const data = state.bodyDataList[index];
+		if (data.type === type) {
+			return true;
+		}
+		// 기대거나 디디던 몸은 잠들어 있어도 다시 셈해야 한다.
+		for (const contact of state.contactList) {
+			if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === index || contact.bodyIndexB === index)) {
+				this.wakeBodyIndex(contact.bodyIndexA);
+				this.wakeBodyIndex(contact.bodyIndexB);
+			}
+		}
+		for (const jointIndex of data.jointIndexList) {
+			const jointData = state.jointDataList[jointIndex];
+			this.wakeBodyIndex(jointData.bodyIndexA);
+			this.wakeBodyIndex(jointData.bodyIndexB);
+		}
+		data.type = type;
+		data.isAwake = type !== BodyType2D.static;
+		data.sleepTime = 0;
+		if (type === BodyType2D.static) {
+			data.linearVelocityX = 0;
+			data.linearVelocityY = 0;
+			data.angularVelocity = 0;
+		}
+		if (type !== BodyType2D.dynamic) {
+			data.forceX = 0;
+			data.forceY = 0;
+			data.torque = 0;
+		}
+		const [oldCenterX, oldCenterY] = [data.centerX, data.centerY];
+		this.updateBodyMass(index);
+		if (type !== BodyType2D.dynamic) {
+			// 질량 중심이 원점으로 돌아왔으니 원점의 속도가 그대로이게 고친다. (동적 몸은 updateBodyMass 가 고친다)
+			data.linearVelocityX += -data.angularVelocity * (data.centerY - oldCenterY);
+			data.linearVelocityY += data.angularVelocity * (data.centerX - oldCenterX);
+		}
+		applyMotionLocks(data);
+		for (let contactIndex = 0; contactIndex < state.contactList.length; ++contactIndex) {
+			const contact = state.contactList[contactIndex];
+			if (contact.isAlive && (contact.bodyIndexA === index || contact.bodyIndexB === index) && !this.shouldShapesCollide(contact.shapeIndexA, contact.shapeIndexB)) {
+				this.destroyContact(contactIndex);
+			}
+		}
+		// 상자의 여유가 종류마다 다르고, 새로 부딪히게 된 짝을 찾아야 한다.
+		for (const shapeId of data.shapeIdList) {
+			this.synchronizeProxy(shapeId.getIndex(), true);
+		}
+		return true;
 	}
 
 	//==============================================================================
@@ -1089,13 +1168,14 @@ export class PhysicsWorld2D extends Object {
 	 * @private
 	 * @param { number } type
 	 * @param { object } definition
+	 * @param { Vector2 } localAnchorA 첫 몸 기준 닻. (마우스 이음매는 정의에 없다)
 	 * @returns { JointData2D | null }
 	 */
-	createJointInternal(type, definition) {
+	createJointInternal(type, definition, localAnchorA = definition.localAnchorA) {
 		const state = this.getState();
 		const bodyIndexA = this.resolveBodyIndex(definition.bodyIdA);
 		const bodyIndexB = this.resolveBodyIndex(definition.bodyIdB);
-		if (bodyIndexA < 0 || bodyIndexB < 0 || bodyIndexA === bodyIndexB || !isUsableVector2D(definition.localAnchorA) || !isUsableVector2D(definition.localAnchorB)) {
+		if (bodyIndexA < 0 || bodyIndexB < 0 || bodyIndexA === bodyIndexB || !isUsableVector2D(localAnchorA) || !isUsableVector2D(definition.localAnchorB)) {
 			return null;
 		}
 		let index = state.jointDataList.length;
@@ -1115,8 +1195,8 @@ export class PhysicsWorld2D extends Object {
 		data.bodyIndexB = bodyIndexB;
 		data.bodyIdA = state.bodyDataList[bodyIndexA].id;
 		data.bodyIdB = state.bodyDataList[bodyIndexB].id;
-		data.localAnchorAX = definition.localAnchorA.x;
-		data.localAnchorAY = definition.localAnchorA.y;
+		data.localAnchorAX = localAnchorA.x;
+		data.localAnchorAY = localAnchorA.y;
 		data.localAnchorBX = definition.localAnchorB.x;
 		data.localAnchorBY = definition.localAnchorB.y;
 		data.collideConnected = definition.collideConnected;
@@ -1282,6 +1362,56 @@ export class PhysicsWorld2D extends Object {
 		data.motorSpeed = chooseUsableNumber(definition.motorSpeed, 0);
 		data.enableLimit = definition.enableLimit;
 		setJointLimits(data, definition.lowerTranslation, definition.upperTranslation);
+		return data.id;
+	}
+
+	//==============================================================================
+	// 모터 이음매 만들기.
+	//==============================================================================
+	/**
+	 * @param { MotorJointDefinition2D } definition 모터 이음매 정의.
+	 * @returns { JointId2D | null } 새 이음매 아이디. (몸이 없으면 null)
+	 */
+	createMotorJoint(definition) {
+		const data = this.createJointInternal(JointType2D.motor, definition);
+		if (data === null) {
+			return null;
+		}
+		data.referenceAngle = PhysicsMath2D.unwindAngle(chooseUsableNumber(definition.referenceAngle, 0));
+		data.motorVelocityX = chooseUsableNumber(definition.linearVelocity.x, 0);
+		data.motorVelocityY = chooseUsableNumber(definition.linearVelocity.y, 0);
+		data.maxMotorForce = System.Math.max(0, chooseNumber(definition.maxMotorForce, 0));
+		data.motorSpeed = chooseUsableNumber(definition.motorSpeed, 0);
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(definition.maxMotorTorque, 0));
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(definition.linearHertz, 0));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(definition.linearDampingRatio, 0));
+		data.maxSpringForce = System.Math.max(0, chooseNumber(definition.maxSpringForce, 0));
+		data.angularHertz = System.Math.max(0, chooseUsableNumber(definition.angularHertz, 0));
+		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(definition.angularDampingRatio, 0));
+		data.maxSpringTorque = System.Math.max(0, chooseNumber(definition.maxSpringTorque, 0));
+		return data.id;
+	}
+
+	//==============================================================================
+	// 마우스 이음매 만들기.
+	//==============================================================================
+	/**
+	 * @param { MouseJointDefinition2D } definition 마우스 이음매 정의.
+	 * @returns { JointId2D | null } 새 이음매 아이디. (몸이 없으면 null)
+	 */
+	createMouseJoint(definition) {
+		if (!isUsableVector2D(definition.target)) {
+			return null;
+		}
+		const data = this.createJointInternal(JointType2D.mouse, definition, Vector2.zero());
+		if (data === null) {
+			return null;
+		}
+		data.targetX = definition.target.x;
+		data.targetY = definition.target.y;
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(definition.hertz, 0));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(definition.dampingRatio, 0));
+		data.maxSpringForce = System.Math.max(0, chooseNumber(definition.maxForce, 0));
 		return data.id;
 	}
 

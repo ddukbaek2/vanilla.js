@@ -5,8 +5,8 @@ const System = globalThis;
 import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { Scene3D } from "../../src/graphics3d/scene3d.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
-import { isSameSceneValue, joinScenePath, parseSceneText, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
-import { mapFoliageLevels, readDifference, readFileTable, readList, readPrefabBytes, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
+import { isSameSceneValue, joinScenePath, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { mapFoliageLevels, readDifference, readFileTable, readLightmapFileNames, readList, readPrefabBytes, readSceneText, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
 
@@ -56,9 +56,11 @@ export class SceneDocument {
 	/** @private @type { object | null } */ #source; // { key, name, readFile }.
 	/** @private @type { Map<string, Uint8Array> } */ #fileTable; // 경로 → 바이트.
 	/** @private @type { Set<string> } */ #missingFileSet;
+	/** @private @type { Array<string> } */ #unreadSectionList;
 	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
 	/** @private @type { Set<string> } */ #madeFileSet; // 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
 	/** @private @type { WeakMap<Uint8Array, object> } */ #prefabCache; // 바이트 → { path, prefab }.
+	/** @private @type { WeakMap<Uint8Array, Array<string>> } */ #lightmapNameCache; // lightmap.json 의 바이트 → 곁의 파일 이름들.
 	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey, fileList, terrainEdit, foliageEditList }.
 	/** @private @type { number } */ #historyIndex;
 	/** @private @type { number } */ #savedIndex; // 저장한 때의 자리. (그 자리로 돌아올 수 없으면 -1)
@@ -72,6 +74,7 @@ export class SceneDocument {
 	/** @private @type { object | null } */ #terrainStroke; // 누르고 있는 붓질. ({ label, path, data, kind, snapshot, region, foliageTable })
 	/** @private @type { object | null } */ #foliageStroke; // 심고 지우는 붓질. ({ label, name, data, changeStack, typeStep })
 	/** @private @type { Map<string, Uint8Array> } */ #engineBytesTable; // 엔진이 그 경로에서 읽었을 바이트. (다른 바이트로 바꿀 때만 새 파일이라고 알린다)
+	/** @private @type { Set<string> } */ #staleSectionSet; // 경로는 그대로인데 파일이 바뀌어 엔진이 다시 읽어야 하는 구역. (다시 구운 라이트맵과 프로브)
 	/** @private @type { Array<string> } */ #selection; // 고른 것의 번호표. ("object:이름", 마지막이 기준)
 	/** @private @type { string } */ #viewMode;
 	/** @private @type { WeakMap<object, object> } */ #projectionCache;
@@ -96,9 +99,11 @@ export class SceneDocument {
 		this.#source = null;
 		this.#fileTable = new System.Map();
 		this.#missingFileSet = new System.Set();
+		this.#unreadSectionList = [];
 		this.#linkedFileSet = new System.Set();
 		this.#madeFileSet = new System.Set();
 		this.#prefabCache = new System.WeakMap();
+		this.#lightmapNameCache = new System.WeakMap();
 		this.#history = [];
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
@@ -111,6 +116,7 @@ export class SceneDocument {
 		this.#terrainStroke = null;
 		this.#foliageStroke = null;
 		this.#engineBytesTable = new System.Map();
+		this.#staleSectionSet = new System.Set();
 		this.#bundledFileSet = new System.Set();
 		this.#selection = [];
 		this.#viewMode = ViewMode.shaded;
@@ -134,7 +140,7 @@ export class SceneDocument {
 	async open(source, isStrict = false, isSameScene = false) {
 		this.#openSerial += 1;
 		const serial = this.#openSerial;
-		const data = parseSceneText(source.jsonText);
+		const data = readSceneText(source.jsonText);
 		const missingFileSet = new System.Set();
 		if (isSameScene) {
 			this.#editedFileTable.forEach((entry, path) => this.getFileBytes(path)); // 붓으로 고친 것을 바이트로 남긴다.
@@ -164,6 +170,18 @@ export class SceneDocument {
 			pathList.forEach((path) => readPathSet.add(path));
 			await System.Promise.all(pathList.map(readFile));
 		}
+		// 라이트맵은 지금 품질이 쓰지 않는 그림까지 담아야 다른 자리에 저장해도 빠지지 않는다. (없으면 엔진이 쓸 때 알린다)
+		await System.Promise.all(this.#readLightmapPathList(data, fileTable).filter((path) => !fileTable.has(path)).map(async (path) => {
+			try {
+				const bytes = await source.readFile(path);
+				if (bytes !== null) {
+					fileTable.set(path, bytes);
+				}
+			}
+			catch (error) {
+				return;
+			}
+		}));
 		if (serial !== this.#openSerial) {
 			return false;
 		}
@@ -189,6 +207,18 @@ export class SceneDocument {
 			scene.destroy();
 			return false;
 		}
+		// 도구에서는 멀리 있는 구역까지 모두 읽어 둔다. (고르고 고치고 굽는다)
+		scene.setStreamingEnabled(false);
+		await scene.waitUntilStreamed();
+		if (serial !== this.#openSerial) {
+			scene.destroy();
+			return false;
+		}
+		const unreadSectionList = readList(projectedData, "objects").map((object) => object.name).filter((name) => !scene.findObject(name).isStreamedIn());
+		if (isStrict && unreadSectionList.length > 0) {
+			scene.destroy();
+			throw new System.Error(unreadSectionList.join(", "));
+		}
 		const previousScene = this.#scene;
 		this.#scene = scene;
 		if (previousScene !== null) {
@@ -200,6 +230,7 @@ export class SceneDocument {
 		this.#appliedData = projectedData;
 		this.#fileTable = fileTable;
 		this.#missingFileSet = missingFileSet;
+		this.#unreadSectionList = unreadSectionList;
 		this.#linkedFileSet = linkedFileSet;
 		this.#madeFileSet = new System.Set();
 		this.#projectionCache = new System.WeakMap();
@@ -213,6 +244,7 @@ export class SceneDocument {
 		this.#terrainStroke = null;
 		this.#foliageStroke = null;
 		this.#engineBytesTable = new System.Map();
+		this.#staleSectionSet = new System.Set();
 		this.#bundledFileSet = new System.Set();
 		this.#selection = [];
 		this.#layout.setData(data);
@@ -249,6 +281,10 @@ export class SceneDocument {
 		return System.Array.from(this.#missingFileSet);
 	}
 
+	getUnreadSectionList() {
+		return this.#unreadSectionList; // 연 때에 안쪽을 읽지 못한 나눠 읽기의 물체.
+	}
+
 	getLinkedFileList() {
 		return System.Array.from(this.#linkedFileSet);
 	}
@@ -273,10 +309,28 @@ export class SceneDocument {
 	}
 
 	//==============================================================================
-	// 프리팹 안의 것까지 씬이 쓰는 파일. (경로 → 갈래)
+	// 프리팹 안의 것과 구운 라이트맵의 그림과 모형까지 씬이 쓰는 파일. (경로 → 갈래)
 	//==============================================================================
 	readFileTable() {
-		return readWholeFileTable(this.#data, this.readPrefab);
+		const usedTable = readWholeFileTable(this.#data, this.readPrefab);
+		for (const path of this.#readLightmapPathList(this.#data, this.#fileTable)) {
+			if (!usedTable.has(path)) {
+				usedTable.set(path, "data");
+			}
+		}
+		return usedTable;
+	}
+
+	#readLightmapPathList(data, fileTable) {
+		const bakePath = typeof data.lightmap === "string" ? joinScenePath("", data.lightmap) : "";
+		const bytes = fileTable.get(bakePath);
+		if (bytes === undefined) {
+			return [];
+		}
+		if (!this.#lightmapNameCache.has(bytes)) {
+			this.#lightmapNameCache.set(bytes, readLightmapFileNames(bytes));
+		}
+		return this.#lightmapNameCache.get(bytes).map((name) => joinScenePath(bakePath.slice(0, bakePath.lastIndexOf("/") + 1), name));
 	}
 
 	//==============================================================================
@@ -1184,6 +1238,8 @@ export class SceneDocument {
 	// 되돌리기에 든 파일 쓰기. (null 이면 지운다)
 	//==============================================================================
 	#writeFiles(entryList) {
+		const readFolder = (path) => path.slice(0, path.lastIndexOf("/") + 1);
+		const changedFolderSet = new System.Set(entryList.filter(([path, bytes]) => this.#fileTable.get(path) !== bytes).map(([path]) => readFolder(path)));
 		for (const [path, bytes] of entryList) {
 			if (PREFAB_FILE_PATTERN.test(path)) {
 				this.#writePrefabFile(path, bytes);
@@ -1199,6 +1255,13 @@ export class SceneDocument {
 				this.#madeFileSet.delete(path);
 			}
 			this.#changedEvent("files");
+		}
+		// 모두 쓴 뒤에 한 번만 다시 읽힌다. (부르는 쪽이 이어서 문서를 옮긴다)
+		for (const section of [SceneSection3D.lightmap, SceneSection3D.lightProbes]) {
+			const file = this.#appliedData[section];
+			if (typeof file === "string" && changedFolderSet.has(readFolder(file))) {
+				this.#staleSectionSet.add(section);
+			}
 		}
 	}
 
@@ -1416,7 +1479,7 @@ export class SceneDocument {
 		}
 		const from = this.#appliedData;
 		const to = this.#projectData(this.#data, this.#missingFileSet, this.#fileTable, this.#projectionCache);
-		if (from === to) {
+		if (from === to && this.#staleSectionSet.size === 0) {
 			return;
 		}
 		this.#appliedData = to;
@@ -1454,8 +1517,18 @@ export class SceneDocument {
 				scene.setNavigationSettings(to.navigation);
 			}
 		}
+		if (from.lightBaking !== to.lightBaking) {
+			scene.setLightBakingSettings(null);
+			if (to.lightBaking !== undefined && to.lightBaking !== null) {
+				scene.setLightBakingSettings(to.lightBaking);
+			}
+		}
 		for (const section of sectionList) {
+			const isStale = this.#staleSectionSet.delete(section);
 			if (from[section] === to[section]) {
+				if (isStale && typeof to[section] === "string") {
+					promiseList.push(scene.setSettings(section, to[section]));
+				}
 				continue;
 			}
 			if (to[section] === undefined || to[section] === null) {
@@ -1771,7 +1844,7 @@ function readRenamedTable(from, to, listName) {
 	}
 	const [fromNameSet, toNameSet] = [fromList, toList].map((list) => new System.Set(list.map((item) => item.name)));
 	for (const [item, toItem] of pairList) {
-		const isSame = System.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName"].includes(name));
+		const isSame = System.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName", "lightmapNames"].includes(name));
 		if (isSame && !toNameSet.has(item.name) && !fromNameSet.has(toItem.name)) {
 			renamedTable.set(item.name, toItem.name);
 		}
@@ -1825,7 +1898,7 @@ function composeUnlitPath(path) {
 }
 
 function createUnlitPrefab(bytes) {
-	const data = parseSceneText(new System.TextDecoder().decode(bytes));
+	const data = readSceneText(new System.TextDecoder().decode(bytes));
 	const unlitData = { ...data, objects: readList(data, "objects").map(createUnlitObject), materials: [...readList(data, "materials").map(createUnlitMaterial), FOLLOWED_UNLIT_MATERIAL] };
 	return new System.TextEncoder().encode(writeSceneText(unlitData));
 }

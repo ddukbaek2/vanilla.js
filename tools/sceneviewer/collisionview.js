@@ -24,6 +24,7 @@ const COLLIDER_COLOR = [0.42, 0.95, 0.55, 0.85];
 const SELECTED_COLLIDER_COLOR = [1, 0.82, 0.36, 1];
 const SENSOR_COLOR = [0.36, 0.86, 1, 0.85];
 const VOLUME_COLOR = [1, 0.5, 0.86, 0.95];
+const STREAMING_COLOR = [0.45, 0.8, 1, 0.95];
 const NAVIGATION_FILL_COLOR = [0.16, 0.52, 1, 0.3];
 const NAVIGATION_EDGE_COLOR = [0.5, 0.78, 1, 0.45];
 const NAVIGATION_WALL_COLOR = [0.86, 0.95, 1, 0.95];
@@ -245,6 +246,13 @@ export class CollisionView {
 				}
 			}
 		}
+		// 고른 구역의 나눠 읽는 상자.
+		for (const object of readList(this.#document.getData(), "objects")) {
+			if (selectedNameSet.has(object.name) && object.streaming !== undefined && object.streaming.size !== undefined) {
+				const { center, size } = object.streaming;
+				itemList.push({ positions: createBoxLines(center !== undefined ? center : [0, 0, 0], size.map((length) => length * 0.5)), matrix: this.#document.getLayout().getWorldMatrix(object.name), color: STREAMING_COLOR, isFilled: false });
+			}
+		}
 		if (this.#isNavigationShown && this.readMesh() !== null) {
 			if (this.#meshItemList === null) {
 				this.#meshItemList = createMeshItems(this.#mesh);
@@ -257,9 +265,7 @@ export class CollisionView {
 	#readVolumeLines(volume) {
 		let positions = volume.lines; // 구역은 읽을 때마다 새로 만들어져 여기에 쥐어도 묵지 않는다.
 		if (positions === undefined) {
-			const { center, halfExtents } = volume.recipe;
-			const corners = System.Array.from({ length: 8 }, (item, corner) => [0, 1, 2].map((axis) => center[axis] + ((corner >> axis) & 1 ? 1 : -1) * halfExtents[axis]));
-			positions = new System.Float32Array([[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]].flatMap(([first, second]) => [...corners[first], ...corners[second]]));
+			positions = createBoxLines(volume.recipe.center, volume.recipe.halfExtents);
 			volume.lines = positions;
 		}
 		return positions;
@@ -429,6 +435,14 @@ export function composeLinePositions(lineList) {
 	const positions = new System.Float32Array(lineList.length * 6);
 	lineList.forEach(({ start, end }, index) => positions.set([start.x, start.y, start.z, end.x, end.y, end.z], index * 6));
 	return positions;
+}
+
+//==============================================================================
+// 상자의 모서리 선.
+//==============================================================================
+function createBoxLines(center, halfExtents) {
+	const corners = System.Array.from({ length: 8 }, (item, corner) => [0, 1, 2].map((axis) => center[axis] + ((corner >> axis) & 1 ? 1 : -1) * halfExtents[axis]));
+	return new System.Float32Array([[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]].flatMap(([first, second]) => [...corners[first], ...corners[second]]));
 }
 
 //==============================================================================

@@ -277,7 +277,7 @@ export { ShapeType2D, Circle2D, Capsule2D, Segment2D, Polygon2D, PHYSICS2D_MAXIM
 export { BodyId2D, ShapeId2D, JointId2D } from "./src/physics2d/physicsid2d.js";
 export { BodyType2D, MotionLock2D, BodyDefinition2D, Body2D } from "./src/physics2d/body2d.js";
 export { CollisionFilter2D, QueryFilter2D, ShapeDefinition2D, ChainDefinition2D, Shape2D } from "./src/physics2d/shape2d.js";
-export { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, Joint2D } from "./src/physics2d/joint2d.js";
+export { JointType2D, DistanceJointDefinition2D, HingeJointDefinition2D, SliderJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, MotorJointDefinition2D, MouseJointDefinition2D, Joint2D } from "./src/physics2d/joint2d.js";
 export { WorldDefinition2D, ContactEvent2D, ContactHitEvent2D, SensorEvent2D, RayResult2D, ShapeCastResult2D, ClosestPointResult2D, PhysicsWorld2D } from "./src/physics2d/physicsworld2d.js";
 export { PhysicsDebugDraw2D } from "./src/physics2d/physicsdebugdraw2d.js";
 export { RigidBody2D } from "./src/physics2d/rigidbody2d.js";
@@ -289,7 +289,7 @@ export { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, 
 export { BodyId3D, ShapeId3D, JointId3D } from "./src/physics3d/physicsid3d.js";
 export { BodyType3D, MotionLock3D, BodyDefinition3D, Body3D } from "./src/physics3d/body3d.js";
 export { CollisionFilter3D, QueryFilter3D, ShapeDefinition3D, Shape3D } from "./src/physics3d/shape3d.js";
-export { JointType3D, DistanceJointDefinition3D, BallJointDefinition3D, HingeJointDefinition3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, Joint3D } from "./src/physics3d/joint3d.js";
+export { JointType3D, DistanceJointDefinition3D, BallJointDefinition3D, HingeJointDefinition3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, MotorJointDefinition3D, MouseJointDefinition3D, Joint3D } from "./src/physics3d/joint3d.js";
 export { WorldDefinition3D, ContactEvent3D, ContactHitEvent3D, SensorEvent3D, RayResult3D, ShapeCastResult3D, ClosestPointResult3D, PhysicsWorld3D } from "./src/physics3d/physicsworld3d.js";
 export { PhysicsDebugLine3D, PhysicsDebugContact3D, PhysicsDebugDraw3D } from "./src/physics3d/physicsdebugdraw3d.js";
 export { CharacterCollision3D, CharacterHit3D, CharacterController3D } from "./src/physics3d/charactercontroller3d.js";

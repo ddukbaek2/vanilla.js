@@ -3,26 +3,37 @@
 // - 다른 씬의 같은 이름 파일, 처음 값으로, 쓰는 사이 고친 것, 지은 프리팹, 폴더 덮어쓰기, 끄는 중의 단축키와 늦게 온 고치기, 옮기지 못한 고치기.
 // - 고르는 창은 브라우저 안의 파일 자리(OPFS)로 바꿔, 진짜 손잡이로 읽고 쓴다.
 //==============================================================================
+import fs from "node:fs";
 import { check, checkEqual, finish } from "../testcheck.mjs";
 import { execute, pressKeys, settle, startViewer, waitForStatus } from "./sceneviewerpage.mjs";
 
-const viewer = await startViewer();
+const virtualFileTable = {};
+const viewer = await startViewer(virtualFileTable);
+if (viewer.isSoftwareRenderer) { // 화소를 보지 않는 시험이라, GPU 가 없는 기계에서는 시작 틀을 가볍게 바꿔 준다. (그대로면 한 프레임이 몇 초다)
+	const viewerText = fs.readFileSync(new URL("../../tools/sceneviewer/sceneviewer.html", import.meta.url), "utf8");
+	virtualFileTable["/tools/sceneviewer/sceneviewer.html"] = viewerText
+		.replace(/("resolution": )(?:4096|2048)\b/g, (text, keyText) => keyText + "256")
+		.replace(/("sampleCount": )[248]\b/g, (text, keyText) => keyText + "0")
+		.replace(/("(?:ambientOcclusion|fxaa|bloom)": \{(?:\s|\\n)*"isEnabled": )true/g, (text, keyText) => keyText + "false");
+}
 
 //==============================================================================
 // 시작 틀 하나를 연 페이지.
 //==============================================================================
 async function openTemplate(id, options = {}) {
-	const page = await viewer.openViewer("?lang=en", { viewport: { width: 1200, height: 800 }, ...options });
+	const page = await viewer.openViewer("?lang=en", { viewport: { width: 1200, height: 800, deviceScaleFactor: viewer.isSoftwareRenderer ? 0.5 : 1 }, ...options }); // 화소를 보지 않는 시험이라, GPU 가 없는 기계에서는 작게 그린다.
 	await waitForStatus(page, "Ready");
 	await page.evaluate(() => {
 		window.pickList = [];
 		window.showDirectoryPicker = async () => {
+			const folderName = window.folderName; // 기다리는 사이 시험이 다음 이름으로 바꿔도 부른 때의 폴더다.
 			window.pickList.push("directory");
-			return (await navigator.storage.getDirectory()).getDirectoryHandle(window.folderName, { create: true });
+			return (await navigator.storage.getDirectory()).getDirectoryHandle(folderName, { create: true });
 		};
 		window.showSaveFilePicker = async () => {
+			const fileName = window.fileName;
 			window.pickList.push("file");
-			return (await navigator.storage.getDirectory()).getFileHandle(window.fileName, { create: true });
+			return (await navigator.storage.getDirectory()).getFileHandle(fileName, { create: true });
 		};
 		window.readFolder = async (name) => {
 			const root = await navigator.storage.getDirectory();
@@ -41,8 +52,18 @@ async function openTemplate(id, options = {}) {
 			const data = sceneDocument.getData();
 			sceneDocument.change("add", { ...data, objects: [...data.objects, { name: name, mesh: { type: "box" }, position: [x, 0.5, 0], material: data.objects.find((object) => object.material !== undefined).material }] });
 		};
+		// 그렇게 될 때까지 기다린다. (GPU 가 없는 기계는 한 프레임이 몇 초라, 정한 시간을 쉬는 것으로는 차례가 지켜지지 않는다)
+		window.waitUntil = async (predicate) => {
+			const deadline = performance.now() + 600000;
+			while (!predicate()) {
+				if (performance.now() > deadline) {
+					throw new Error("기다린 것이 되지 않는다: " + predicate);
+				}
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+		};
 		window.pressButton = async (text) => {
-			const deadline = performance.now() + 20000;
+			const deadline = performance.now() + 600000;
 			let dialog = document.querySelector("dialog[open]");
 			while (dialog === null && performance.now() < deadline) {
 				await new Promise((resolve) => setTimeout(resolve, 20));
@@ -116,8 +137,9 @@ try {
 		const after = await window.readFolder("first");
 		const isKept = window.isSame(before["terrain.terrain"], after["terrain.terrain"]);
 		// 다른 폴더를 고른다.
+		const pickCount = window.pickList.length;
 		savePromise = window.sceneViewer.executeCommand("saveFolder");
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await window.waitUntil(() => window.pickList.length > pickCount);
 		window.folderName = "third";
 		await window.pressButton("Choose Another Folder");
 		await savePromise;
@@ -169,21 +191,24 @@ try {
 		const sceneDocument = window.sceneViewer.getDocument();
 		const createWritable = FileSystemFileHandle.prototype.createWritable;
 		let delay = 400;
+		let isWriting = false;
 		FileSystemFileHandle.prototype.createWritable = async function (...parameters) {
 			const waited = delay;
 			delay = 0;
+			isWriting = waited > 0 || isWriting;
 			await new Promise((resolve) => setTimeout(resolve, waited));
 			return createWritable.apply(this, parameters);
 		};
 		window.addBox("one");
 		const firstPromise = window.sceneViewer.executeCommand("save");
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await window.waitUntil(() => isWriting);
 		window.addBox("two");
 		await firstPromise;
 		const state = { isDirty: sceneDocument.isDirty(), names: window.readNames((await window.readFolder(""))["other.scene3d.json"]) };
 		delay = 400;
+		isWriting = false;
 		const slowPromise = window.sceneViewer.executeCommand("save");
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await window.waitUntil(() => isWriting);
 		window.addBox("three");
 		await Promise.all([slowPromise, window.sceneViewer.executeCommand("save")]);
 		FileSystemFileHandle.prototype.createWritable = createWritable;
@@ -225,8 +250,17 @@ try {
 	//==============================================================================
 	// 5. 붓질 중에는 되돌리기 단축키를 받지 않고, 밖에서 되돌리면 붓질이 끝난다.
 	//==============================================================================
-	await execute(page, "newFromTemplate", "terrain");
-	await page.evaluate(() => document.querySelector("dialog[open]") !== null && window.pressButton("Don't Save"));
+	await page.evaluate(async () => {
+		let isOpened = false;
+		const openPromise = window.sceneViewer.executeCommand("newFromTemplate", "terrain").then(() => {
+			isOpened = true;
+		});
+		await window.waitUntil(() => isOpened || document.querySelector("dialog[open]") !== null);
+		if (!isOpened) {
+			await window.pressButton("Don't Save");
+		}
+		await openPromise;
+	});
 	await settle(page);
 	const viewportBox = await page.evaluate(() => {
 		const rect = document.querySelector(".sceneViewport").getBoundingClientRect();

@@ -8,6 +8,7 @@ import { Color } from "../base/color.js";
 import { Graphic } from "../core/graphic.js";
 import { ShapeType2D } from "./geometry2d.js";
 import { BodyType2D } from "./body2d.js";
+import { JointType2D } from "./joint2d.js";
 import { WorldShape2D, fillWorldShape } from "./narrowphase2d.js";
 import { PhysicsWorld2D } from "./physicsworld2d.js";
 
@@ -106,7 +107,7 @@ export class PhysicsDebugDraw2D extends Object {
 			}
 			const bodyA = state.bodyDataList[jointData.bodyIndexA];
 			const bodyB = state.bodyDataList[jointData.bodyIndexB];
-			const anchorA = Vector2.create(bodyA.rotationCosine * jointData.localAnchorAX - bodyA.rotationSine * jointData.localAnchorAY + bodyA.positionX, bodyA.rotationSine * jointData.localAnchorAX + bodyA.rotationCosine * jointData.localAnchorAY + bodyA.positionY);
+			const anchorA = jointData.type === JointType2D.mouse ? Vector2.create(jointData.targetX, jointData.targetY) : Vector2.create(bodyA.rotationCosine * jointData.localAnchorAX - bodyA.rotationSine * jointData.localAnchorAY + bodyA.positionX, bodyA.rotationSine * jointData.localAnchorAX + bodyA.rotationCosine * jointData.localAnchorAY + bodyA.positionY);
 			const anchorB = Vector2.create(bodyB.rotationCosine * jointData.localAnchorBX - bodyB.rotationSine * jointData.localAnchorBY + bodyB.positionX, bodyB.rotationSine * jointData.localAnchorBX + bodyB.rotationCosine * jointData.localAnchorBY + bodyB.positionY);
 			graphic.drawLine([anchorA, anchorB], lineWidth);
 			graphic.setFillColor(JOINT_COLOR);

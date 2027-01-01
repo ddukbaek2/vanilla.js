@@ -4,7 +4,7 @@
 
 **외부 의존성 없이 바닐라 자바스크립트로 만드는 경량 웹게임 엔진**
 
-[![version](https://img.shields.io/badge/version-0.4.5-d4b06a?style=flat-square)](UPDATE.md)
+[![version](https://img.shields.io/badge/version-0.4.6-d4b06a?style=flat-square)](UPDATE.md)
 [![license](https://img.shields.io/badge/license-MIT-3f3f46?style=flat-square)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-3f3f46?style=flat-square)](import.js)
 [![renderer](https://img.shields.io/badge/renderer-WebGL2-3f3f46?style=flat-square)](src/core/graphic.js)
@@ -72,7 +72,7 @@ vanilla.js 는 외부 라이브러리 없이 브라우저에서 바로 동작하
 | Timeline Showcase | [열기](https://vanillapunch.com/tools/demo/timelineshowcase/) |
 | Sprite Effects | [열기](https://vanillapunch.com/tools/demo/spriteeffects/) |
 
-웹 저작 도구(UI Editor, Particle Editor, Timeline Editor, Visual Editor)는 <https://vanillapunch.com/tools/editor/> 에서 바로 열립니다.
+웹 저작 도구(Scene Editor, UI Editor, Particle Editor, Timeline Editor, Visual Editor)는 <https://vanillapunch.com/tools/> 에서 바로 열립니다.
 
 ## 문서
 

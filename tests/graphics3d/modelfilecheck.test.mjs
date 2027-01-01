@@ -39,6 +39,23 @@ const isError = async (callback) => {
 	check(await isError(() => new FbxLoader().parseNodeRecords(createFile(0, 5000))), "너무 깊은 노드는 오류");
 }
 
+// FBX: 드문 값의 종류. (Z 는 8비트 정수, B 는 참거짓, c 는 바이트 배열)
+{
+	const head = Buffer.alloc(27);
+	head.write("Kaydara FBX Binary  \u0000\u001a\u0000", 0, "latin1");
+	head.writeUInt32LE(7400, 23);
+	const property = Buffer.from([0x5a, 200, 0x42, 1, 0x63, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 7, 8]);
+	const node = Buffer.alloc(14);
+	node.writeUInt32LE(27 + 14 + property.length, 0);
+	node.writeUInt32LE(3, 4);
+	node.writeUInt32LE(property.length, 8);
+	node.writeUInt8(1, 12);
+	node.write("N", 13);
+	const file = Buffer.concat([head, node, property, Buffer.alloc(200)]);
+	const [{ properties }] = await new FbxLoader().parseNodeRecords(new Uint8Array(file).buffer);
+	checkEqual(JSON.stringify(properties), JSON.stringify([{ type: "Y", value: 200 }, { type: "C", value: true }, { type: "b", value: [7, 8] }]), "드문 값의 종류");
+}
+
 // 노드 계층: 부모가 둘인 노드는 지나가고, 고리와 끝없이 느는 것은 오류.
 {
 	checkGltfModel({});

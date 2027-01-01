@@ -668,6 +668,201 @@ test("joints", () => {
 	checkEqual(pair.getJointCount(), 0, "몸과 함께 없어진 이음매");
 });
 
+// 모터 이음매: 정한 힘까지만 속도를 맞추고, 용수철이 자리와 각도를 따라가게 한다.
+test("motorjoint", () => {
+	const world = createWorld({ gravity: vector(0, 0) });
+	const floor = createBody(world, fixed, vector(0, 0), E.Circle2D.create(vector(0, 0), 0.1));
+	const puck = createBody(world, dynamic, vector(5, 0), E.Circle2D.create(vector(0, 0), 0.5), { linearVelocity: vector(3, 4), angularVelocity: 3 });
+	const definition = new E.MotorJointDefinition2D();
+	checkEqual(world.createMotorJoint(definition), null, "몸이 없는 정의");
+	definition.bodyIdA = floor.bodyId;
+	definition.bodyIdB = puck.bodyId;
+	definition.maxMotorForce = 2 * puck.body.getMass();
+	definition.maxMotorTorque = 100;
+	const jointId = world.createMotorJoint(definition);
+	const joint = world.getJoint(jointId);
+	checkEqual(joint.getType(), E.JointType2D.motor, "종류");
+	run(world, 60);
+	// 속도 5 에서 초당 2 씩 줄고 방향은 그대로다.
+	checkNear(toArray(puck.body.getLinearVelocity()), [1.8, 2.4], 1e-6, "마찰이 줄인 속도");
+	checkNear(puck.body.getAngularVelocity(), 0, 1e-9, "마찰이 멈춘 돌기");
+	run(world, 120);
+	checkNear(toArray(puck.body.getLinearVelocity()), [0, 0], 1e-9, "멈춤");
+	joint.setLinearVelocity(vector(0, -1));
+	joint.setMotorSpeed(2);
+	run(world, 120);
+	checkNear(toArray(puck.body.getLinearVelocity()), [0, -1], 1e-6, "정한 속도");
+	checkNear(puck.body.getAngularVelocity(), 2, 1e-6, "정한 각속도");
+	checkNear(toArray(joint.getLinearVelocity()), [0, -1], 0, "속도 반환");
+
+	// 속도 쪽을 끄고 용수철로 바닥의 (0, 0) 에 데려온다. 끈 쪽의 힘은 남지 않는다.
+	joint.setMaxMotorForce(0);
+	joint.setMaxMotorTorque(0);
+	run(world, 1);
+	const coasting = puck.body.getLinearVelocity();
+	run(world, 30);
+	checkNear(toArray(puck.body.getLinearVelocity()), toArray(coasting), 1e-12, "끈 뒤에는 밀지 않음");
+	joint.setLinearSpring(2, 1);
+	joint.setAngularSpring(2, 1);
+	run(world, 240);
+	checkNear(toArray(puck.body.getPosition()), [0, 0], 1e-4, "용수철이 데려온 자리");
+	checkNear(puck.body.getAngle(), 0, 1e-4, "용수철이 맞춘 각도");
+
+	// 용수철의 힘 한도: 중력보다 약하면 떨어지고, 세면 처지기만 한다.
+	const lift = createWorld();
+	const anchor = createBody(lift, fixed, vector(0, 0), E.Circle2D.create(vector(0, 0), 0.1));
+	const weight = createBody(lift, dynamic, vector(0, 0), E.Polygon2D.makeBox(0.5, 0.5));
+	const springDefinition = new E.MotorJointDefinition2D();
+	springDefinition.bodyIdA = anchor.bodyId;
+	springDefinition.bodyIdB = weight.bodyId;
+	springDefinition.setWorldFrame(lift, vector(0, 0));
+	springDefinition.linearHertz = 3;
+	springDefinition.maxSpringForce = 5 * weight.body.getMass();
+	const springId = lift.createMotorJoint(springDefinition);
+	run(lift, 60);
+	checkNear(weight.body.getLinearVelocity().y, 5, 0.2, "힘이 모자라 떨어짐");
+	lift.getJoint(springId).setMaxSpringForce(Infinity);
+	run(lift, 240);
+	checkNear(weight.body.getPosition().y, 10 / ((2 * Math.PI * 3) ** 2), 1e-3, "처진 자리");
+
+	// 두 동적 몸이면 서로 반대로 밀려 운동량이 그대로다.
+	const space = createWorld({ gravity: vector(0, 0), enableSleep: false });
+	const left = createBody(space, dynamic, vector(-2, 0), E.Circle2D.create(vector(0, 0), 0.5));
+	const right = createBody(space, dynamic, vector(2, 1), E.Circle2D.create(vector(0, 0), 1));
+	const pairDefinition = new E.MotorJointDefinition2D();
+	pairDefinition.bodyIdA = left.bodyId;
+	pairDefinition.bodyIdB = right.bodyId;
+	pairDefinition.localAnchorA = vector(3, 0);
+	pairDefinition.linearHertz = 1;
+	space.createMotorJoint(pairDefinition);
+	run(space, 600);
+	checkNear(toArray(left.body.getWorldPoint(vector(3, 0))), toArray(right.body.getPosition()), 1e-3, "맞춘 상대 자리");
+	const leftMass = left.body.getMass();
+	const rightMass = right.body.getMass();
+	const momentumX = left.body.getLinearVelocity().x * leftMass + right.body.getLinearVelocity().x * rightMass;
+	checkNear(momentumX, 0, 1e-9, "운동량");
+	checkNear(left.body.getAngularVelocity(), 0, 1e-6, "저절로 돌지 않음");
+
+	// 도는 발판 위의 몸은 발판이 끄는 대로 돈다.
+	const turntable = createBody(space, kinematic, vector(100, 0), E.Circle2D.create(vector(0, 0), 5), { angularVelocity: 0.5 });
+	const rider = createBody(space, dynamic, vector(103, 0), E.Circle2D.create(vector(0, 0), 0.5));
+	const rideDefinition = new E.MotorJointDefinition2D();
+	rideDefinition.bodyIdA = turntable.bodyId;
+	rideDefinition.bodyIdB = rider.bodyId;
+	rideDefinition.maxMotorForce = 10 * rider.body.getMass();
+	rideDefinition.maxMotorTorque = 100;
+	space.createMotorJoint(rideDefinition);
+	run(space, 120);
+	checkNear(rider.body.getLinearVelocity().length(), 1.5, 0.02, "발판을 따라 도는 속력");
+	checkNear(rider.body.getAngularVelocity(), 0.5, 1e-6, "발판을 따라 도는 각속도");
+});
+
+// 마우스 이음매: 잡은 점이 목표로 가고, 벽에 걸리고, 힘 한도를 지키고, 자던 몸을 깨운다.
+// 제자리에 잠긴 몸을 가운데가 아닌 곳에서 끌어도 폭주하지 않고 잡은 점이 목표 쪽으로 돈다. 한 걸음에 크게 도는 몸에 걸린 거리 이음매도 폭주하지 않는다.
+test("lockedjoint", () => {
+	const world = createWorld({ gravity: vector(0, 0) });
+	const ground = createGround(world);
+	const dial = createBody(world, dynamic, vector(0, -5), E.Polygon2D.makeBox(1, 0.5), { motionLocks: E.MotionLock2D.positionX | E.MotionLock2D.positionY });
+	const definition = new E.MouseJointDefinition2D();
+	definition.bodyIdA = ground.bodyId;
+	definition.bodyIdB = dial.bodyId;
+	definition.setWorldFrame(world, vector(1, -5));
+	definition.target = vector(0, -8);
+	world.createMouseJoint(definition);
+	const spinner = createBody(world, dynamic, vector(20, -5), E.Polygon2D.makeBox(1, 0.5), { motionLocks: E.MotionLock2D.positionX | E.MotionLock2D.positionY });
+	const ropeDefinition = new E.DistanceJointDefinition2D();
+	ropeDefinition.bodyIdA = ground.bodyId;
+	ropeDefinition.bodyIdB = spinner.bodyId;
+	ropeDefinition.localAnchorA = vector(ground.body.getLocalPoint(vector(21.5, -6)).x, ground.body.getLocalPoint(vector(21.5, -6)).y);
+	ropeDefinition.localAnchorB = vector(0.3, 0.2);
+	ropeDefinition.length = 1.25;
+	world.createDistanceJoint(ropeDefinition);
+	spinner.body.setAngularVelocity(20);
+	let fastest = 0;
+	for (let step = 0; step < 600; ++step) {
+		world.step(STEP, 4);
+		fastest = Math.max(fastest, Math.abs(dial.body.getAngularVelocity()), Math.abs(spinner.body.getAngularVelocity()));
+	}
+	check(fastest < 100, "가장 빠른 회전 " + fastest);
+	checkNear(toArray(dial.body.getPosition()), [0, -5], 1e-9, "잠긴 자리");
+	checkNear(toArray(dial.body.getWorldPoint(vector(1, 0))), [0, -6], 0.05, "목표 쪽으로 돈 잡은 점");
+});
+
+test("mousejoint", () => {
+	const world = createWorld();
+	const ground = createGround(world);
+	const box = createBody(world, dynamic, vector(0, -0.5), E.Polygon2D.makeBox(0.5, 0.5));
+	run(world, 180);
+	checkEqual(box.body.isAwake(), false, "잠든 상자");
+	const definition = new E.MouseJointDefinition2D();
+	definition.bodyIdA = ground.bodyId;
+	definition.bodyIdB = box.bodyId;
+	definition.setWorldFrame(world, vector(0.4, -0.9));
+	checkNear(toArray(definition.localAnchorB), [0.4, -0.4], 1e-3, "잡은 자리");
+	const jointId = world.createMouseJoint(definition);
+	const joint = world.getJoint(jointId);
+	checkEqual(joint.getType(), E.JointType2D.mouse, "종류");
+	checkEqual(joint.getTarget().x, 0.4, "처음 목표");
+	joint.setTarget(vector(3, -4));
+	run(world, 300);
+	checkEqual(joint.getTarget().y, -4, "옮긴 목표");
+	const sag = 10 / ((2 * Math.PI * 4) ** 2);
+	checkNear(toArray(box.body.getWorldPoint(definition.localAnchorB)), [3, -4 + sag], 0.02, "목표에 온 잡은 점");
+
+	// 땅 밑을 가리켜도 뚫지 않는다. (땅은 이음매의 A 지만 부딪힌다)
+	joint.setTarget(vector(3, 1));
+	run(world, 240);
+	check(box.body.getPosition().y < -0.4, "땅을 뚫지 않음 " + box.body.getPosition().y);
+
+	// 힘이 무게보다 작으면 못 든다. 깨진 목표는 받지 않는다.
+	joint.setTarget(vector(3, -5));
+	joint.setTarget(vector(NaN, 0));
+	joint.setMaxSpringForce(5 * box.body.getMass());
+	run(world, 120);
+	check(box.body.getPosition().y > -1.2, "못 듦 " + box.body.getPosition().y);
+	checkEqual(joint.getTarget().x, 3, "깨진 목표를 받지 않음");
+	world.destroyJoint(jointId);
+	run(world, 120);
+	checkNear(box.body.getPosition().y, -0.5, 0.02, "놓은 뒤");
+	definition.target = vector(0, NaN);
+	checkEqual(world.createMouseJoint(definition), null, "깨진 정의");
+
+	// 움직이는 몸을 A 로 주어도 A 는 밀리지 않는다.
+	const space = createWorld({ gravity: vector(0, 0) });
+	const holder = createBody(space, dynamic, vector(0, 0), E.Circle2D.create(vector(0, 0), 0.5));
+	const pulled = createBody(space, dynamic, vector(5, 0), E.Circle2D.create(vector(0, 0), 0.5));
+	const pullDefinition = new E.MouseJointDefinition2D();
+	pullDefinition.bodyIdA = holder.bodyId;
+	pullDefinition.bodyIdB = pulled.bodyId;
+	pullDefinition.setWorldFrame(space, vector(5, 0));
+	pullDefinition.target = vector(5, 3);
+	space.createMouseJoint(pullDefinition);
+	run(space, 120);
+	checkNear(toArray(pulled.body.getPosition()), [5, 3], 1e-3, "끌린 몸");
+	checkNear(toArray(holder.body.getPosition()), [0, 0], 0, "밀리지 않은 A");
+
+	// 한 축이 잠기고 돌지 않는 몸은 남은 축으로만 끌린다.
+	const railed = createBody(space, dynamic, vector(20, 0), E.Circle2D.create(vector(0, 0), 0.5), { motionLocks: E.MotionLock2D.positionX | E.MotionLock2D.rotation });
+	pullDefinition.bodyIdB = railed.bodyId;
+	pullDefinition.setWorldFrame(space, vector(20, 0));
+	pullDefinition.target = vector(25, 3);
+	space.createMouseJoint(pullDefinition);
+	run(space, 120);
+	checkNear(toArray(railed.body.getPosition()), [20, 3], 1e-3, "남은 축으로 끌린 몸");
+
+	// 같은 몸을 고정 이음매로 매달면 남은 축이 떨어지지 않게 잡는다.
+	const hanging = createWorld();
+	const ceiling = createBody(hanging, fixed, vector(0, 0), E.Circle2D.create(vector(0, 0), 0.1));
+	const lamp = createBody(hanging, dynamic, vector(0, 2), E.Circle2D.create(vector(0, 0), 0.5), { motionLocks: E.MotionLock2D.positionX | E.MotionLock2D.rotation });
+	const lampDefinition = new E.WeldJointDefinition2D();
+	lampDefinition.bodyIdA = ceiling.bodyId;
+	lampDefinition.bodyIdB = lamp.bodyId;
+	lampDefinition.setWorldFrame(hanging, vector(0, 2));
+	hanging.createWeldJoint(lampDefinition);
+	run(hanging, 120);
+	checkNear(toArray(lamp.body.getPosition()), [0, 2], 0.01, "잠긴 몸을 매단 자리");
+});
+
 // 캐릭터: 걷기, 벽, 계단, 비탈, 점프, 한쪽만 막는 발판, 움직이는 발판, 벨트, 밀림.
 test("character", () => {
 	const world = createWorld();
@@ -876,6 +1071,87 @@ test("determinism", () => {
 	const first = runScene();
 	const second = runScene();
 	check(first.every((value, index) => Number.isFinite(value) && Object.is(value, second[index])), "두 번이 같음");
+});
+
+// 만든 뒤에 몸의 종류를 바꾼다.
+test("bodyType", () => {
+	const types = E.BodyType2D;
+	// 정적 발판 위에 잠든 상자: 발판이 동적 몸이 되면 상자도 깨어 같이 떨어진다.
+	const world = createWorld();
+	createGround(world);
+	const ledge = createBody(world, types.static, vector(0, -5), E.Polygon2D.makeBox(2, 0.5));
+	const rider = createBody(world, types.dynamic, vector(0, -6), E.Polygon2D.makeBox(0.5, 0.5));
+	run(world, 120);
+	check(!rider.body.isAwake() && world.getAwakeBodyCount() === 0, "상자가 잠듦");
+	checkEqual(ledge.body.getMass(), 0, "정적 몸의 질량");
+	check(world.setBodyType(ledge.bodyId, types.dynamic), "동적으로");
+	check(ledge.body.getType() === types.dynamic && ledge.body.isAwake() && rider.body.isAwake(), "둘 다 깸");
+	checkNear(ledge.body.getMass(), 4, 1e-9, "질량을 바로 셈함");
+	run(world, 180);
+	checkNear(Math.abs(ledge.body.getPosition().y), 0.5, 0.02, "발판이 바닥에");
+	checkNear(Math.abs(rider.body.getPosition().y), 1.5, 0.03, "상자가 그 위에");
+
+	// 동적에서 정적: 그 자리에 선다. 바닥과의 닿음이 끝나고 위의 상자는 그대로 얹혀 있다.
+	check(world.setBodyType(ledge.bodyId, types.static), "정적으로");
+	checkEqual(ledge.body.getMass(), 0, "다시 질량 0");
+	check(!ledge.body.isAwake(), "정적 몸은 깨어 있지 않음");
+	const restPosition = toArray(ledge.body.getPosition());
+	world.step(STEP, 4);
+	checkEqual(world.getContactEndEvents().length, 1, "바닥과의 닿음 끝");
+	run(world, 120);
+	checkEqual(toArray(ledge.body.getPosition()).join(), restPosition.join(), "자리가 그대로");
+	checkNear(Math.abs(rider.body.getPosition().y), 1.5, 0.03, "상자도 그대로");
+
+	// 날아가던 몸을 세우면 속도가 0 이고, 다시 풀면 거기서 떨어진다.
+	const flying = createBody(world, types.dynamic, vector(20, -10), E.Polygon2D.makeBox(0.5, 0.5), { linearVelocity: vector(1, 2), angularVelocity: 3 });
+	run(world, 5);
+	world.setBodyType(flying.bodyId, types.static);
+	checkEqual(toArray(flying.body.getLinearVelocity()).join(), [0, 0].join(), "멈춤");
+	const stopped = toArray(flying.body.getPosition());
+	run(world, 30);
+	checkEqual(toArray(flying.body.getPosition()).join(), stopped.join(), "떠 있음");
+	world.setBodyType(flying.bodyId, types.dynamic);
+	run(world, 200);
+	checkNear(Math.abs(flying.body.getPosition().y), 0.5, 0.02, "다시 떨어짐");
+
+	// 바닥을 지나던 운동학 몸이 동적 몸이 되면 그때부터 바닥과 부딪힌다.
+	const lift = createBody(world, types.kinematic, vector(-20, -0.4), E.Polygon2D.makeBox(0.5, 0.5));
+	run(world, 3);
+	check(!world.getContactBeginEvents().some((event) => event.shapeIdA.equals(lift.shapeId) || event.shapeIdB.equals(lift.shapeId)), "운동학 몸은 바닥과 닿지 않음");
+	world.setBodyType(lift.bodyId, types.dynamic);
+	world.step(STEP, 4);
+	checkEqual(world.getContactBeginEvents().length, 1, "바닥과 닿기 시작");
+	run(world, 120);
+	checkNear(Math.abs(lift.body.getPosition().y), 0.5, 0.02, "바닥 위로 밀려 나옴");
+
+	// 질량 중심이 원점과 다른 몸은 운동학 몸이 되어도 원점의 속도가 이어진다.
+	const lopsided = createBody(world, types.dynamic, vector(30, -30), E.Circle2D.create(vector(1, 0), 0.5), { linearVelocity: vector(1, 2), angularVelocity: 3 });
+	const before = toArray(lopsided.body.getWorldPointVelocity(lopsided.body.getPosition()));
+	world.setBodyType(lopsided.bodyId, types.kinematic);
+	checkNear(toArray(lopsided.body.getWorldPointVelocity(lopsided.body.getPosition())), before, 1e-12, "원점의 속도");
+	checkNear(toArray(lopsided.body.getLinearVelocity()), before, 1e-12, "운동학 몸의 속도는 원점의 속도");
+	world.setBodyType(lopsided.bodyId, types.dynamic);
+	checkNear(toArray(lopsided.body.getWorldPointVelocity(lopsided.body.getPosition())), before, 1e-12, "돌아와도 같음");
+
+	// 정적 몸에 붙은 센서: 안에 있는 정적 몸은 보지 않다가, 운동학 몸이 되면 들어오고, 돌아가면 나간다.
+	const sensorWorld = createWorld();
+	createBody(sensorWorld, types.static, vector(0, 0), E.Polygon2D.makeBox(2, 0.5), { shape: { isSensor: true } });
+	const visitor = createBody(sensorWorld, types.static, vector(0, 0), E.Polygon2D.makeBox(0.5, 0.5), { shape: { enableSensorEvents: true } });
+	sensorWorld.step(STEP, 4);
+	checkEqual(sensorWorld.getSensorBeginEvents().length, 0, "정적끼리는 보지 않음");
+	sensorWorld.setBodyType(visitor.bodyId, types.kinematic);
+	sensorWorld.step(STEP, 4);
+	checkEqual(sensorWorld.getSensorBeginEvents().length, 1, "들어옴");
+	sensorWorld.setBodyType(visitor.bodyId, types.static);
+	sensorWorld.step(STEP, 4);
+	checkEqual(sensorWorld.getSensorEndEvents().length, 1, "나감");
+
+	// 될 수 없는 것.
+	check(world.setBodyType(ledge.bodyId, types.static), "같은 종류는 참");
+	check(!world.setBodyType(ledge.bodyId, 7) && ledge.body.getType() === types.static, "없는 종류");
+	world.destroyBody(ledge.bodyId);
+	check(!world.setBodyType(ledge.bodyId, types.dynamic), "없앤 몸");
+	check(world.getBroadPhaseTree().validate(), "넓은 단계 나무");
 });
 
 for (const [name, action] of testList) {

@@ -358,6 +358,48 @@ export function readWholeFileTable(data, readPrefab) {
 }
 
 //==============================================================================
+// 구운 라이트맵의 자료(lightmap.json)가 곁에 두고 부르는 그림과 모형과 프로브의 이름.
+//==============================================================================
+/**
+ * @param { Uint8Array } bytes - lightmap.json 의 바이트.
+ * @returns { Array<string> } 같은 폴더의 파일 이름들. (읽지 못하는 자료면 빈 것)
+ */
+export function readLightmapFileNames(bytes) {
+	let bake = null;
+	try {
+		bake = System.JSON.parse(new System.TextDecoder().decode(bytes));
+	}
+	catch (error) {
+		return []; // 엔진이 씬을 읽을 때 알린다.
+	}
+	if (!isRecord(bake)) {
+		return [];
+	}
+	return [...readList(bake, "lightmaps").filter(isRecord).flatMap((entry) => [entry.color, entry.colorRgbm, entry.direction]), ...readList(bake, "meshes").filter(isRecord).map((entry) => entry.file), readValue(bake, ["lightProbes"])].filter((name) => typeof name === "string");
+}
+
+//==============================================================================
+// 씬 파일의 글 읽기. (null 을 적은 칸은 적지 않은 것과 같아 뺀다, 게임의 자료인 userData 의 속은 그대로 둔다)
+//==============================================================================
+/**
+ * @param { string } jsonText - 씬 파일의 글.
+ * @returns { object } 문서. (씬 파일이 아니면 던진다)
+ */
+export function readSceneText(jsonText) {
+	return dropNullValues(parseSceneText(jsonText));
+}
+
+function dropNullValues(value) {
+	if (System.Array.isArray(value)) {
+		return value.map(dropNullValues);
+	}
+	if (!isRecord(value)) {
+		return value;
+	}
+	return System.Object.fromEntries(System.Object.entries(value).filter(([, entry]) => entry !== null).map(([name, entry]) => [name, name === "userData" ? entry : dropNullValues(entry)]));
+}
+
+//==============================================================================
 // 프리팹 파일 읽기. (엔진이 펼치는 꼴로, 재질은 "파일#이름", 경로는 씬에서 본 것)
 //==============================================================================
 /**
@@ -367,7 +409,7 @@ export function readWholeFileTable(data, readPrefab) {
  */
 export function readPrefabBytes(bytes, path) {
 	try {
-		return readScenePrefab(parseSceneText(new System.TextDecoder().decode(bytes)), path);
+		return readScenePrefab(readSceneText(new System.TextDecoder().decode(bytes)), path);
 	}
 	catch {
 		return null;
@@ -398,7 +440,7 @@ export function readTexturePath(value) {
  */
 export function stripMissingModel(object, missingFileSet) {
 	const isMissing = (path) => typeof path === "string" && missingFileSet.has(joinScenePath("", path));
-	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? writeValue(writeValue(stripped, [name], undefined), ["collider"], undefined) : stripped, object);
+	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? [name, "collider", "streaming"].reduce((next, strippedName) => writeValue(next, [strippedName], undefined), stripped) : stripped, object);
 	if (isRecord(object.foliage)) {
 		if (isMissing(object.foliage.file)) {
 			return writeValue(result, ["foliage"], undefined);

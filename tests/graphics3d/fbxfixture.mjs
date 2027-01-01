@@ -121,6 +121,14 @@ export function createPatternPng() {
 }
 
 //==============================================================================
+// 같은 그림의 TGA. (24 비트, 아래 줄부터)
+//==============================================================================
+export function createPatternTga() {
+	const header = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 24, 0];
+	return Buffer.from([...header, ...Array.from({ length: 64 }, (value, index) => index < 32 ? [230, 20, 20] : [20, 20, 230]).flat()]);
+}
+
+//==============================================================================
 // 상자 지오메트리. (면마다 네모 하나, 면의 UV 는 아래가 V 0, 면의 재질 번호는 materialIndexList)
 //==============================================================================
 function createBoxNode(id, center, size, materialIndexList, toFileDirection, unitsPerMeter) {

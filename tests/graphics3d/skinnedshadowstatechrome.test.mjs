@@ -382,7 +382,9 @@ void main() {
 					const pixels = drawModels(renderer, [{ model: extinctionWall, receives: true }]);
 					const plainPixels = drawModels(renderer, [{ model: wall, receives: true }]);
 					const opaquePixels = drawModels(renderer, [{ model: opaqueWall, receives: true }]);
-					outcome.extinctionList.push({ name: name, filter: filter, region: region, share: readRed(pixels, 160, 120) / readRed(pixels, 280, 120), opaqueInside: readRed(opaquePixels, 160, 120), plainInside: readRed(plainPixels, 160, 120), opaqueDark: countDark(opaquePixels, 0, height, 100), plainDark: countDark(plainPixels, 0, height, 100) });
+					// 문턱은 3x3 PCF 의 가장자리 값에서 떨어진 것. (스킨 PBR 은 83, 99, 100 을 피한다, 비교를 쌍선형으로 섞지 않는 드라이버에서도 두 판이 같은 열을 가른다)
+					const threshold = name === "pbr" ? 92 : 100;
+					outcome.extinctionList.push({ name: name, filter: filter, region: region, share: readRed(pixels, 160, 120) / readRed(pixels, 280, 120), opaqueInside: readRed(opaquePixels, 160, 120), plainInside: readRed(plainPixels, 160, 120), opaqueDark: countDark(opaquePixels, 0, height, threshold), plainDark: countDark(plainPixels, 0, height, threshold) });
 				}
 			}
 			renderer.setShadowFilter(ShadowFilter.pcf3x3);

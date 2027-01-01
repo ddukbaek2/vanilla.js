@@ -302,16 +302,26 @@ const NAVIGATION_TABLE = {
 	minimumRegionArea: "number", edgeMaximumError: "number", detailSampleDistance: "number", detailMaximumError: "number",
 	areas: { list: { table: { index: "number", name: "string", cost: "number", isBlocked: "boolean" } } },
 };
+// 라이트맵 굽기. (물체마다의 칸, 씬의 굽는 설정, 설정의 이름은 LightBakeScene.setSettings 와 setLightProbes 와 같다)
+const OBJECT_LIGHT_BAKING_TABLE = { isStatic: "boolean", lightmapScale: "number", receivesLightmap: "boolean", stitchesLightmapSeams: "boolean" };
+const LIGHT_BAKING_TABLE = {
+	texelsPerUnit: "number", maximumSize: "number", padding: "number", sampleCount: "number", bounceCount: "number", seed: "number", isDenoised: "boolean", isDirectional: "boolean", probeSampleCount: "number",
+	sunAngularRadius: "number", pointLightRadius: "number", lightProbes: { table: { minimum: "vector3", maximum: "vector3", spacing: "number", blockedThreshold: "number" } },
+};
 const NAVIGATION_AREA_COUNT = 64; // NAVIGATION3D_MAXIMUM_AREAS 와 같다. (이 층은 길 찾기를 모른다)
+
+export const STREAMING_UNLOAD_RATIO = 1.25; // 내려놓는 거리를 적지 않았을 때 읽는 거리의 배. (경계에서 오가며 거듭 읽지 않게)
+// 나눠 읽기. (프리팹을 놓은 물체를 가까울 때만 읽는 거리와 구역 상자, 상자는 물체의 좌표이고 적지 않으면 물체의 자리)
+const STREAMING_TABLE = { loadDistance: "number", unloadDistance: "number", center: "vector3", size: "vector3" };
 
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
-	tag: "string", userData: "record", prefab: "file",
+	tag: "string", userData: "record", prefab: "file", streaming: { table: STREAMING_TABLE },
 	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
-	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", lightmapNames: "names", lightBaking: { table: OBJECT_LIGHT_BAKING_TABLE }, drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
 	light: { table: OBJECT_LIGHT_TABLE },
 	collider: { table: COLLIDER_TABLE }, navigation: { table: OBJECT_NAVIGATION_TABLE }, navigationVolume: { table: NAVIGATION_VOLUME_TABLE },
 };
@@ -323,7 +333,7 @@ export const SCENE_TABLE = {
 	postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE },
 	lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } },
 	materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } },
-	navigation: { table: NAVIGATION_TABLE },
+	navigation: { table: NAVIGATION_TABLE }, lightBaking: { table: LIGHT_BAKING_TABLE },
 };
 
 // 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
@@ -348,6 +358,7 @@ const ARRAY_EXPECTED = createExpectation("arrayExpected", "배열");
 const OBJECT_EXPECTED = createExpectation("objectExpected", "객체");
 const NUMBER_ARRAY_EXPECTED = createExpectation("numberArrayExpected", "수의 배열");
 const WEIGHTS_EXPECTED = createExpectation("weightsExpected", "이름마다 수인 객체");
+const NAMES_EXPECTED = createExpectation("namesExpected", "이름마다 글인 객체");
 const TEXTURE_EXPECTED = createExpectation("textureExpected", "그림 파일의 경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
 const POSITIVE_NUMBER_EXPECTED = createExpectation("positiveNumberExpected", "0 보다 큰 수");
 const POSITIVE_VECTOR_EXPECTED = createExpectation("positiveVectorExpected", "0 보다 큰 수 3 개의 배열", [3]);
@@ -487,6 +498,12 @@ export function checkSceneValue(value, type, path) {
 			}
 			return;
 		}
+		case "names": {
+			if (!isRecord(value) || !System.Object.values(value).every((name) => typeof name === "string")) {
+				throwInvalid(path, NAMES_EXPECTED);
+			}
+			return;
+		}
 		case "record": {
 			// 게임의 값이라 안은 살피지 않는다. (glTF 의 extras 와 같은 뜻)
 			if (!isRecord(value)) {
@@ -580,6 +597,7 @@ export function checkSceneObject(object, path) {
 	if (excludedName !== undefined) {
 		throw new SceneError3D("excludedWithPrefab", `Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`, { nameList: [excludedName], pathList: [path] });
 	}
+	checkSceneStreaming(object, path);
 	if (isRecord(object.terrain)) {
 		checkSceneTerrain(object, path);
 	}
@@ -588,6 +606,29 @@ export function checkSceneObject(object, path) {
 	}
 	checkSceneCollider(object, path);
 	checkSceneObjectNavigation(object, path);
+	if (isRecord(object.lightBaking)) {
+		checkRange(object.lightBaking, "lightmapScale", `${path}.lightBaking`, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+	}
+}
+
+//==============================================================================
+// 나눠 읽기 칸 살피기. (프리팹을 놓은 물체에만, 내려놓는 거리는 읽는 거리보다 짧을 수 없다)
+//==============================================================================
+function checkSceneStreaming(object, path) {
+	const streaming = object.streaming;
+	if (!isRecord(streaming)) {
+		return;
+	}
+	const streamingPath = `${path}.streaming`;
+	if (typeof object.prefab !== "string") {
+		throw new SceneError3D("streamingWithoutPrefab", `Scene3D: ${streamingPath} 은(는) prefab 이 있는 물체에만 적는다.`, { pathList: [streamingPath] });
+	}
+	if (!isNumber(streaming.loadDistance)) {
+		throwInvalid(`${streamingPath}.loadDistance`, expectMinimum(0));
+	}
+	checkRange(streaming, "loadDistance", streamingPath, (value) => value >= 0, expectMinimum(0));
+	checkRange(streaming, "unloadDistance", streamingPath, (value) => value >= streaming.loadDistance, expectMinimum(streaming.loadDistance));
+	checkRange(streaming, "size", streamingPath, (value) => value.every((length) => length > 0), POSITIVE_VECTOR_EXPECTED);
 }
 
 //==============================================================================
@@ -729,6 +770,37 @@ export function checkSceneNavigation(navigation) {
 		indexSet.add(area.index);
 		checkRange(area, "cost", areaPath, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
 	});
+}
+
+//==============================================================================
+// 라이트맵 굽기의 값 살피기.
+//==============================================================================
+/**
+ * @param { object | null | undefined } lightBaking - 씬 파일의 lightBaking.
+ */
+export function checkSceneLightBaking(lightBaking) {
+	checkSceneValue(lightBaking, SCENE_TABLE.lightBaking, "lightBaking");
+	if (!isRecord(lightBaking)) {
+		return;
+	}
+	checkRange(lightBaking, "texelsPerUnit", "lightBaking", (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+	for (const [name, minimum, maximum] of [["maximumSize", 16, 8192], ["padding", 0, 64], ["sampleCount", 1, 65536], ["bounceCount", 0, 64], ["seed", 0, 4294967295], ["probeSampleCount", 1, 1048576]]) {
+		checkRange(lightBaking, name, "lightBaking", (value) => System.Number.isInteger(value) && value >= minimum && value <= maximum, expectInteger(minimum, maximum));
+	}
+	for (const name of ["sunAngularRadius", "pointLightRadius"]) {
+		checkRange(lightBaking, name, "lightBaking", (value) => value >= 0, expectMinimum(0));
+	}
+	const lightProbes = lightBaking.lightProbes;
+	if (isRecord(lightProbes)) {
+		for (const name of ["minimum", "maximum"]) {
+			if (!System.Array.isArray(lightProbes[name])) {
+				throwInvalid(`lightBaking.lightProbes.${name}`, expectVector(3));
+			}
+		}
+		if (!isNumber(lightProbes.spacing) || !(lightProbes.spacing > 0)) {
+			throwInvalid("lightBaking.lightProbes.spacing", POSITIVE_NUMBER_EXPECTED);
+		}
+	}
 }
 
 //==============================================================================
@@ -998,6 +1070,7 @@ export function parseSceneText(jsonText) {
 		checkSceneSection(section, data[section]);
 	}
 	checkSceneNavigation(data.navigation);
+	checkSceneLightBaking(data.lightBaking);
 	const cameraNameSet = checkNames(data.cameras, "cameras");
 	if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
 		throw new SceneError3D("cameraMissing", `Scene3D: activeCamera "${data.activeCamera}" 이(가) cameras 에 없다.`, { nameList: [data.activeCamera], pathList: ["activeCamera"] });
@@ -1017,6 +1090,28 @@ export function parseSceneText(jsonText) {
 	checkSceneAttachments(data.cameras, "cameras", (name) => objectNameSet.has(name));
 	checkSceneAttachments(data.reflectionProbes, "reflectionProbes", (name) => objectNameSet.has(name));
 	return data;
+}
+
+//==============================================================================
+// 프리팹 안의 물체를 구웠을 때의 이름. (놓은 물체의 lightmapNames 에 적은 이름, 적지 않았으면 "놓은 물체/안의 물체")
+// - 라이트맵을 구운 뒤에 물체를 프리팹으로 묶어도 다시 굽지 않게 한다. 안의 프리팹에 적으면 그 안쪽은 "적은 이름/나머지" 가 된다.
+//==============================================================================
+/**
+ * @param { object } data - 놓은 물체의 칸.
+ * @param { string } partName - 프리팹 안에서의 이름. (안의 프리팹의 것은 "안의 프리팹/물체")
+ * @returns { string } 구웠을 때의 이름.
+ */
+export function readPartLightmapName(data, partName) {
+	const names = data.lightmapNames;
+	if (isRecord(names)) {
+		for (let length = partName.length; length > 0; length = partName.lastIndexOf("/", length - 1)) {
+			const name = partName.slice(0, length);
+			if (System.Object.prototype.hasOwnProperty.call(names, name)) {
+				return names[name] + partName.slice(length);
+			}
+		}
+	}
+	return `${typeof data.lightmapName === "string" ? data.lightmapName : data.name}/${partName}`;
 }
 
 //==============================================================================
@@ -1051,6 +1146,7 @@ export function readScenePrefab(data, file) {
 		const result = cloneSceneValue(object);
 		delete result.isSlot;
 		delete result.lightmapName;
+		delete result.lightmapNames;
 		for (const name of ["model", "prefab"]) {
 			if (typeof result[name] === "string") {
 				result[name] = joinScenePath(directory, result[name]);

@@ -8,6 +8,7 @@ import { Color } from "../base/color.js";
 import { PhysicsMath2D } from "../base/physicsmath2d.js";
 import { ShapeType3D, TRIANGLE_EDGE_BOUNDARY, isHeightFieldHole } from "./geometry3d.js";
 import { BodyData3D, BodyType3D } from "./body3d.js";
+import { JointType3D } from "./joint3d.js";
 import { ShapeData3D, loadShapeTriangle } from "./shape3d.js";
 import { WorldShape3D } from "./narrowphase3d.js";
 import { TriangleWork3D } from "./trianglecollision3d.js";
@@ -166,7 +167,7 @@ export class PhysicsDebugDraw3D extends Object {
 			const bodyB = state.bodyDataList[jointData.bodyIndexB];
 			const centerA = Vector3.create(bodyA.centerX, bodyA.centerY, bodyA.centerZ);
 			const centerB = Vector3.create(bodyB.centerX, bodyB.centerY, bodyB.centerZ);
-			const anchorA = computeWorldAnchor(bodyA, jointData.localAnchorAX, jointData.localAnchorAY, jointData.localAnchorAZ);
+			const anchorA = jointData.type === JointType3D.mouse ? Vector3.create(jointData.targetX, jointData.targetY, jointData.targetZ) : computeWorldAnchor(bodyA, jointData.localAnchorAX, jointData.localAnchorAY, jointData.localAnchorAZ);
 			const anchorB = computeWorldAnchor(bodyB, jointData.localAnchorBX, jointData.localAnchorBY, jointData.localAnchorBZ);
 			if (bodyA.type !== BodyType3D.static) {
 				lineList.push(new PhysicsDebugLine3D(centerA, anchorA, JOINT_COLOR));

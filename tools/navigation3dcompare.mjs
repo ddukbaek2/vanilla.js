@@ -3,7 +3,7 @@
 // - 실행: node tools/navigation3dcompare.mjs                     장면을 돌려 덤프를 찍는다.
 //         node tools/navigation3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/navigation3d/comparison.txt)
 //         node tools/navigation3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
-// - 장면: 여섯 모양과 구역 상자와 이음이 섞인 언덕, 겹친 층과 나선 계단, 장애물을 옮기며 일부만 다시 굽기, 이음을 건너고 문을 지나는 무리,
+// - 장면: 여섯 모양과 구역 상자와 이음이 섞인 언덕, 겹친 층과 나선 계단, 장애물을 옮기며 일부만 다시 굽기, 이음을 건너고 문을 지나는 무리, 좁은 복도에서 비켜 주는 무리,
 //   지형과 상자와 메시로 된 맵을 구워 캐릭터가 걸어가고 저장한 것을 읽기, 쓸 수 없는 값을 넣기.
 //   타일마다 저장 바이트의 해시(FNV-1a)와 개수, 찾은 길과 광선과 미끄러짐과 벽과 무작위 자리, 무리의 자리와 속도를 f64 비트(16 진수)로 적는다.
 // - 러스트 쪽은 src/navigation3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
@@ -271,6 +271,57 @@ function runCrowdScene(lineList) {
 }
 
 //==============================================================================
+// 좁은 복도에 선 에이전트들이 지나가는 무리에게 길을 비켜 주고 돌아온다. 도중에 메시를 다시 굽는다.
+//==============================================================================
+function runYieldScene(lineList) {
+	const random = createRandom(31);
+	const source = new E.NavigationMeshSource3D();
+	const corridorId = source.addShape(E.Box3D.makeBox(6, 0.5, 0.8), vector(0, -0.5, 0));
+	source.addShape(E.Box3D.makeBox(3, 0.5, 4), vector(-8, -0.5, 0));
+	source.addShape(E.Box3D.makeBox(3, 0.5, 4), vector(8, -0.5, 0));
+	source.addShape(E.Box3D.makeBox(1, 0.5, 1), vector(1, -0.5, 1.5));
+	const mesh = E.NavigationMesh3D.build(new E.NavigationMeshSettings3D(), source);
+	const crowd = new E.NavigationCrowd3D();
+	const agentList = [];
+	const add = (position, target, priority, isYieldEnabled) => {
+		const definition = new E.NavigationAgentDefinition3D();
+		definition.position = position;
+		definition.avoidancePriority = priority;
+		const agent = crowd.getAgent(crowd.addAgent(definition));
+		agent.setYieldEnabled(isYieldEnabled);
+		if (target !== null) {
+			agent.setTarget(target);
+		}
+		agentList.push(agent);
+	};
+	for (let index = 0; index < 5; ++index) {
+		const x = index * 2 - 4;
+		add(vector(x, 0, 0), index % 2 === 0 ? null : vector(x + 0.5, 0, 0), index === 3 ? 10 : 50, index !== 4);
+	}
+	for (let step = 0; step < 1800; ++step) {
+		if (step === 120) {
+			for (let index = 0; index < 6; ++index) {
+				add(vector(random() * 3 - 10, 0, index - 2.5), vector(7 + random() * 3, 0, index - 2.5), 50, index % 2 === 0);
+			}
+		}
+		if (step === 500) {
+			source.takeChangedBounds();
+			source.setTransform(corridorId, vector(0, -0.5, 0), Quaternion.identity());
+			const builder = new E.NavigationMeshBuilder3D(mesh, source.takeChangedBounds());
+			while (!builder.step(mesh, source, 16)) {
+				// 다 구울 때까지.
+			}
+		}
+		crowd.update(mesh, STEP);
+		if (step % 60 === 59) {
+			for (const agent of agentList) {
+				lineList.push("yield " + step + " " + agent.getId() + " " + agent.getState() + " " + agent.isYielding() + " " + vectorBits(agent.getPosition()) + " " + toBits(agent.getRemainingDistance()));
+			}
+		}
+	}
+}
+
+//==============================================================================
 // 지형과 상자 계단과 메시 비탈과 바위로 된 맵. 물리 월드와 굽는 원본에 같은 모양을 넣고, 캐릭터 둘이 높은 바닥까지 걸어간다.
 //==============================================================================
 function runMapScene(lineList) {
@@ -436,6 +487,7 @@ function runComparisonScene() {
 	runHillScene(lineList);
 	runTowerScene(lineList);
 	runCrowdScene(lineList);
+	runYieldScene(lineList);
 	runMapScene(lineList);
 	runBrokenScene(lineList);
 	return lineList.join("\n") + "\n";

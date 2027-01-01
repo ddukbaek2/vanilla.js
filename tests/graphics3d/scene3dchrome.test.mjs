@@ -629,6 +629,53 @@ try {
 			materials: room.objects.map((object) => ({ name: object.name, baseColorFactor: object.color })), objects: objects,
 		});
 		const bakedPixels = drawScene(scene);
+		// 구운 뒤에 프리팹으로 묶은 것. (lightmapNames 가 구울 때의 이름을 남긴다, 안의 프리팹과 이름 바꾸기까지)
+		const roomData = JSON.parse(scene.toJsonText());
+		const writePrefabFile = (list) => new TextEncoder().encode(JSON.stringify({ kind: "scene3d", version: 1, colorSpace: "gamma", materials: roomData.materials, objects: list }));
+		const [firstObject, ...otherObjectList] = roomData.objects;
+		const groupedDifferenceList = [];
+		for (const lightmapNames of [Object.fromEntries([[`inner/${firstObject.name}`, firstObject.name], ...otherObjectList.map((object) => [object.name, object.name])]), undefined]) {
+			const groupedScene = await createScene({ ...roomData, objects: [] });
+			groupedScene.setFileBytes("inner.scene3d.json", writePrefabFile([firstObject]));
+			groupedScene.setFileBytes("room.scene3d.json", writePrefabFile([{ name: "inner", prefab: "inner.scene3d.json" }, ...otherObjectList]));
+			await groupedScene.addObject({ name: "room", prefab: "room.scene3d.json", ...(lightmapNames !== undefined ? { lightmapNames: lightmapNames } : {}) });
+			groupedDifferenceList.push(countDifferences(bakedPixels, drawScene(groupedScene)));
+			if (lightmapNames !== undefined) {
+				groupedScene.renameObject("room", "hall");
+				await groupedScene.reloadPrefab("room.scene3d.json");
+				groupedDifferenceList.push(countDifferences(bakedPixels, drawScene(groupedScene)));
+				await groupedScene.setObjectSettingsList([{ name: "hall", lightmapNames: null }]);
+				groupedDifferenceList.push(countDifferences(bakedPixels, drawScene(groupedScene)));
+			}
+			groupedScene.destroy();
+		}
+		// 씬에서 구울 장면 짓기. (굽는 설정, 정적 물체를 부모에서 물려받기, 프리팹 안의 것, 라이트맵을 받지 않는 것)
+		const readBakeData = (bakedScene) => JSON.parse(bakedScene.createLightBakeScene().toJsonText());
+		await scene.setObjectSettingsList(roomData.objects.map((object) => ({ name: object.name, lightBaking: { isStatic: true } })));
+		scene.setLightBakingSettings({ texelsPerUnit: 12, pointLightRadius: 0.1, lightProbes: { minimum: [-3, 0, -2], maximum: [3, 2, 2], spacing: 1 } });
+		const roomBake = readBakeData(scene);
+		const staticScene = await createScene({ kind: "scene3d", version: 1, materials: [{ name: "brick", baseColorTexture: { file: "textures/brick.png" }, baseColorFactor: [0.5, 0.25, 1] }], light: { sunColor: [1, 1, 1] }, objects: [
+			{ name: "hall", lightBaking: { isStatic: true }, scale: [2, 2, 2] }, { name: "moving", parent: "hall", mesh: { type: "box" }, lightBaking: { isStatic: false } }, { name: "hidden", parent: "hall", mesh: { type: "box" }, isVisible: false },
+			{ name: "probe", parent: "hall", model: "tests/graphics3d/testdata/outlinedepthprobe.glb", position: [1, 0, 0], lightBaking: { lightmapScale: 2 } }, { name: "fox", parent: "hall", model: "examples/ancientmountain/assets/fox.glb" }, { name: "free", mesh: { type: "box" } },
+		] });
+		staticScene.setFileBytes("part.scene3d.json", new TextEncoder().encode(JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "post", mesh: { type: "cylinder" }, position: [0, 3, 0] }] })));
+		await staticScene.addObject({ name: "part", parent: "hall", prefab: "part.scene3d.json" });
+		const staticBake = readBakeData(staticScene);
+		await staticScene.setObjectSettingsList([{ name: "free", lightmapName: "probe", lightBaking: { isStatic: true } }]);
+		let bakeError = "";
+		try {
+			staticScene.createLightBakeScene();
+		}
+		catch (error) {
+			bakeError = error.code;
+		}
+		staticScene.destroy();
+		const bakeResult = {
+			roomNames: roomBake.objects.map((object) => object.name).join() === roomData.objects.map((object) => object.name).join(), roomSettings: JSON.stringify(roomBake.settings), roomLights: roomBake.lights.map((light) => `${light.kind} ${light.bakeMode} ${light.radius}`).join(),
+			roomProbes: roomBake.lightProbes, roomColors: roomBake.objects.every((object, index) => roomBake.materials[object.material].baseColor.every((value, axis) => Math.abs(value - room.objects[index].color[axis]) < 1e-6)),
+			staticText: staticBake.objects.map((object) => `${object.name}:${object.mesh}:${object.lightmapScale}:${object.receivesLightmap}`).join(" "), meshText: staticBake.meshes.map((mesh) => `${mesh.name}:${mesh.file ?? mesh.indices.length > 0}`).join(" "),
+			postMatrix: staticBake.objects.find((object) => object.name === "part/post").matrix.slice(12, 15).join(), bakeError: bakeError,
+		};
 		await scene.setSettings(SceneSection3D.lightmap, null);
 		const plainPixels = drawScene(scene);
 		await scene.setSettings(SceneSection3D.lightProbes, folder + "lightprobes.json");
@@ -696,8 +743,19 @@ try {
 		const center = [canvas.width / 2, canvas.height / 2];
 		const result = { darkTop: readPixel(darkPixels, center[0], center[1] + 40), litTop: readPixel(litPixels, center[0], center[1] + 40), litBottom: readPixel(litPixels, center[0], center[1] - 40), redCenter: readPixel(redPixels, ...center), largeRedCenter: readPixel(largeRedPixels, ...center), capturedCenter: readPixel(capturedPixels, ...center) };
 		hdrScene.destroy();
-		return { ...result, bakedDifference: countDifferences(bakedPixels, handPixels), plainDifference: countDifferences(bakedPixels, plainPixels), probeDifference: countDifferences(plainPixels, probePixels), error: gl.getError() };
+		return { groupedDifferences: groupedDifferenceList, bakeResult: bakeResult, ...result, bakedDifference: countDifferences(bakedPixels, handPixels), plainDifference: countDifferences(bakedPixels, plainPixels), probeDifference: countDifferences(plainPixels, probePixels), error: gl.getError() };
 	});
+	const { bakeResult } = baked;
+	check(bakeResult.roomNames && bakeResult.roomColors, "구울 장면의 물체와 재질");
+	checkEqual(bakeResult.roomSettings, '{"texelsPerUnit":12}', "굽는 설정");
+	checkEqual(bakeResult.roomLights, "point baked 0.1,point baked 0.1", "구울 빛");
+	checkEqual(JSON.stringify(bakeResult.roomProbes.spacing), "[1,1,1]", "구울 프로브");
+	checkEqual(bakeResult.staticText, "probe:tests/graphics3d/testdata/outlinedepthprobe.glb:2:true fox:fox:1:false part/post:part/post:1:true", "정적 물체만 든다");
+	checkEqual(bakeResult.meshText, "tests/graphics3d/testdata/outlinedepthprobe.glb:tests/graphics3d/testdata/outlinedepthprobe.glb fox:true part/post:true", "구울 모형");
+	checkEqual(bakeResult.postMatrix, "0,6,0", "프리팹 안의 물체의 자리");
+	checkEqual(bakeResult.bakeError, "lightmapNameRepeated", "구울 때의 이름이 겹친다");
+	checkEqual(baked.groupedDifferences.slice(0, 2).join(), "0,0", "구운 것을 프리팹으로 묶은 화면의 다른 화소");
+	check(baked.groupedDifferences.slice(2).every((difference) => difference > 500), "구울 때의 이름이 없으면 라이트맵이 걸리지 않는다: " + baked.groupedDifferences.join());
 	checkEqual(baked.bakedDifference, 0, "손으로 건 라이트맵과 다른 화소");
 	check(baked.plainDifference > 10000, "라이트맵을 뺀 화면: 다른 화소 " + baked.plainDifference);
 	check(baked.probeDifference > 10000, "라이트 프로브를 건 화면: 다른 화소 " + baked.probeDifference);

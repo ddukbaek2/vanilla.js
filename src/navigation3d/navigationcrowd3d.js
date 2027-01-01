@@ -7,7 +7,7 @@ import { Vector3 } from "../base/vector3.js";
 import { chooseUsableNumber, isUsableNumber, isUsableVector } from "../physics3d/physicsmath3d.js";
 import { NavigationMesh3D } from "./navigationmesh3d.js";
 import { computeSegmentAmount } from "./navigationtile3d.js";
-import { NavigationPathPoint3D, NavigationPoint3D, NavigationQueryFilter3D, castRay, collectWalls, findCorridor, moveAlongSurface, pullString } from "./navigationquery3d.js";
+import { NavigationCorridor3D, NavigationPathPoint3D, NavigationPoint3D, NavigationQueryFilter3D, castRay, collectWalls, findCorridor, moveAlongSurface, pullString } from "./navigationquery3d.js";
 import { NavigationPlaneSet3D } from "./navigationavoidance3d.js";
 
 
@@ -24,6 +24,28 @@ const MAXIMUM_DETOUR_COUNT = 12;
 const SYMMETRY_BREAK = 0.02;
 // 먼저 온 이웃에 막혀 이보다 느려지면 다 온 것으로 본다. (가장 빠른 속도의 비)
 const CROWDED_SPEED = 0.25;
+// 막힌 채 이만큼 지나면 앞에 선 에이전트가 비켜 준다. (초)
+const YIELD_BLOCKED_TIME = 0.25;
+// 비켜 설 자리를 찾지 못했으면 이만큼 뒤에 다시 찾는다. (초)
+const YIELD_RETRY_TIME = 1;
+// 비키는 에이전트가 이만큼 막혀 있으면 그 자리에 선다. (초)
+const YIELD_STALL_TIME = 1;
+// 비켜 준 에이전트끼리 자리를 주고받는 수의 한도. (넘으면 그 자리에 머문다, 끝없이 주고받지 않게)
+const YIELD_MAXIMUM_TURNS = 3;
+// 비켜 설 자리를 길을 따라 찾는 거리. (이웃을 볼 거리의 배)
+const YIELD_SEARCH_SCALE = 4;
+// 길에서 비켜 서는 거리. (두 반지름의 합의 배)
+const YIELD_CLEARANCE = 1.05;
+
+
+//==============================================================================
+// 길을 비켜 주는 차례.
+//==============================================================================
+const YieldPhase3D = System.Object.freeze({
+	none: 0, // 비키지 않는다.
+	leaving: 1, // 비켜 설 자리로 가거나 거기서 기다린다.
+	returning: 2, // 있던 자리로 돌아간다.
+});
 
 
 //==============================================================================
@@ -158,6 +180,14 @@ class NavigationAgentData3D extends Object {
 		this.linkDuration = 0;
 		this.isLinkFinished = false;
 		this.neighborList = [];
+		this.cornerList = []; // 이번 걸음에 따라가는 꺾이는 점들. (걷는 중에만 쓴다)
+		this.blockedTime = 0; // 걷다가 막혀 있은 시간. (비켜 달라고 할 때마다 되돌린다)
+		this.stallTime = 0; // 비켜 서러 가거나 돌아가다가 막혀 있은 시간.
+		this.isYieldEnabled = false;
+		this.yieldPhase = YieldPhase3D.none;
+		this.settledPoint = null; // 멈춰 선 자리. (밀려나거나 비켜도 그대로다)
+		this.yieldState = NavigationAgentState3D.idle; // 비키기 앞의 상태.
+		this.yieldTurnCount = 0; // 비켜 준 에이전트끼리 자리를 주고받은 수. (제 길을 걷는 에이전트에게 비킬 때와 둘레가 잠잠할 때 0)
 	}
 }
 
@@ -220,6 +250,8 @@ export class NavigationAgent3D extends Object {
 		}
 		const data = this.#data;
 		data.target = Vector3.create(target.x, target.y, target.z);
+		data.yieldPhase = YieldPhase3D.none;
+		data.settledPoint = null;
 		data.isPathNeeded = true;
 		if (data.state !== NavigationAgentState3D.crossingLink && data.corridor === null) {
 			data.state = NavigationAgentState3D.waiting;
@@ -235,6 +267,8 @@ export class NavigationAgent3D extends Object {
 		data.goal = null;
 		data.corridor = null;
 		data.isPathNeeded = false;
+		data.yieldPhase = YieldPhase3D.none;
+		data.settledPoint = null;
 		data.nextCorner = null;
 		data.remainingDistance = 0;
 		if (data.state !== NavigationAgentState3D.crossingLink) {
@@ -390,6 +424,57 @@ export class NavigationAgent3D extends Object {
 	 */
 	setAvoidancePriority(avoidancePriority) {
 		this.#data.avoidancePriority = chooseUsableNumber(avoidancePriority, this.#data.avoidancePriority);
+	}
+
+	//==============================================================================
+	// 길을 비켜 줄지 설정. (처음은 끔)
+	// - 켜면, 멈춰 서 있는 동안(다 왔거나 목표가 없을 때) 좁은 길에서 남을 막았을 때 넓은 데로 비켜 섰다가 그가 지나가면 있던 자리로 돌아온다.
+	// - 비켜 설 자리가 없으면 그대로 서 있다. 비키는 동안의 상태는 walking 이고, 비켜 서서 기다릴 때는 arrived 다.
+	// - 돌아올 자리를 다른 에이전트가 차지했으면 그 앞에 선다. 목표를 새로 주거나 지우면 비키기를 그만둔다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isYieldEnabled 비켜 줄지.
+	 * @example <caption>좁은 복도에 먼저 와 선 에이전트가 뒤에 오는 에이전트에게 길을 내주기</caption>
+	 * import { Box3D, NavigationAgentDefinition3D, NavigationCrowd3D, NavigationMesh3D, NavigationMeshSettings3D, NavigationMeshSource3D, Vector3 } from "./vanilla.js";
+	 *
+	 * const source = new NavigationMeshSource3D();
+	 * source.addShape(Box3D.makeBox(8, 0.5, 0.8), Vector3.create(0, -0.5, 0));
+	 * source.addShape(Box3D.makeBox(2, 0.5, 3), Vector3.create(6, -0.5, 0));
+	 * const mesh = NavigationMesh3D.build(new NavigationMeshSettings3D(), source);
+	 * const crowd = new NavigationCrowd3D();
+	 * const definition = new NavigationAgentDefinition3D();
+	 * const guard = crowd.getAgent(crowd.addAgent(definition));
+	 * guard.setYieldEnabled(true);
+	 * definition.position = Vector3.create(-6, 0, 0);
+	 * const walker = crowd.getAgent(crowd.addAgent(definition));
+	 * walker.setTarget(Vector3.create(7, 0, 2));
+	 * for (let index = 0; index < 900; ++index) {
+	 * 	crowd.update(mesh, 1 / 60);
+	 * }
+	 * console.log(walker.getPosition().x > 6.5, guard.isYielding(), guard.getPosition().x < 0.5); // true false true
+	 */
+	setYieldEnabled(isYieldEnabled) {
+		this.#data.isYieldEnabled = isYieldEnabled === true;
+	}
+
+	//==============================================================================
+	// 길을 비켜 줄지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 비켜 주면 참.
+	 */
+	isYieldEnabled() {
+		return this.#data.isYieldEnabled;
+	}
+
+	//==============================================================================
+	// 길을 비켜 주는 중인지. (비켜 섰다가 있던 자리로 돌아올 때까지)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 비켜 주는 중이면 참.
+	 */
+	isYielding() {
+		return this.#data.yieldPhase !== YieldPhase3D.none;
 	}
 
 	//==============================================================================
@@ -560,6 +645,7 @@ export class NavigationCrowd3D extends Object {
 			steerAgent(mesh, agent, timeStep);
 		}
 		this.#collectNeighbors();
+		this.#giveWay(mesh, timeStep);
 		for (const agent of this.#agentList) {
 			this.#chooseVelocity(mesh, agent, timeStep);
 		}
@@ -586,6 +672,7 @@ export class NavigationCrowd3D extends Object {
 			agent.corridor = null;
 			agent.goal = null;
 			agent.isPartial = false;
+			agent.yieldPhase = YieldPhase3D.none;
 			const goal = mesh.findNearestPoint(agent.target, agent.filter);
 			if (goal === null) {
 				agent.state = NavigationAgentState3D.unreachable;
@@ -650,6 +737,64 @@ export class NavigationCrowd3D extends Object {
 			});
 			if (agent.neighborList.length > agent.maximumNeighborCount) {
 				agent.neighborList.length = agent.maximumNeighborCount;
+			}
+		}
+	}
+
+	//==============================================================================
+	// 좁은 길을 막고 선 에이전트를 비키게 하고, 다 지나갔으면 돌려보내기.
+	//==============================================================================
+	/**
+	 * @param { NavigationMesh3D } mesh
+	 * @param { number } timeStep
+	 */
+	#giveWay(mesh, timeStep) {
+		if (!this.#agentList.some((agent) => agent.isYieldEnabled || agent.yieldPhase !== YieldPhase3D.none)) {
+			return;
+		}
+		for (const agent of this.#agentList) {
+			if (agent.state === NavigationAgentState3D.idle) {
+				updateIdlePlace(agent);
+			}
+			const speedSquared = agent.velocityX * agent.velocityX + agent.velocityZ * agent.velocityZ;
+			const isBlocked = agent.state === NavigationAgentState3D.walking && agent.neighborList.length > 0 && speedSquared <= CROWDED_SPEED * CROWDED_SPEED * agent.maximumSpeed * agent.maximumSpeed;
+			agent.blockedTime = isBlocked ? agent.blockedTime + timeStep : 0;
+			agent.stallTime = isBlocked && agent.yieldPhase !== YieldPhase3D.none ? agent.stallTime + timeStep : 0;
+			if (agent.yieldTurnCount > 0 && agent.yieldPhase === YieldPhase3D.none && agent.neighborList.every((neighbor) => neighbor.agent.yieldPhase === YieldPhase3D.none)) {
+				agent.yieldTurnCount = 0;
+			}
+		}
+		for (const agent of this.#agentList) {
+			if (agent.blockedTime < YIELD_BLOCKED_TIME) {
+				continue;
+			}
+			for (const neighbor of agent.neighborList) {
+				const other = neighbor.agent;
+				const combinedRadius = agent.radius + other.radius;
+				if (neighbor.distanceSquared > combinedRadius * combinedRadius * 2.25) {
+					break;
+				}
+				const isStanding = other.state === NavigationAgentState3D.arrived || other.state === NavigationAgentState3D.idle || other.yieldPhase === YieldPhase3D.returning;
+				// 새 목표의 길 찾기를 기다리는 에이전트는 곧 스스로 떠난다.
+				if (!other.isYieldEnabled || !isStanding || other.isPathNeeded || other.polygon === 0 || isTargetShared(agent, other) || !canTakeTurn(agent, other) || measurePathTo(agent, other.x, other.z, combinedRadius * 0.98) < 0) {
+					continue;
+				}
+				agent.blockedTime = startYield(mesh, this.#agentList, other, agent) ? 0 : YIELD_BLOCKED_TIME - YIELD_RETRY_TIME;
+				break;
+			}
+		}
+		for (const agent of this.#agentList) {
+			if (agent.yieldPhase === YieldPhase3D.leaving && agent.state === NavigationAgentState3D.arrived) {
+				if (!isPlaceNeeded(this.#agentList, agent)) {
+					startReturn(mesh, this.#agentList, agent);
+				}
+			}
+			else if (agent.yieldPhase !== YieldPhase3D.none && agent.stallTime >= YIELD_STALL_TIME) {
+				if (agent.yieldPhase === YieldPhase3D.returning && !isPlaceTaken(this.#agentList, agent)) {
+					// 마주 오는 에이전트가 있다. 여기서 기다렸다가 다시 돌아간다.
+					agent.yieldPhase = YieldPhase3D.leaving;
+				}
+				stopYieldWalk(agent);
 			}
 		}
 	}
@@ -776,6 +921,9 @@ export class NavigationCrowd3D extends Object {
  * @param { boolean } isMeshChanged
  */
 function placeAgent(mesh, agent, isMeshChanged) {
+	if (isMeshChanged && agent.settledPoint !== null && !mesh.isPolygonValid(agent.settledPoint.polygon)) {
+		agent.settledPoint = mesh.findNearestPoint(agent.settledPoint.position, agent.filter);
+	}
 	if (agent.state === NavigationAgentState3D.crossingLink) {
 		if (agent.pendingPosition !== null) {
 			agent.x = agent.pendingPosition.x;
@@ -798,6 +946,7 @@ function placeAgent(mesh, agent, isMeshChanged) {
 			// 미끄러져 따라간 자리와 다르면 멀리 옮긴 것이다. (벽 너머, 다른 층)
 			if (offsetX * offsetX + offsetZ * offsetZ > agent.radius * agent.radius || System.Math.abs(position.y - agent.y) > agent.height * 0.5) {
 				agent.polygon = 0;
+				agent.settledPoint = null;
 			}
 		}
 		if (agent.polygon === 0) {
@@ -810,6 +959,8 @@ function placeAgent(mesh, agent, isMeshChanged) {
 		const point = mesh.findNearestPoint(Vector3.create(agent.x, agent.y, agent.z), agent.filter);
 		if (point === null) {
 			agent.state = NavigationAgentState3D.offMesh;
+			agent.yieldPhase = YieldPhase3D.none;
+			agent.settledPoint = null;
 			agent.corridor = null;
 			agent.velocityX = 0;
 			agent.velocityY = 0;
@@ -824,10 +975,19 @@ function placeAgent(mesh, agent, isMeshChanged) {
 		agent.y = point.position.y;
 		agent.z = point.position.z;
 		agent.polygon = point.polygon;
+		agent.yieldPhase = YieldPhase3D.none;
+		agent.yieldTurnCount = 0;
 		agent.corridor = null;
 		agent.isPathNeeded = agent.target !== null;
 		agent.state = agent.target !== null ? NavigationAgentState3D.waiting : NavigationAgentState3D.idle;
 		return;
+	}
+	if (isMeshChanged && agent.yieldPhase !== YieldPhase3D.none) {
+		// 비켜 설 자리도 있던 자리도 달라졌을 수 있다.
+		agent.yieldPhase = YieldPhase3D.none;
+		agent.yieldTurnCount = 0;
+		agent.corridor = null;
+		agent.state = agent.target !== null ? NavigationAgentState3D.waiting : NavigationAgentState3D.idle;
 	}
 	if (!isMeshChanged || agent.target === null) {
 		return;
@@ -871,26 +1031,21 @@ function steerAgent(mesh, agent, timeStep) {
 		const shiftX = agent.x - agent.arrivedX;
 		const shiftZ = agent.z - agent.arrivedZ;
 		if (shiftX * shiftX + shiftZ * shiftZ > agent.radius * agent.radius) {
-			agent.state = NavigationAgentState3D.walking;
+			if (agent.isYieldEnabled || agent.yieldPhase !== YieldPhase3D.none) {
+				// 지나가는 에이전트를 되밀지 않고 기다렸다가 돌아간다.
+				waitAside(agent);
+			}
+			else {
+				agent.state = NavigationAgentState3D.walking;
+			}
 		}
 	}
 	if (agent.state !== NavigationAgentState3D.walking) {
 		return;
 	}
-	const cornerList = pullString(agent.corridor, Vector3.create(agent.x, agent.y, agent.z), agent.goal);
-	let remaining = 0;
-	let previousX = agent.x;
-	let previousY = agent.y;
-	let previousZ = agent.z;
-	for (const corner of cornerList) {
-		const offsetX = corner.position.x - previousX;
-		const offsetY = corner.position.y - previousY;
-		const offsetZ = corner.position.z - previousZ;
-		remaining += System.Math.sqrt(offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ);
-		previousX = corner.position.x;
-		previousY = corner.position.y;
-		previousZ = corner.position.z;
-	}
+	const cornerList = useSight(mesh, agent, pullString(agent.corridor, Vector3.create(agent.x, agent.y, agent.z), agent.goal));
+	agent.cornerList = cornerList;
+	const remaining = measureCorners(Vector3.create(agent.x, agent.y, agent.z), cornerList);
 	agent.remainingDistance = remaining;
 
 	// 이미 다다른 모서리는 건너뛴다.
@@ -923,11 +1078,18 @@ function steerAgent(mesh, agent, timeStep) {
 	}
 	agent.nextCorner = cornerList[index].position;
 	const isLast = index + 1 === cornerList.length;
-	if (isLast && (distance <= agent.stoppingDistance || distance <= 0.001 || isTargetCrowded(agent, distance))) {
+	if (agent.yieldPhase !== YieldPhase3D.none) {
+		if (isLast && distance <= System.Math.max(reach, agent.radius * 0.1)) {
+			stopYieldWalk(agent);
+			return;
+		}
+	}
+	else if (isLast && (distance <= agent.stoppingDistance || distance <= 0.001 || isTargetCrowded(agent, distance))) {
 		agent.state = NavigationAgentState3D.arrived;
 		agent.arrivedX = agent.x;
 		agent.arrivedZ = agent.z;
 		agent.remainingDistance = 0;
+		agent.settledPoint = agent.settledPoint ?? new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon);
 		return;
 	}
 	// 끝에서 멈출 수 있는 속도까지만.
@@ -959,9 +1121,7 @@ function isTargetCrowded(agent, distance) {
 			continue;
 		}
 		const combinedRadius = agent.radius + other.radius;
-		const targetX = other.target.x - agent.target.x;
-		const targetZ = other.target.z - agent.target.z;
-		if (targetX * targetX + targetZ * targetZ > combinedRadius * combinedRadius) {
+		if (!isTargetShared(agent, other)) {
 			continue;
 		}
 		const offsetX = other.x - agent.x;
@@ -973,6 +1133,365 @@ function isTargetCrowded(agent, distance) {
 		}
 	}
 	return false;
+}
+
+//==============================================================================
+// 두 에이전트의 목표가 한자리인지.
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D } agent
+ * @param { NavigationAgentData3D } other
+ * @returns { boolean }
+ */
+function isTargetShared(agent, other) {
+	if (agent.target === null || other.target === null) {
+		return false;
+	}
+	const combinedRadius = agent.radius + other.radius;
+	const targetX = other.target.x - agent.target.x;
+	const targetZ = other.target.z - agent.target.z;
+	return targetX * targetX + targetZ * targetZ <= combinedRadius * combinedRadius;
+}
+
+//==============================================================================
+// 걷는 에이전트의 남은 길이 한 자리의 둘레를 지나는 데까지의 거리. (지나지 않으면 -1)
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D } agent
+ * @param { number } x
+ * @param { number } z
+ * @param { number } radius
+ * @returns { number }
+ */
+function measurePathTo(agent, x, z, radius) {
+	let startX = agent.x;
+	let startZ = agent.z;
+	let travel = 0;
+	for (const corner of agent.cornerList) {
+		const endX = corner.position.x;
+		const endZ = corner.position.z;
+		const length = System.Math.sqrt((endX - startX) * (endX - startX) + (endZ - startZ) * (endZ - startZ));
+		const amount = length > 0 ? computeSegmentAmount(x, z, startX, startZ, endX, endZ) : 0;
+		const offsetX = startX + (endX - startX) * amount - x;
+		const offsetZ = startZ + (endZ - startZ) * amount - z;
+		if (offsetX * offsetX + offsetZ * offsetZ < radius * radius) {
+			return travel + length * amount;
+		}
+		travel += length;
+		startX = endX;
+		startZ = endZ;
+	}
+	return -1;
+}
+
+//==============================================================================
+// 막힌 에이전트에게 비켜 줄 차례가 남았는지. (비켜 준 에이전트끼리만 센다)
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D } walker
+ * @param { NavigationAgentData3D } agent
+ * @returns { boolean }
+ */
+function canTakeTurn(walker, agent) {
+	if (walker.yieldPhase === YieldPhase3D.none || (walker.yieldPhase === YieldPhase3D.leaving && walker.yieldTurnCount === 0)) {
+		return true;
+	}
+	return System.Math.max(agent.yieldTurnCount, walker.yieldTurnCount) < YIELD_MAXIMUM_TURNS;
+}
+
+//==============================================================================
+// 비켜 서기 시작. (설 자리가 없으면 거짓)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D[] } agentList
+ * @param { NavigationAgentData3D } agent 비킬 에이전트.
+ * @param { NavigationAgentData3D } walker 막힌 에이전트.
+ * @returns { boolean }
+ */
+function startYield(mesh, agentList, agent, walker) {
+	const spot = findYieldSpot(mesh, agentList, agent, walker);
+	if (spot === null) {
+		return false;
+	}
+	if (agent.yieldPhase === YieldPhase3D.none) {
+		agent.yieldState = agent.state;
+	}
+	if (walker.yieldPhase === YieldPhase3D.none) {
+		agent.yieldTurnCount = 0;
+	}
+	else if (walker.yieldPhase === YieldPhase3D.leaving && walker.yieldTurnCount === 0) {
+		agent.yieldTurnCount = 1;
+	}
+	else {
+		agent.yieldTurnCount = System.Math.max(agent.yieldTurnCount, walker.yieldTurnCount) + 1;
+	}
+	agent.yieldPhase = YieldPhase3D.leaving;
+	agent.corridor = spot.corridor;
+	agent.cornerList = pullString(spot.corridor, Vector3.create(agent.x, agent.y, agent.z), spot.position);
+	agent.goal = spot.position;
+	agent.isPartial = false;
+	agent.isPathNeeded = false;
+	agent.detourCount = 0;
+	agent.blockedTime = 0;
+	agent.stallTime = 0;
+	agent.state = NavigationAgentState3D.walking;
+	return true;
+}
+
+//==============================================================================
+// 비켜 설 자리 찾기. (막힌 에이전트의 길을 앞으로 따라가며 옆으로 벗어날 수 있는 첫 자리, 길이 끝나면 그 너머)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D[] } agentList
+ * @param { NavigationAgentData3D } agent
+ * @param { NavigationAgentData3D } walker
+ * @returns { { position: Vector3, corridor: any } | null }
+ */
+function findYieldSpot(mesh, agentList, agent, walker) {
+	const combinedRadius = agent.radius + walker.radius;
+	const clearance = combinedRadius * YIELD_CLEARANCE;
+	const step = System.Math.max(0.05, agent.radius * 0.5);
+	const limit = agent.neighborDistance * YIELD_SEARCH_SCALE;
+	const start = new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon);
+	const first = System.Math.max(0, measurePathTo(walker, agent.x, agent.z, combinedRadius));
+	let place = first; // 다음에 볼 자리까지 길을 따라간 거리.
+	let travel = 0;
+	let previous = Vector3.create(walker.x, walker.y, walker.z);
+	let directionX = 0;
+	let directionZ = 0;
+	for (const corner of walker.cornerList) {
+		const end = corner.position;
+		const offsetX = end.x - previous.x;
+		const offsetZ = end.z - previous.z;
+		const length = System.Math.sqrt(offsetX * offsetX + offsetZ * offsetZ);
+		if (length > 0.001) {
+			directionX = offsetX / length;
+			directionZ = offsetZ / length;
+			const isLeft = (agent.x - previous.x) * -directionZ + (agent.z - previous.z) * directionX >= 0;
+			for (; place <= travel + length && place <= first + limit; place += step) {
+				const amount = (place - travel) / length;
+				const point = mesh.findNearestPoint(Vector3.create(previous.x + offsetX * amount, previous.y + (end.y - previous.y) * amount, previous.z + offsetZ * amount), agent.filter);
+				if (point === null) {
+					continue;
+				}
+				// 지금 치우친 쪽을 먼저 본다.
+				for (const side of isLeft ? [1, -1] : [-1, 1]) {
+					const spot = checkYieldSpot(mesh, agentList, agent, walker, start, point, -directionZ * side * clearance, directionX * side * clearance);
+					if (spot !== null) {
+						return spot;
+					}
+				}
+			}
+		}
+		travel += length;
+		previous = end;
+		if (corner.linkId !== 0) {
+			return null;
+		}
+	}
+	const last = mesh.findNearestPoint(previous, agent.filter);
+	if (last === null || (directionX === 0 && directionZ === 0)) {
+		return null;
+	}
+	for (let distance = clearance; travel + distance <= first + limit; distance += step) {
+		const spot = checkYieldSpot(mesh, agentList, agent, walker, start, last, directionX * distance, directionZ * distance);
+		if (spot !== null) {
+			return spot;
+		}
+	}
+	return null;
+}
+
+//==============================================================================
+// 비켜 설 자리로 쓸 수 있는지 보기. (면 위에서 곧게 닿고, 막힌 에이전트의 길과 선 에이전트를 비켜나고, 걸어갈 수 있다)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D[] } agentList
+ * @param { NavigationAgentData3D } agent
+ * @param { NavigationAgentData3D } walker
+ * @param { NavigationPoint3D } start
+ * @param { NavigationPoint3D } point 막힌 에이전트의 길 위의 자리.
+ * @param { number } offsetX 거기서 옮길 거리.
+ * @param { number } offsetZ
+ * @returns { { position: Vector3, corridor: any } | null }
+ */
+function checkYieldSpot(mesh, agentList, agent, walker, start, point, offsetX, offsetZ) {
+	const x = point.position.x + offsetX;
+	const z = point.position.z + offsetZ;
+	if (measurePathTo(walker, x, z, agent.radius + walker.radius) >= 0) {
+		return null;
+	}
+	const ray = castRay(mesh, point, x, z, agent.filter);
+	if (ray.isHit) {
+		return null;
+	}
+	const position = mesh.clampToPolygon(ray.polygon, Vector3.create(x, point.position.y, z));
+	for (const other of agentList) {
+		// 서 있는 자리나 비켜 서러 가는 자리를 차지한 에이전트.
+		if (other === agent || other === walker || (other.state === NavigationAgentState3D.walking && other.yieldPhase !== YieldPhase3D.leaving)) {
+			continue;
+		}
+		const isWalking = other.state === NavigationAgentState3D.walking;
+		const gapX = (isWalking ? other.goal.x : other.x) - x;
+		const gapZ = (isWalking ? other.goal.z : other.z) - z;
+		const combinedRadius = agent.radius + other.radius;
+		if (System.Math.abs(other.y - position.y) < System.Math.max(agent.height, other.height) && gapX * gapX + gapZ * gapZ < combinedRadius * combinedRadius) {
+			return null;
+		}
+	}
+	const corridor = findCorridor(mesh, start, new NavigationPoint3D(position, ray.polygon), agent.filter);
+	return corridor.isComplete ? { position, corridor } : null;
+}
+
+//==============================================================================
+// 목표 없이 선 에이전트의 자리 적어 두기. (비켜 주는 에이전트가 밀려났으면 기다렸다가 돌아가게 한다)
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D } agent
+ */
+function updateIdlePlace(agent) {
+	if (!agent.isYieldEnabled || agent.polygon === 0) {
+		agent.settledPoint = null;
+		return;
+	}
+	if (agent.settledPoint === null) {
+		agent.settledPoint = new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon);
+		return;
+	}
+	const shiftX = agent.x - agent.settledPoint.position.x;
+	const shiftZ = agent.z - agent.settledPoint.position.z;
+	if (shiftX * shiftX + shiftZ * shiftZ > agent.radius * agent.radius) {
+		waitAside(agent);
+	}
+}
+
+//==============================================================================
+// 밀려난 자리에서 기다리기. (길이 비면 선 자리로 돌아간다)
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D } agent
+ */
+function waitAside(agent) {
+	if (agent.settledPoint === null) {
+		// 있던 자리의 면이 없어졌다.
+		agent.settledPoint = new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon);
+	}
+	if (agent.yieldPhase === YieldPhase3D.none) {
+		agent.yieldState = agent.state;
+	}
+	if (agent.neighborList.some((neighbor) => neighbor.agent.state === NavigationAgentState3D.walking && neighbor.agent.yieldPhase === YieldPhase3D.none)) {
+		agent.yieldTurnCount = 0;
+	}
+	agent.yieldPhase = YieldPhase3D.leaving;
+	stopYieldWalk(agent);
+}
+
+//==============================================================================
+// 선 자리를 지나갈 에이전트가 남았는지.
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D[] } agentList
+ * @param { NavigationAgentData3D } agent
+ * @returns { boolean }
+ */
+function isPlaceNeeded(agentList, agent) {
+	const home = agent.settledPoint.position;
+	for (const other of agentList) {
+		if (other === agent || other.state !== NavigationAgentState3D.walking) {
+			continue;
+		}
+		const distance = measurePathTo(other, home.x, home.z, agent.radius + other.radius);
+		if (distance >= 0 && distance <= agent.neighborDistance * YIELD_SEARCH_SCALE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//==============================================================================
+// 선 자리를 다른 에이전트가 차지하고 섰는지.
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D[] } agentList
+ * @param { NavigationAgentData3D } agent
+ * @returns { boolean }
+ */
+function isPlaceTaken(agentList, agent) {
+	const home = agent.settledPoint.position;
+	for (const other of agentList) {
+		const combinedRadius = agent.radius + other.radius;
+		const isStanding = other.yieldPhase === YieldPhase3D.none && (other.state === NavigationAgentState3D.arrived || other.state === NavigationAgentState3D.idle);
+		const offsetX = other.x - home.x;
+		const offsetZ = other.z - home.z;
+		if (other !== agent && isStanding && System.Math.abs(other.y - home.y) < System.Math.max(agent.height, other.height) && offsetX * offsetX + offsetZ * offsetZ < combinedRadius * combinedRadius) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//==============================================================================
+// 선 자리로 돌아가기 시작. (돌아갈 길에 걷는 에이전트가 있으면 기다리고, 갈 수 없게 됐으면 여기에 머문다)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D[] } agentList
+ * @param { NavigationAgentData3D } agent
+ */
+function startReturn(mesh, agentList, agent) {
+	const position = Vector3.create(agent.x, agent.y, agent.z);
+	const corridor = findCorridor(mesh, new NavigationPoint3D(position, agent.polygon), agent.settledPoint, agent.filter);
+	if (!corridor.isComplete || agent.yieldTurnCount >= YIELD_MAXIMUM_TURNS) {
+		agent.yieldPhase = YieldPhase3D.returning;
+		stopYieldWalk(agent);
+		return;
+	}
+	agent.cornerList = pullString(corridor, position, agent.settledPoint.position);
+	for (const other of agentList) {
+		if (other !== agent && other.state === NavigationAgentState3D.walking && measurePathTo(agent, other.x, other.z, agent.radius + other.radius) >= 0) {
+			return;
+		}
+	}
+	agent.yieldPhase = YieldPhase3D.returning;
+	agent.yieldTurnCount += 1;
+	agent.corridor = corridor;
+	agent.goal = agent.settledPoint.position;
+	agent.isPartial = false;
+	agent.detourCount = 0;
+	agent.blockedTime = 0;
+	agent.stallTime = 0;
+	agent.state = NavigationAgentState3D.walking;
+}
+
+//==============================================================================
+// 비켜 서러 가기나 돌아가기를 마치기. (돌아왔으면 비키기 앞의 상태로)
+//==============================================================================
+/**
+ * @param { NavigationAgentData3D } agent
+ */
+function stopYieldWalk(agent) {
+	agent.state = NavigationAgentState3D.arrived;
+	agent.arrivedX = agent.x;
+	agent.arrivedZ = agent.z;
+	agent.remainingDistance = 0;
+	agent.blockedTime = 0;
+	agent.stallTime = 0;
+	agent.desiredX = 0;
+	agent.desiredZ = 0;
+	if (agent.yieldPhase === YieldPhase3D.leaving) {
+		return;
+	}
+	agent.yieldPhase = YieldPhase3D.none;
+	agent.settledPoint = new NavigationPoint3D(Vector3.create(agent.x, agent.y, agent.z), agent.polygon);
+	if (agent.yieldState === NavigationAgentState3D.idle) {
+		agent.state = NavigationAgentState3D.idle;
+		agent.corridor = null;
+		agent.goal = null;
+		agent.nextCorner = null;
+	}
 }
 
 //==============================================================================
@@ -1100,6 +1619,7 @@ function slideAgent(mesh, agent, targetX, targetZ) {
 		}
 	}
 	if (corridorIndex < 0) {
+		agent.yieldPhase = YieldPhase3D.none;
 		agent.isPathNeeded = agent.target !== null;
 		agent.corridor = null;
 		agent.state = agent.target !== null ? NavigationAgentState3D.waiting : NavigationAgentState3D.idle;
@@ -1108,28 +1628,152 @@ function slideAgent(mesh, agent, targetX, targetZ) {
 	const polygonList = [];
 	const portalList = [];
 	const linkList = [];
-	const portal = new System.Float64Array(6);
 	for (let index = move.polygonList.length - 1; index > visitedIndex; --index) {
-		const polygon = move.polygonList[index];
-		const next = move.polygonList[index - 1];
-		const tile = mesh.getTileOfPolygon(polygon);
-		for (let link = tile.linkFirst[polygon % POLYGON_RANGE]; link >= 0; link = tile.linkNext[link]) {
-			if (tile.linkTarget[link] === next) {
-				tile.writePortal(polygon % POLYGON_RANGE, link, portal, 0);
-				break;
-			}
-		}
-		polygonList.push(polygon);
+		polygonList.push(move.polygonList[index]);
 		linkList.push(0);
-		for (let component = 0; component < 6; ++component) {
-			portalList.push(portal[component]);
-		}
+		pushPortal(mesh, move.polygonList[index], move.polygonList[index - 1], portalList);
 	}
 	agent.detourCount = polygonList.length === 0 ? 0 : agent.detourCount + polygonList.length;
-	if (agent.detourCount > MAXIMUM_DETOUR_COUNT) {
+	if (agent.detourCount > MAXIMUM_DETOUR_COUNT && agent.yieldPhase === YieldPhase3D.none) {
 		agent.isPathNeeded = agent.target !== null;
 	}
 	corridor.polygonList = polygonList.concat(corridor.polygonList.slice(corridorIndex));
 	corridor.portalList = portalList.concat(corridor.portalList.slice(corridorIndex * 6));
 	corridor.linkList = linkList.concat(corridor.linkList.slice(corridorIndex));
+	if (polygonList.length > 0) {
+		useNearPolygon(mesh, agent);
+	}
+}
+
+//==============================================================================
+// 맞닿은 두 다각형의 문턱 더하기. (닿지 않으면 거짓)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { number } polygon
+ * @param { number } next
+ * @param { number[] } portalList
+ * @returns { boolean }
+ */
+function pushPortal(mesh, polygon, next, portalList) {
+	const tile = mesh.getTileOfPolygon(polygon);
+	for (let link = tile.linkFirst[polygon % POLYGON_RANGE]; link >= 0; link = tile.linkNext[link]) {
+		if (tile.linkTarget[link] === next) {
+			const portal = new System.Float64Array(6);
+			tile.writePortal(polygon % POLYGON_RANGE, link, portal, 0);
+			portalList.push(...portal);
+			return true;
+		}
+	}
+	return false;
+}
+
+//==============================================================================
+// 길의 앞을 다른 다각형들로 바꾸기. (바꾼 길이 더 짧을 때만)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D } agent
+ * @param { number[] } frontList 선 다각형부터 길과 만나는 다각형까지.
+ * @param { number } corridorIndex 만나는 다각형의 길에서의 차례. (길의 끝까지 다 바꾸면 -1)
+ */
+function replaceCorridorFront(mesh, agent, frontList, corridorIndex) {
+	const corridor = agent.corridor;
+	const readCost = (polygon) => agent.filter.getAreaCost(mesh.getTileOfPolygon(polygon).data.polygonAreas[polygon % POLYGON_RANGE]);
+	const replacedList = corridorIndex >= 0 ? corridor.polygonList.slice(0, corridorIndex + 1) : corridor.polygonList;
+	if (System.Math.max(...frontList.map(readCost)) > System.Math.min(...replacedList.map(readCost))) {
+		// 비싼 구역을 돌아가던 길이다.
+		return;
+	}
+	const portalList = [];
+	for (let index = 0; index + 1 < frontList.length; ++index) {
+		if (!pushPortal(mesh, frontList[index], frontList[index + 1], portalList)) {
+			return;
+		}
+	}
+	const shorter = new NavigationCorridor3D();
+	shorter.isComplete = corridor.isComplete;
+	shorter.cost = corridor.cost;
+	shorter.polygonList = frontList.slice();
+	shorter.portalList = portalList;
+	shorter.linkList = frontList.slice(1).fill(0);
+	if (corridorIndex >= 0) {
+		shorter.polygonList = shorter.polygonList.concat(corridor.polygonList.slice(corridorIndex + 1));
+		shorter.portalList = shorter.portalList.concat(corridor.portalList.slice(corridorIndex * 6));
+		shorter.linkList = shorter.linkList.concat(corridor.linkList.slice(corridorIndex));
+	}
+	const position = Vector3.create(agent.x, agent.y, agent.z);
+	if (measureCorners(position, pullString(shorter, position, agent.goal)) < measureCorners(position, pullString(corridor, position, agent.goal))) {
+		agent.corridor = shorter;
+	}
+}
+
+//==============================================================================
+// 밀려나 앞에 붙은 길이 돌아가면 질러가기. (선 다각형이 길의 더 먼 다각형과 바로 닿을 때)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D } agent
+ */
+function useNearPolygon(mesh, agent) {
+	const polygonList = agent.corridor.polygonList;
+	const tile = mesh.getTileOfPolygon(polygonList[0]);
+	let farIndex = 1;
+	for (let link = tile.linkFirst[polygonList[0] % POLYGON_RANGE]; link >= 0; link = tile.linkNext[link]) {
+		farIndex = System.Math.max(farIndex, polygonList.lastIndexOf(tile.linkTarget[link]));
+	}
+	if (farIndex > 1) {
+		replaceCorridorFront(mesh, agent, [polygonList[0], polygonList[farIndex]], farIndex);
+	}
+}
+
+//==============================================================================
+// 다음다음 꺾이는 점이 바로 보이면 곧게 가기. (밀려난 자리에서는 처음 찾은 길이 돌아가는 길일 수 있다)
+//==============================================================================
+/**
+ * @param { NavigationMesh3D } mesh
+ * @param { NavigationAgentData3D } agent
+ * @param { NavigationPathPoint3D[] } cornerList 지금 길의 꺾이는 점.
+ * @returns { NavigationPathPoint3D[] } 고른 길의 꺾이는 점.
+ */
+function useSight(mesh, agent, cornerList) {
+	if (cornerList.length < 2 || cornerList[0].linkId !== 0) {
+		return cornerList;
+	}
+	const position = Vector3.create(agent.x, agent.y, agent.z);
+	const next = cornerList[1].position;
+	const sight = castRay(mesh, new NavigationPoint3D(position, agent.polygon), next.x, next.z, agent.filter);
+	const corridorIndex = agent.corridor.polygonList.lastIndexOf(sight.polygon);
+	// 목표가 두 다각형의 경계에 있으면 길에 없는 쪽에서 끝날 수 있다.
+	const isGoalSeen = corridorIndex < 0 && cornerList.length === 2 && cornerList[1].linkId === 0;
+	if (sight.isHit || (corridorIndex <= 0 && !isGoalSeen)) {
+		return cornerList;
+	}
+	if (isGoalSeen && System.Math.abs(mesh.getTileOfPolygon(sight.polygon).getHeight(sight.polygon % POLYGON_RANGE, next.x, next.z) - next.y) > mesh.getSettingsReference().stepHeight) {
+		// 다른 층이다.
+		return cornerList;
+	}
+	replaceCorridorFront(mesh, agent, sight.polygonList, corridorIndex);
+	return pullString(agent.corridor, position, agent.goal);
+}
+
+//==============================================================================
+// 꺾이는 점들을 잇는 길이.
+//==============================================================================
+/**
+ * @param { Vector3 } start
+ * @param { NavigationPathPoint3D[] } cornerList
+ * @returns { number }
+ */
+function measureCorners(start, cornerList) {
+	let length = 0;
+	let previous = start;
+	for (const corner of cornerList) {
+		const offsetX = corner.position.x - previous.x;
+		const offsetY = corner.position.y - previous.y;
+		const offsetZ = corner.position.z - previous.z;
+		length += System.Math.sqrt(offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ);
+		previous = corner.position;
+	}
+	return length;
 }

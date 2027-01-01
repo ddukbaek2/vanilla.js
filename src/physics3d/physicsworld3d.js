@@ -18,7 +18,7 @@ import { ShapeDefinition3D, QueryFilter3D, ShapeData3D, Shape3D, setShapeGeometr
 import { CollisionWork3D, CONTACT_POINT_STRIDE, collideConvexShapes, reduceContactPoints } from "./narrowphase3d.js";
 import { TriangleWork3D, appendToCluster, collideTriangle, compactCluster, getClusterBase } from "./trianglecollision3d.js";
 import { BODY_ROTATION, BODY_STRIDE, MANIFOLD_STRIDE, Contact3D, Manifold3D, StepContext3D, applyManifoldRestitution, integrateBodyPosition, integrateBodyVelocity, loadSolverBody, loadStaticSolverBody, orderContacts, prepareManifold, solveManifold, storeManifoldImpulses, warmStartManifold } from "./solver3d.js";
-import { JOINT_MODE_RELAX, JOINT_MODE_SOLVE, JOINT_MODE_WARM_START, BallJointDefinition3D, DistanceJointDefinition3D, HingeJointDefinition3D, Joint3D, JointData3D, JointType3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, computeAnchorDistance, computeAxisTranslation, computeHingeAngle, computeSteeringAngle, computeTwistAngle, measureJoint, prepareJoint, solveJoint } from "./joint3d.js";
+import { JOINT_MODE_RELAX, JOINT_MODE_SOLVE, JOINT_MODE_WARM_START, BallJointDefinition3D, DistanceJointDefinition3D, HingeJointDefinition3D, Joint3D, JointData3D, JointType3D, MotorJointDefinition3D, MouseJointDefinition3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, computeAnchorDistance, computeAxisTranslation, computeHingeAngle, computeSteeringAngle, computeTwistAngle, measureJoint, prepareJoint, solveJoint } from "./joint3d.js";
 import { BodySweep3D, QueryWork3D, castShapeOnShape, computeShapeImpact, computeShapePenetration, isShapeOverlapped, rayCastShape } from "./query3d.js";
 
 
@@ -444,7 +444,7 @@ class WorldState3D extends Object {
 
 //==============================================================================
 // 3D 물리 월드.
-// - 강체(정적, 운동학, 동적), 모양(공, 캡슐, 상자, 볼록 다면체, 삼각형 메시, 높이판), 이음매(거리, 공, 경첩, 미닫이, 고정, 바퀴)를 들고 걸음을 돌린다. 메시와 높이판은 동적 몸에 붙이지 못한다.
+// - 강체(정적, 운동학, 동적), 모양(공, 캡슐, 상자, 볼록 다면체, 삼각형 메시, 높이판), 이음매(거리, 공, 경첩, 미닫이, 고정, 바퀴, 모터, 마우스)를 들고 걸음을 돌린다. 메시와 높이판은 동적 몸에 붙이지 못한다.
 //   기능은 유니티 Rigidbody 와 Collider, 언리얼 Chaos 강체, 고도 RigidBody3D 의 바닥을 기준으로 했다.
 // - 넓은 단계는 동적 AABB 나무(DynamicTree3D), 좁은 단계는 거리(GJK)와 분리축, 면 자르기, 풀이기는 2D 물리와 같은 부드러운 걸음이다.
 //   붙어 있는 몸끼리 섬으로 묶어 가만히 있으면 섬째 재운다. 빠른 몸은 정적 모양을 뚫지 않게 맞닿는 때를 찾아 멈춘다.
@@ -710,6 +710,89 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
+	// 몸 종류 바꾸기. (부서져 떨어지는 문, 손에 들었다 놓는 물건, 멈춰 세운 상자)
+	//==============================================================================
+	/**
+	 * 만든 뒤에 몸의 종류를 바꾼다. 모양, 이음매, 아이디, 자리는 그대로다.
+	 * - 질량을 바로 다시 셈하고, 닿아 있거나 이음매로 이은 몸을 깨운다.
+	 * - 정적 몸이 되면 속도와 힘이 0 이 된다. 다른 종류가 되면 깨어나고, 움직이던 속도를 이어 간다.
+	 * - 새 종류로는 부딪히지 않는 짝의 닿음은 끝난다. (끝 사건을 낸다)
+	 * - 삼각형 메시나 높이맵이 붙은 몸은 동적 몸이 되지 못한다. (createShape 와 같은 한도)
+	 * @param { BodyId3D } bodyId 몸 아이디.
+	 * @param { number } type BodyType3D 값.
+	 * @returns { boolean } 그 종류가 되었으면 참. (이미 그 종류여도 참, 몸이 없거나 될 수 없는 종류면 거짓)
+	 * @example
+	 * import { BodyDefinition3D, BodyType3D, Box3D, PhysicsWorld3D, ShapeDefinition3D, WorldDefinition3D } from "./vanilla.js";
+	 *
+	 * const world = new PhysicsWorld3D(new WorldDefinition3D());
+	 * const crateId = world.createBody(new BodyDefinition3D());
+	 * world.createShape(crateId, new ShapeDefinition3D(), Box3D.makeBox(0.5, 0.5, 0.5));
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y); // 0
+	 * world.setBodyType(crateId, BodyType3D.dynamic);
+	 * world.advance(0.5);
+	 * console.log(world.getBody(crateId).getPosition().y < 0); // true
+	 */
+	setBodyType(bodyId, type) {
+		const state = this.getState();
+		const index = this.resolveBodyIndex(bodyId);
+		if (index < 0 || (type !== BodyType3D.static && type !== BodyType3D.kinematic && type !== BodyType3D.dynamic)) {
+			return false;
+		}
+		const data = state.bodyDataList[index];
+		if (data.type === type) {
+			return true;
+		}
+		if (type === BodyType3D.dynamic && data.shapeIdList.some((shapeId) => isStaticOnlyShape(state.shapeDataList[shapeId.getIndex()].type))) {
+			return false;
+		}
+		// 기대거나 디디던 몸은 잠들어 있어도 다시 셈해야 한다.
+		for (const contact of state.contactList) {
+			if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === index || contact.bodyIndexB === index)) {
+				this.wakeBodyIndex(contact.bodyIndexA);
+				this.wakeBodyIndex(contact.bodyIndexB);
+			}
+		}
+		for (const jointIndex of data.jointIndexList) {
+			const jointData = state.jointDataList[jointIndex];
+			this.wakeBodyIndex(jointData.bodyIndexA);
+			this.wakeBodyIndex(jointData.bodyIndexB);
+		}
+		data.type = type;
+		data.isAwake = type !== BodyType3D.static;
+		data.sleepTime = 0;
+		if (type === BodyType3D.static) {
+			data.linearVelocityX = 0;
+			data.linearVelocityY = 0;
+			data.linearVelocityZ = 0;
+			data.angularVelocityX = 0;
+			data.angularVelocityY = 0;
+			data.angularVelocityZ = 0;
+		}
+		if (type !== BodyType3D.dynamic) {
+			data.forceX = 0;
+			data.forceY = 0;
+			data.forceZ = 0;
+			data.torqueX = 0;
+			data.torqueY = 0;
+			data.torqueZ = 0;
+		}
+		this.updateBodyMass(index);
+		applyMotionLocks(data);
+		for (let contactIndex = 0; contactIndex < state.contactList.length; ++contactIndex) {
+			const contact = state.contactList[contactIndex];
+			if (contact.isAlive && (contact.bodyIndexA === index || contact.bodyIndexB === index) && !this.shouldShapesCollide(contact.shapeIndexA, contact.shapeIndexB)) {
+				this.destroyContact(contactIndex);
+			}
+		}
+		// 상자의 여유가 종류마다 다르고, 새로 부딪히게 된 짝을 찾아야 한다.
+		for (const shapeId of data.shapeIdList) {
+			this.synchronizeProxy(shapeId.getIndex(), true);
+		}
+		return true;
+	}
+
+	//==============================================================================
 	// 몸 아이디의 칸 번호. (없거나 세대가 다르면 -1, 안에서 쓴다)
 	//==============================================================================
 	/**
@@ -880,7 +963,7 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		const bodyData = state.bodyDataList[bodyIndex];
-		if (bodyData.type === BodyType3D.dynamic && (data.type === ShapeType3D.triangleMesh || data.type === ShapeType3D.heightField)) {
+		if (bodyData.type === BodyType3D.dynamic && isStaticOnlyShape(data.type)) {
 			return null;
 		}
 		let index = state.shapeDataList.length;
@@ -1048,16 +1131,18 @@ export class PhysicsWorld3D extends Object {
 	 * @private
 	 * @param { number } type
 	 * @param { object } definition
+	 * @param { Vector3 } localAnchorA 첫 몸 기준 닻. (마우스 이음매는 정의에 없다)
 	 * @returns { JointData3D | null }
 	 */
-	createJointInternal(type, definition) {
+	createJointInternal(type, definition, localAnchorA = definition.localAnchorA) {
 		const state = this.getState();
 		const bodyIndexA = this.resolveBodyIndex(definition.bodyIdA);
 		const bodyIndexB = this.resolveBodyIndex(definition.bodyIdB);
-		if (bodyIndexA < 0 || bodyIndexB < 0 || bodyIndexA === bodyIndexB || !isUsableVector(definition.localAnchorA) || !isUsableVector(definition.localAnchorB)) {
+		if (bodyIndexA < 0 || bodyIndexB < 0 || bodyIndexA === bodyIndexB || !isUsableVector(localAnchorA) || !isUsableVector(definition.localAnchorB)) {
 			return null;
 		}
-		if (type !== JointType3D.distance && (!isUsableRotation(definition.localRotationA) || !isUsableRotation(definition.localRotationB))) {
+		const hasRotation = type !== JointType3D.distance && type !== JointType3D.mouse;
+		if (hasRotation && (!isUsableRotation(definition.localRotationA) || !isUsableRotation(definition.localRotationB))) {
 			return null;
 		}
 		let index = state.jointDataList.length;
@@ -1078,13 +1163,13 @@ export class PhysicsWorld3D extends Object {
 		data.bodyIndexB = bodyIndexB;
 		data.bodyIdA = bodyA.id;
 		data.bodyIdB = bodyB.id;
-		data.localAnchorAX = definition.localAnchorA.x;
-		data.localAnchorAY = definition.localAnchorA.y;
-		data.localAnchorAZ = definition.localAnchorA.z;
+		data.localAnchorAX = localAnchorA.x;
+		data.localAnchorAY = localAnchorA.y;
+		data.localAnchorAZ = localAnchorA.z;
 		data.localAnchorBX = definition.localAnchorB.x;
 		data.localAnchorBY = definition.localAnchorB.y;
 		data.localAnchorBZ = definition.localAnchorB.z;
-		if (type !== JointType3D.distance) {
+		if (hasRotation) {
 			data.localRotationAX = definition.localRotationA.x;
 			data.localRotationAY = definition.localRotationA.y;
 			data.localRotationAZ = definition.localRotationA.z;
@@ -1252,6 +1337,59 @@ export class PhysicsWorld3D extends Object {
 		data.steeringAngle = chooseUsableNumber(definition.steeringAngle, 0);
 		data.angularHertz = System.Math.max(0, chooseUsableNumber(definition.steeringHertz, 0));
 		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(definition.steeringDampingRatio, 0));
+		return data.id;
+	}
+
+	//==============================================================================
+	// 모터 이음매 만들기.
+	//==============================================================================
+	/**
+	 * @param { MotorJointDefinition3D } definition 모터 이음매 정의.
+	 * @returns { JointId3D | null } 새 이음매 아이디. (몸이 없으면 null)
+	 */
+	createMotorJoint(definition) {
+		const data = this.createJointInternal(JointType3D.motor, definition);
+		if (data === null) {
+			return null;
+		}
+		data.motorVelocityX = chooseUsableNumber(definition.linearVelocity.x, 0);
+		data.motorVelocityY = chooseUsableNumber(definition.linearVelocity.y, 0);
+		data.motorVelocityZ = chooseUsableNumber(definition.linearVelocity.z, 0);
+		data.maxMotorForce = System.Math.max(0, chooseNumber(definition.maxMotorForce, 0));
+		data.motorAngularVelocityX = chooseUsableNumber(definition.angularVelocity.x, 0);
+		data.motorAngularVelocityY = chooseUsableNumber(definition.angularVelocity.y, 0);
+		data.motorAngularVelocityZ = chooseUsableNumber(definition.angularVelocity.z, 0);
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(definition.maxMotorTorque, 0));
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(definition.linearHertz, 0));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(definition.linearDampingRatio, 0));
+		data.maxSpringForce = System.Math.max(0, chooseNumber(definition.maxSpringForce, 0));
+		data.angularHertz = System.Math.max(0, chooseUsableNumber(definition.angularHertz, 0));
+		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(definition.angularDampingRatio, 0));
+		data.maxSpringTorque = System.Math.max(0, chooseNumber(definition.maxSpringTorque, 0));
+		return data.id;
+	}
+
+	//==============================================================================
+	// 마우스 이음매 만들기.
+	//==============================================================================
+	/**
+	 * @param { MouseJointDefinition3D } definition 마우스 이음매 정의.
+	 * @returns { JointId3D | null } 새 이음매 아이디. (몸이 없으면 null)
+	 */
+	createMouseJoint(definition) {
+		if (!isUsableVector(definition.target)) {
+			return null;
+		}
+		const data = this.createJointInternal(JointType3D.mouse, definition, Vector3.zero());
+		if (data === null) {
+			return null;
+		}
+		data.targetX = definition.target.x;
+		data.targetY = definition.target.y;
+		data.targetZ = definition.target.z;
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(definition.hertz, 0));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(definition.dampingRatio, 0));
+		data.maxSpringForce = System.Math.max(0, chooseNumber(definition.maxForce, 0));
 		return data.id;
 	}
 
@@ -3002,6 +3140,17 @@ function createQueryShape(geometry, position, rotation) {
 	writeRotationMatrix(rotation.x, rotation.y, rotation.z, rotation.w, matrix, 0);
 	moveShape(queryData, position.x, position.y, position.z, matrix);
 	return queryData;
+}
+
+//==============================================================================
+// 동적 몸에 붙지 못하는 모양인지. (속이 비어 질량이 없는 삼각형 메시와 높이맵, 안에서 쓴다)
+//==============================================================================
+/**
+ * @param { number } type ShapeType3D 값.
+ * @returns { boolean }
+ */
+function isStaticOnlyShape(type) {
+	return type === ShapeType3D.triangleMesh || type === ShapeType3D.heightField;
 }
 
 //==============================================================================

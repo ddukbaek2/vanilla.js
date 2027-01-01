@@ -167,7 +167,8 @@ export function duplicate(data, layout, selection) {
 	const rootNameList = layout.readRootNameList(selection.filter((id) => id.startsWith("object:")).map((id) => id.slice(7)));
 	if (rootNameList.length > 0) {
 		const objectList = rootNameList.flatMap((name) => layout.readBranchNameList(name)).map((name) => layout.findObject(name));
-		const added = addObjects(result, objectList);
+		// 구울 때의 이름은 물체마다 하나다. 사본은 다시 구울 때까지 라이트맵을 받지 않는다.
+		const added = addObjects(result, objectList.map(({ lightmapName, lightmapNames, ...object }) => object));
 		result = added.data;
 		nextSelection.push(...added.selection);
 		result = duplicateAttached(result, added.nameTable);

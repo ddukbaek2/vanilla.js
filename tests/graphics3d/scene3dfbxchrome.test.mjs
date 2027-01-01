@@ -18,11 +18,13 @@ import url from "node:url";
 import { createRequire } from "node:module";
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 import { gotoPage, launchBrowser } from "../chromepage.mjs";
-import { createPatternPng, createTestFbx } from "./fbxfixture.mjs";
+import { createPatternPng, createPatternTga, createTestFbx } from "./fbxfixture.mjs";
 import { createRigTable } from "./fbxrigfixture.mjs";
 import { Matrix4 } from "../../src/base/matrix4.js";
 import { createQuaternionFromFbxEuler } from "../../src/graphics3d/skinnedmodel.js";
 import { readSceneFbx, readSceneModelFormat } from "../../src/graphics3d/scene3dfbx.js";
+import { FbxLoader } from "../../src/graphics3d/fbxloader.js";
+import { encodeTextFbx } from "./fbxtextfixture.mjs";
 
 const require = createRequire(import.meta.url);
 const puppeteer = require("puppeteer-core");
@@ -32,7 +34,7 @@ const toArrayBuffer = (buffer) => new Uint8Array(buffer).buffer;
 //==============================================================================
 // 1. 꼴 가르기. (GL 없이)
 //==============================================================================
-const asciiFbx = Buffer.from("; FBX 7.4.0 project file\n; ----\nFBXHeaderExtension:  {\n}\n");
+const oldTextFbx = Buffer.from("; FBX 6.1.0 project file\n; ----\nFBXHeaderExtension:  {\n\tFBXVersion: 6100\n}\n");
 const readError = (bytes) => {
 	try {
 		return readSceneModelFormat(bytes);
@@ -43,7 +45,11 @@ const readError = (bytes) => {
 };
 checkEqual(readSceneModelFormat(fs.readFileSync(path.join(repositoryPath, "examples/ancientmountain/assets/fox.glb"))), "glb", "GLB");
 checkEqual(readSceneModelFormat(createTestFbx()), "fbx", "FBX");
-check(readError(asciiFbx).includes("이진(Binary) FBX"), "글로 저장한 FBX: " + readError(asciiFbx));
+checkEqual(readSceneModelFormat(Buffer.from("; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 7400\n}\n")), "fbx", "글로 저장한 FBX");
+const oldBinaryFbx = createTestFbx();
+oldBinaryFbx.writeUInt32LE(6100, 23);
+check(readError(oldBinaryFbx).includes("7.0 보다 옛"), "이진으로 저장한 옛 FBX: " + readError(oldBinaryFbx));
+check(readError(oldTextFbx).includes("7.0 보다 옛"), "글로 저장한 옛 FBX: " + readError(oldTextFbx));
 check(readError(Buffer.from("{}")).includes("아니다"), "모르는 꼴: " + readError(Buffer.from("{}")));
 check(readError(Buffer.alloc(0)).includes("아니다"), "빈 파일: " + readError(Buffer.alloc(0)));
 
@@ -77,6 +83,7 @@ check(emptyContent.warningList.length === 1 && emptyContent.warningList[0].code 
 // 저장소와 지은 파일을 내주는 http 서버.
 //==============================================================================
 const patternPng = createPatternPng();
+const patternTga = createPatternTga();
 const virtualFileTable = {
 	"centimeter.fbx": createTestFbx({ imageBytes: patternPng }),
 	"meter.fbx": createTestFbx({ imageBytes: patternPng, unitScaleFactor: 100 }),
@@ -88,9 +95,13 @@ const virtualFileTable = {
 	"beside/box.fbx": createTestFbx(),
 	"beside/pattern.png": patternPng,
 	"missing/box.fbx": createTestFbx(),
-	"targa/box.fbx": createTestFbx({ imageBytes: Buffer.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 1, 2, 3]), imageFileName: "pattern.tga", imageRelativeName: "pattern.tga" }),
+	"unknown/box.fbx": createTestFbx({ imageBytes: Buffer.from("unknown image"), imageFileName: "pattern.dds", imageRelativeName: "pattern.dds" }),
+	"targa/box.fbx": createTestFbx({ imageBytes: patternTga }),
+	"targaside/box.fbx": createTestFbx({ imageFileName: "pattern.tga", imageRelativeName: "pattern.tga" }),
+	"targaside/pattern.tga": patternTga,
 	"empty.fbx": createTestFbx({ hasMesh: false }),
-	"ascii.fbx": asciiFbx,
+	"ascii.fbx": oldTextFbx,
+	"text/box.fbx": encodeTextFbx(await new FbxLoader().parseNodeRecords(toArrayBuffer(createTestFbx({ imageBytes: patternPng })))),
 	...createRigTable(),
 	"mannequin.fbx": fs.readFileSync(path.join(repositoryPath, "examples/ancientmountain/assets/mannequin.fbx")),
 };
@@ -177,7 +188,7 @@ try {
 		const swingPixels = drawScene(swingScene);
 		result.differenceTable.swing = measureDifference(pixels, swingPixels);
 		swingScene.destroy();
-		for (const model of ["meter.fbx", "nounit.fbx", "zup.fbx", "renamed.glb", "relative/box.fbx", "beside/box.fbx"]) {
+		for (const model of ["meter.fbx", "nounit.fbx", "zup.fbx", "renamed.glb", "relative/box.fbx", "beside/box.fbx", "text/box.fbx", "targa/box.fbx", "targaside/box.fbx"]) {
 			const otherScene = await createScene(createData(model));
 			result.differenceTable[model] = measureDifference(pixels, drawScene(otherScene));
 			result.warningTable[model] = otherScene.findObject("model").getModelWarningList();
@@ -187,8 +198,18 @@ try {
 			otherSwingScene.destroy();
 		}
 
+		// 씬의 재질에 바로 적은 TGA.
+		const texturePixelsList = [];
+		for (const file of ["beside/pattern.png", "targaside/pattern.tga"]) {
+			const textureScene = await createScene({ ...createData(undefined, {}, [{ name: "picture", type: "unlit", baseColorTexture: file }]), objects: [{ name: "box", mesh: { type: "box" }, material: "picture" }] });
+			texturePixelsList.push(drawScene(textureScene));
+			textureScene.destroy();
+		}
+		result.textureDifference = measureDifference(...texturePixelsList);
+		result.texturedCount = texturePixelsList[1].filter((value, index) => index % 4 === 0 && value > 200).length;
+
 		// 4. 없는 그림, 풀지 못하는 그림, 메시가 없는 것.
-		for (const model of ["missing/box.fbx", "targa/box.fbx", "empty.fbx"]) {
+		for (const model of ["missing/box.fbx", "unknown/box.fbx", "empty.fbx"]) {
 			const otherScene = await createScene(createData(model));
 			result.differenceTable[model] = measureDifference(pixels, drawScene(otherScene));
 			result.warningTable[model] = otherScene.findObject("model").getModelWarningList();
@@ -260,7 +281,7 @@ try {
 	check(result.drawnCount > 5000, "그려진 화소: " + result.drawnCount);
 	checkEqual(result.clipNameList.join(), "Swing", "클립 이름");
 	check(result.differenceTable.swing > 500, "클립으로 팔이 움직인다: " + result.differenceTable.swing);
-	for (const model of ["meter.fbx", "nounit.fbx", "zup.fbx", "renamed.glb", "relative/box.fbx", "beside/box.fbx"]) {
+	for (const model of ["meter.fbx", "nounit.fbx", "zup.fbx", "renamed.glb", "relative/box.fbx", "beside/box.fbx", "text/box.fbx", "targa/box.fbx", "targaside/box.fbx"]) {
 		// 배정밀도로 옮긴 자리의 끝자리가 달라 모서리의 화소 몇 개는 다를 수 있다.
 		check(result.differenceTable[model] <= 8, `${model} 의 화면: ${result.differenceTable[model]}`);
 		check(result.differenceTable[model + " Swing"] <= 8, `${model} 의 Swing: ${result.differenceTable[model + " Swing"]}`);
@@ -269,9 +290,10 @@ try {
 	checkEqual(result.warningTable.embedded.length, 0, "그림이 든 파일의 알림");
 	check(result.differenceTable["missing/box.fbx"] > 500, "그림 없이 그린다");
 	checkEqual(JSON.stringify(result.warningTable["missing/box.fbx"]), JSON.stringify([{ code: "textureMissing", nameList: ["pattern.png"], pathList: ["missing/textures/pattern.png", "missing/pattern.png"], text: '텍스처 "pattern.png" 이(가) 없다. (찾은 자리: missing/textures/pattern.png, missing/pattern.png)' }]), "없는 그림의 알림");
-	checkEqual(result.warningTable["targa/box.fbx"].map((warning) => `${warning.code} ${warning.nameList}`).join(), "textureUnreadable pattern.tga", "풀지 못하는 그림의 알림");
+	check(result.textureDifference === 0 && result.texturedCount > 1000, `씬의 재질에 적은 TGA: ${result.textureDifference}, ${result.texturedCount}`);
+	checkEqual(result.warningTable["unknown/box.fbx"].map((warning) => `${warning.code} ${warning.nameList}`).join(), "textureUnreadable pattern.dds", "풀지 못하는 그림의 알림");
 	checkEqual(result.warningTable["empty.fbx"].map((warning) => warning.code).join(), "noMesh", "메시가 없는 것의 알림");
-	check(result.asciiError.includes("ascii.fbx") && result.asciiError.includes("이진(Binary) FBX"), "글로 저장한 FBX 의 오류: " + result.asciiError);
+	check(result.asciiError.includes("ascii.fbx") && result.asciiError.includes("7.0 보다 옛"), "글로 저장한 옛 FBX 의 오류: " + result.asciiError);
 	check(result.isKeptText && result.keptDifference === 0, "읽지 못하면 문서와 화면이 그대로다");
 	// 재질의 색은 선형이라 화면에서는 밝아진다. (0.9, 0.8, 0.1 → 243, 231, 89, 모형이 제 재질로 그릴 때와 같은 뜻)
 	[[230, 20, 20], [20, 20, 230], [243, 231, 89]].forEach((color, index) => color.forEach((value, channel) => checkNear(result.followedColorList[index][channel], value, 3, `이어받은 색 ${index}: ${result.followedColorList[index]}`)));

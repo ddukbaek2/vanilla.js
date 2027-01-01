@@ -323,6 +323,13 @@ export class SceneFoliage extends Object {
 		return level.rayPartList;
 	}
 
+	//==============================================================================
+	// 도형으로 지은 종류의 모양을 광선이 맞히는 세모로.
+	//==============================================================================
+	/**
+	 * @param { object } meshSettings - 종류의 도형 설정.
+	 * @returns { { positions: Float32Array, indices: ArrayLike<number> | null } } 꼭짓점의 자리와 세모의 번호.
+	 */
 	static #createMeshRayPart(meshSettings) {
 		const { vertexData, indexData } = SceneFoliage.#createMeshArrays(meshSettings);
 		const positions = new System.Float32Array(vertexData.length / VERTEX_FLOAT_COUNT * 3);

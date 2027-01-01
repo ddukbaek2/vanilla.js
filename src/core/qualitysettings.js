@@ -66,6 +66,7 @@ export const QualityItem = System.Object.freeze({
 	frontHairShadowPath: "frontHairShadowPath", // 앞머리 그림자 길. (FrontHairShadowPath)
 	shadowPenetration: "shadowPenetration", // 그림자 꿰뚫음 값(그리기 꼴 shadowExtinction, LitMaterial.setShadowExtinction)을 준 그리기에 걸지. (참, 거짓. 거짓이면 값을 줘도 무시한다)
 	lodBias: "lodBias", // 전역 LOD 배율. (수, 0.1 ~ 8, Engine.setLodBias 와 같은 뜻, 유니티 QualitySettings.lodBias)
+	foliageDensityScale: "foliageDensityScale", // 전역 뿌리기 밀도 배율. (수, 0 ~ 1, Engine.setFoliageDensityScale 과 같은 뜻, 밀도 배율을 받는 종류만 솎는다)
 	backdropBlurEnabled: "backdropBlurEnabled", // UI 뒤 흐림을 그릴지. (참, 거짓, Graphic.setBackdropBlurEnabled 와 같은 뜻)
 	backdropBlurResolutionScale: "backdropBlurResolutionScale", // UI 뒤 흐림 해상도 배율. (수, 1 / 16 ~ 1, Graphic.setBackdropBlurResolutionScale 과 같은 뜻)
 });
@@ -195,6 +196,7 @@ const QUALITY_ITEM_DESCRIPTION_LIST = System.Object.freeze([
 	{ item: QualityItem.frontHairShadowPath, kind: VALUE_KIND_CHOICE, choiceList: System.Object.values(FrontHairShadowPath), levelValueList: [FrontHairShadowPath.mesh, FrontHairShadowPath.mesh, FrontHairShadowPath.screenSpace, FrontHairShadowPath.screenSpace] },
 	{ item: QualityItem.shadowPenetration, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
 	{ item: QualityItem.lodBias, kind: VALUE_KIND_NUMBER, minimum: 0.1, maximum: 8, levelValueList: [0.4, 1, 1, 2] },
+	{ item: QualityItem.foliageDensityScale, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: 1, levelValueList: [0.5, 1, 1, 1] },
 	{ item: QualityItem.backdropBlurEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
 	{ item: QualityItem.backdropBlurResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.0625, maximum: 1, levelValueList: [0.25, 1, 1, 1] },
 ]);

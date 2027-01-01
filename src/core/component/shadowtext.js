@@ -8,6 +8,7 @@ import { Component } from "../component.js";
 import { detectTextDirection } from "../graphic.js";
 import { buildFontString, getMeasurementCanvasRenderingContext } from "./text.js";
 import { acquireSharedBake, releaseSharedBake } from "../graphic/sharedbakecache.js";
+import { SOFTWARE_BAKE_FONT_SIZE } from "../graphic/textstringtexturecache.js";
 
 
 //==============================================================================
@@ -317,19 +318,20 @@ export class ShadowText extends Component {
 	 * @param { FontFace | null } fontFace 글꼴. (null 이면 시스템 글꼴)
 	 */
 	bakeText(graphic, text, fitWidth, bakeScale, textDirection, fontFace) {
-		const bakeCanvas = System.document.createElement("canvas");
-		const canvasRenderingContext = bakeCanvas.getContext("2d");
-		if (canvasRenderingContext === null) {
-			this.#bakeCanvas = null;
-			return;
-		}
-
 		// 넘치면 처음 크기에서 줄인다.
 		let fontSize = this.#fontSize;
 		const textWidth = this.measureTextWidth(graphic);
 		if (fitWidth > 0 && textWidth > fitWidth) {
 			const fitRatio = System.Math.max(this.#fitMinimumRatio, fitWidth / textWidth);
 			fontSize = System.Math.floor(this.#fontSize * fitRatio * 10) / 10;
+		}
+
+		// 큰 글자는 CPU 캔버스에 굽는다. (TextStringTextureCache 의 SOFTWARE_BAKE_FONT_SIZE 와 같은 까닭)
+		const bakeCanvas = System.document.createElement("canvas");
+		const canvasRenderingContext = fontSize * bakeScale >= SOFTWARE_BAKE_FONT_SIZE ? bakeCanvas.getContext("2d", { willReadFrequently: true }) : bakeCanvas.getContext("2d");
+		if (canvasRenderingContext === null) {
+			this.#bakeCanvas = null;
+			return;
 		}
 		const scaledFontString = buildFontString(fontFace, fontSize * bakeScale, this.#isBold, this.#isItalic);
 		canvasRenderingContext.font = scaledFontString;

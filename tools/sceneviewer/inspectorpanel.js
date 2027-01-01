@@ -6,14 +6,14 @@ import { ShadowFilter } from "../../src/core/qualitysettings.js";
 import { FOLIAGE_MAXIMUM_LEVELS, FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { NAVIGATION3D_MAXIMUM_AREAS } from "../../src/navigation3d/navigationsettings3d.js";
 import { ToneMapping } from "../../src/graphics3d/postprocessstack.js";
-import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE, STREAMING_UNLOAD_RATIO } from "../../src/graphics3d/scene3ddocument.js";
 import { FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, readTypeList } from "./foliageassets.js";
 import { FOLIAGE_BRUSH_LIST, readTypeTitle } from "./foliagetool.js";
 import { isSpotLight, parseId, readCameraView } from "./placement.js";
 import { attach, countMaterialUsers } from "./sceneedits.js";
 import { readModelCredit } from "./scenefile.js";
 import { isGroundObject, isShapedObject, NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
-import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
+import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, invertMatrix, readBoundsCenter, readBoundsSize, roundValue, roundVector, transformBounds } from "./scenemath.js";
 import { LAYER_PRESET_LIST, readLayerList, readLayerTexturePath, TERRAIN_LAYER_LIMIT } from "./terrainassets.js";
 import { BRUSH_RADIUS_RANGE, TERRAIN_BRUSH_LIST } from "./terraintool.js";
 import { ColorField, composeHexText, createButton, createElement, NumberField, openMenu, parseHexText, SelectField, setPressed, SunField, ToggleField } from "./viewercontrols.js";
@@ -24,6 +24,7 @@ import { hasViewerText, readViewerText } from "./viewertext.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+const DEFAULT_LOAD_DISTANCE = 60; // 나눠 읽기를 켤 때의 읽는 거리. (미터)
 const AXIS_NAME_LIST = ["X", "Y", "Z"];
 const TRANSFORM_KEY_LIST = ["position", "rotation", "scale"];
 const EnvironmentKind = System.Object.freeze({ none: "environmentNone", sky: "environmentSky", file: "environmentFile" });
@@ -32,7 +33,7 @@ const ZERO_ALLOWED_NAME_SET = new System.Set(["openingBottom", "archHeight"]); /
 const MAP_MESH_TYPE_SET = new System.Set(["wedge", "prism", "pyramid", "stairs", "doorway"]);
 const MAXIMUM_STEP_COUNT = 256;
 const VRM_FILE_PATTERN = /\.vrm$/i;
-const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing", "colliderFilter", "foliageCollider", "navigationMesh", "navigationDetail", "navigationAreas", "objectNavigation"];
+const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing", "colliderFilter", "foliageCollider", "navigationMesh", "navigationDetail", "navigationAreas", "objectNavigation", "lightBaking", "lightBakingDetail", "objectLightBaking"];
 // 충돌의 종류를 고르는 칸의 값. (나머지는 씬 파일의 type 그대로)
 const ABSENT_TYPE = "absent"; // collider 칸이 없다.
 const AUTOMATIC_TYPE = "automatic"; // 칸은 있고 type 이 없다.
@@ -529,6 +530,9 @@ export class InspectorPanel {
 		if (objectList.every((object) => (object.navigationVolume !== undefined) === (first.navigationVolume !== undefined))) {
 			this.#buildObjectNavigation(objectList);
 		}
+		if (objectList.every((object) => object.foliage === undefined && object.navigationVolume === undefined)) {
+			this.#buildObjectLightBaking(objectList);
+		}
 		this.#buildDataRows(this.#addSection("tagAndData"));
 	}
 
@@ -555,6 +559,58 @@ export class InspectorPanel {
 			{ icon: "unlink", text: readViewerText("unpackPrefab"), title: readViewerText("unpackPrefabHint"), click: () => this.#handlers.execute("unpackPrefab") },
 			{ icon: "search", text: readViewerText("findPrefabAsset"), click: () => this.#handlers.execute("findPrefabAsset", readObject().prefab) },
 		]);
+		this.#buildStreamingRows(parent, nameList);
+	}
+
+	//==============================================================================
+	// 나눠 읽기. (켜면 구역 상자를 든 것에 맞춘다)
+	//==============================================================================
+	#buildStreamingRows(parent, nameList) {
+		const writeStreaming = (data, createStreaming) => nameList.reduce((result, name) => {
+			const index = readList(result, "objects").findIndex((object) => object.name === name);
+			return index >= 0 ? writeValue(result, ["objects", index, "streaming"], createStreaming(result.objects[index])) : result;
+		}, data);
+		const readStreamingList = () => nameList.map((name) => this.#document.getLayout().findObject(name)).filter((object) => object !== null && object.streaming !== undefined).map((object) => object.streaming);
+		const isShown = () => nameList.length > 0 && readStreamingList().length === nameList.length;
+		this.#addToggle(parent, "isStreamed", ["streaming"], {
+			readIsOn: (value) => value !== undefined,
+			write: (data, isOn) => writeStreaming(data, (object) => isOn ? { loadDistance: DEFAULT_LOAD_DISTANCE, ...object.streaming, ...this.#readContentVolume(object.name) } : undefined),
+		});
+		this.#addNumber(parent, "streamingLoadDistance", ["streaming", "loadDistance"], {
+			defaultValue: DEFAULT_LOAD_DISTANCE, minimum: 0, step: 0.5, unit: "m", isShown: isShown,
+			limit: (value) => System.Math.min(value, ...readStreamingList().map((streaming) => streaming.unloadDistance).filter((distance) => distance !== undefined)),
+		});
+		this.#addNumber(parent, "streamingUnloadDistance", ["streaming", "unloadDistance"], {
+			// 적지 않으면 엔진이 읽는 거리에서 정하는 값을 보인다.
+			get defaultValue() {
+				return System.Math.max(0, ...readStreamingList().map((streaming) => streaming.loadDistance)) * STREAMING_UNLOAD_RATIO;
+			},
+			minimum: 0, step: 0.5, unit: "m", isShown: isShown,
+			limit: (value) => System.Math.max(value, ...readStreamingList().map((streaming) => streaming.loadDistance)),
+		});
+		this.#addVector(parent, "streamingCenter", ["streaming", "center"], { defaultValue: [0, 0, 0], isShown: isShown });
+		this.#addVector(parent, "streamingSize", ["streaming", "size"], { defaultValue: [1, 1, 1], minimum: 0.01, isShown: isShown });
+		this.#addButtons(parent, [
+			{ icon: "collider", text: readViewerText("fitStreamingVolume"), click: () => this.#document.change("fitStreamingVolume", writeStreaming(this.#document.getData(), (object) => ({ ...object.streaming, ...this.#readContentVolume(object.name) }))) },
+		], isShown);
+		const notice = createElement("p", "notice", { text: readViewerText("streamingNotice") });
+		parent.appendChild(notice);
+		this.#refreshList.push(this.#bind(() => {
+			notice.hidden = !isShown();
+		}));
+	}
+
+	//==============================================================================
+	// 물체에 든 것을 두르는 상자. (물체의 좌표, 든 것이 없으면 빈 칸)
+	//==============================================================================
+	#readContentVolume(name) {
+		const bounds = this.#viewport.getPicker().getWorldBounds(name);
+		const inverseMatrix = invertMatrix(this.#document.getLayout().getWorldMatrix(name));
+		if (bounds === null || inverseMatrix === null) {
+			return {};
+		}
+		const localBounds = transformBounds(inverseMatrix, bounds);
+		return { center: roundVector(readBoundsCenter(localBounds), 3), size: roundVector(readBoundsSize(localBounds), 3).map((length) => System.Math.max(length, 0.01)) };
 	}
 
 	//==============================================================================
@@ -1582,6 +1638,7 @@ export class InspectorPanel {
 		this.#buildPostProcessRows(this.#addSection("postProcess"));
 		this.#buildOutlineRows(this.#addSection("outline"));
 		this.#buildNavigationRows(this.#addSection("navigationMesh"));
+		this.#buildLightBakingRows(this.#addSection("lightBaking"));
 	}
 
 	#buildSceneCamera(parent) {
@@ -1851,6 +1908,50 @@ export class InspectorPanel {
 		const isPresent = () => readType() !== ABSENT_TYPE && readType() !== "none";
 		this.#buildColliderSizeRows(parent, path, readType, isPresent);
 		this.#buildColliderSurfaceRows(parent, path, isPresent);
+	}
+
+	//==============================================================================
+	// 물체의 라이트맵 굽기. (딸린 물체는 부모를 따른다, 지형은 라이트맵을 받지 않는다)
+	//==============================================================================
+	#buildObjectLightBaking(objectList) {
+		const parent = this.#addSection("objectLightBaking");
+		this.#addSelect(parent, "isLightmapStatic", ["lightBaking", "isStatic"], {
+			defaultValue: undefined,
+			readItems: () => [{ value: undefined, text: readViewerText("lightBakingInherited") }, { value: true, text: readViewerText("lightBakingOn") }, { value: false, text: readViewerText("lightBakingOff") }],
+		});
+		if (objectList.every((object) => object.mesh !== undefined || object.model !== undefined)) {
+			this.#addNumber(parent, "lightmapScale", ["lightBaking", "lightmapScale"], { defaultValue: 1, minimum: 0.01, step: 0.05, digitCount: 2, isLimited: true });
+			this.#addToggle(parent, "receivesLightmap", ["lightBaking", "receivesLightmap"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		}
+	}
+
+	//==============================================================================
+	// 라이트맵 굽기. (굽기, 굽는 설정, 명령줄로 구울 때의 굽기 자료 저장과 구운 것 불러오기)
+	//==============================================================================
+	#buildLightBakingRows(parent) {
+		const hasLightmap = () => typeof this.#document.getData().lightmap === "string";
+		this.#addInfo(parent, "lightmapFile", () => hasLightmap() ? this.#document.getData().lightmap : readViewerText("lightmapNone"));
+		this.#addButtons(parent, [{ icon: "light", text: readViewerText("bakeLightmap"), click: () => this.#handlers.execute("bakeLightmap") }]);
+		this.#addButtons(parent, [{ icon: "download", text: readViewerText("saveLightBake"), click: () => this.#handlers.execute("saveLightBake") }]);
+		this.#addButtons(parent, [{ icon: "folder", text: readViewerText("loadLightmap"), click: () => this.#handlers.execute("loadLightmap") }]);
+		this.#addButtons(parent, [{ icon: "trash", text: readViewerText("removeLightmap"), click: () => this.#handlers.execute("removeLightmap") }], hasLightmap);
+		this.#addNumber(parent, "texelsPerUnit", ["lightBaking", "texelsPerUnit"], { defaultValue: 16, minimum: 0.1, step: 0.5, digitCount: 1, isLimited: true });
+		this.#addNumber(parent, "lightmapSampleCount", ["lightBaking", "sampleCount"], { defaultValue: 256, minimum: 1, maximum: 65536, step: 16, digitCount: 0, isLimited: true });
+		this.#addNumber(parent, "bounceCount", ["lightBaking", "bounceCount"], { defaultValue: 4, minimum: 0, maximum: 64, step: 1, digitCount: 0, isLimited: true });
+		this.#addNumber(parent, "sunAngularRadius", ["lightBaking", "sunAngularRadius"], { defaultValue: 0, minimum: 0, maximum: 20, step: 0.1, digitCount: 2, ratio: DEGREES_PER_RADIAN, unit: "\u00B0", isLimited: true });
+		this.#addNumber(parent, "pointLightRadius", ["lightBaking", "pointLightRadius"], { defaultValue: 0, minimum: 0, step: 0.01, digitCount: 2, unit: "m", isLimited: true });
+		const detail = this.#addSection("lightBakingDetail");
+		this.#addSelect(detail, "lightmapMaximumSize", ["lightBaking", "maximumSize"], { defaultValue: 1024, readItems: () => [256, 512, 1024, 2048, 4096].map((size) => ({ value: size, text: System.String(size) })) });
+		this.#addNumber(detail, "lightmapPadding", ["lightBaking", "padding"], { defaultValue: 4, minimum: 0, maximum: 64, step: 1, digitCount: 0, isLimited: true });
+		this.#addToggle(detail, "isLightmapDenoised", ["lightBaking", "isDenoised"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		this.#addToggle(detail, "isLightmapDirectional", ["lightBaking", "isDirectional"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		const hasProbes = () => this.#readShared(["lightBaking", "lightProbes"]) !== undefined;
+		this.#addToggle(detail, "hasBakedProbes", ["lightBaking", "lightProbes"], {
+			readIsOn: (value) => value !== undefined, write: (data, isOn) => writeValue(data, ["lightBaking", "lightProbes"], isOn ? { minimum: [-5, 0.5, -5], maximum: [5, 3.5, 5], spacing: 2 } : undefined),
+		});
+		this.#addVector(detail, "bakedProbeMinimum", ["lightBaking", "lightProbes", "minimum"], { defaultValue: [0, 0, 0], isShown: hasProbes });
+		this.#addVector(detail, "bakedProbeMaximum", ["lightBaking", "lightProbes", "maximum"], { defaultValue: [0, 0, 0], isShown: hasProbes });
+		this.#addNumber(detail, "bakedProbeSpacing", ["lightBaking", "lightProbes", "spacing"], { defaultValue: 2, minimum: 0.1, step: 0.1, digitCount: 2, unit: "m", isLimited: true, isShown: hasProbes });
 	}
 
 	//==============================================================================

@@ -21,7 +21,7 @@ import { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, Toon
 import { readUvMotion, readUvMotionMaskTexture, UV_MOTION_FLOAT_COUNT, UV_MOTION_GLSL, UV_MOTION_VERTEX_GLSL, writeUvMotionUniformValues } from "./toonuvmotion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, readDissolveModeIndex, writeDissolveUniformValues } from "./toondissolve.js";
 import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass, SHADER_MAXIMUM_SAMPLERS, SHADER_VARIANT_KEY_SCALE } from "../shader.js";
-import { Renderer3D, insertInstanceMatrix, uploadInstanceValues, drawTriangleRange, isMirroredMesh, readHypot, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE, uploadPointLights, writeTransformedSphere } from "../renderer3d.js";
+import { Renderer3D, updateInstancePointLightCells, insertInstanceMatrix, uploadInstanceValues, drawTriangleRange, isMirroredMesh, readHypot, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE, uploadPointLights, writeTransformedSphere } from "../renderer3d.js";
 export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer3d.js"; // 옛 자리에서도 같은 함수. (인스턴스 버퍼 경계 구는 Renderer3D 로 옮겼다)
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
@@ -4271,6 +4271,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { object | null } */ #lastProgramKey; // 마지막으로 찾은 프로그램 셋의 머티리얼과 인스턴스 꼴. ({ material, instanceLayout, programSet })
 	/** @private @type { Float32Array } */ #morphWeightValues; // 모프 가중치를 vec4 칸에 맞춰 채우는 자리. (TOON_MAXIMUM_MORPH_TARGETS 개, 넘는 칸은 0)
 	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모형 행렬 칸. (다시 쓴다)
+	/** @private @type { Float64Array } */ #instanceBufferOffset = new System.Float64Array(3); // 영구 인스턴스 버퍼 그리기의 worldOffset. (렌더 원점을 빼지 않은 것)
 	/** @private @type { Float64Array } */ #instanceBufferShift = new System.Float64Array(3); // 영구 인스턴스 버퍼 그리기의 월드 옮김. (drawMeshInstanceBuffer 가 정한다)
 	/** @private @type { Float32Array | null } */ #instanceValues = null; // 지금 그리는 인스턴스 버퍼의 유니폼 값. (행렬 조각이 있는 꼴만, uploadDrawUniforms 가 올린다)
 	/** @private @type { boolean } */ #hasInstanceBufferShift = false; // 영구 인스턴스 버퍼 그리기에 옮김이 있는지.
@@ -6707,6 +6708,10 @@ export class ToonRenderer extends Renderer3D {
 		instanceBufferShift[0] = modelElements[12];
 		instanceBufferShift[1] = modelElements[13];
 		instanceBufferShift[2] = modelElements[14];
+		const worldOffset = options.worldOffset;
+		for (let axis = 0; axis < 3; ++axis) {
+			this.#instanceBufferOffset[axis] = worldOffset !== undefined && worldOffset !== null ? worldOffset[axis] : 0;
+		}
 		const hasInstanceBufferShift = modelElements !== IDENTITY_ELEMENTS;
 		if (options.isCulled !== false && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer)) {
 			if (hasInstanceBufferShift) {
@@ -9469,7 +9474,7 @@ export class ToonRenderer extends Renderer3D {
 	// 이 그리기에 걸 점광 고르기. (장면의 점광이 TOON_MAXIMUM_POINT_LIGHTS 보다 많을 때, 몸 프로그램을 쓰는 중에 부른다)
 	// - 번호 목록을 도는 프로그램: 보통 그리기는 고른 번호를 유니폼 하나로, 묶어 그린 인스턴스는 저마다 고른 번호를 인스턴스 어트리뷰트로 준다. 빛 값은 장면의 유니폼 블록에 한 번 올린다.
 	// - 그 밖의 프로그램(짓는 동안 대신 그리는 몸, 점광 유니폼을 직접 읽는 재질): 고른 점광을 여덟 칸 유니폼에 모아 올린다. 묶어 그린 인스턴스는 모두를 두르는 구로 한 번 고른다.
-	// - 영구 인스턴스 버퍼는 버퍼 전체를 물체 하나로 보고 고른다. 뿌리기(Foliage3D)의 버퍼는 칸마다 고른 번호를 인스턴스 어트리뷰트로 준다. (applyCellPointLights)
+	// - 영구 인스턴스 버퍼는 버퍼 전체를 물체 하나로 보고 고른다. 뿌리기(Foliage3D)의 버퍼와 setInstanceBufferPointLightCellSize 를 부른 버퍼는 칸마다 고른 번호를 인스턴스 어트리뷰트로 준다. (applyCellPointLights)
 	//   경계를 모르는 그리기는 카메라에 가까운 빛부터 고른다.
 	//==============================================================================
 	/**
@@ -9497,11 +9502,21 @@ export class ToonRenderer extends Renderer3D {
 				this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
 				return;
 			}
+			if (draw.instanceBuffer !== null && draw.instanceBuffer.pointLightCells !== null && draw.instanceBuffer.pointLightCells.cellSize > 0) {
+				updateInstancePointLightCells(draw.instanceBuffer, draw.mesh);
+				const offset = draw.instanceBuffer.pointLightCells.offset;
+				for (let axis = 0; axis < 3; ++axis) {
+					offset[axis] = this.#instanceBufferOffset[axis];
+				}
+			}
 			const maximumCount = draw.instanceBuffer !== null && draw.instanceBuffer.pointLightCells !== null ? this.applyCellPointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped) : -1;
 			if (maximumCount >= 0) {
 				frameStatistics.culledPointLightCount += record.lightCount - maximumCount;
 				this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
 				return;
+			}
+			if (draw.instanceBuffer !== null) {
+				this.releaseCellPointLights(draw);
 			}
 		}
 		const sphere = POINT_LIGHT_SPHERE;
@@ -9663,7 +9678,7 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
-	// 뿌리기의 칸마다 점광을 골라 그 칸의 인스턴스에 인스턴스 어트리뷰트로 올리기.
+	// 뿌리기의 칸이나 인스턴스 버퍼의 구역마다 점광을 골라 그 칸의 인스턴스에 인스턴스 어트리뷰트로 올리기.
 	// - 칸, 장면의 점광, 옮김이 그대로면 다시 고르지 않는다. 다시 골라도 칸마다의 인스턴스 수와 번호가 그대로면 올리지 않는다. (카메라 상대 그리기의 렌더 원점은 번호를 바꾸지 않는다)
 	// - 버퍼 하나를 여러 메시(줄기와 잎)가 같이 쓰므로 번호 버퍼도 같이 쓴다. 경계를 믿는지와 구운 점광을 빼는지가 다른 그리기만 번호 버퍼가 따로다.
 	//==============================================================================
@@ -9686,7 +9701,7 @@ export class ToonRenderer extends Renderer3D {
 		const listIndex = (isBoundsTrusted ? 1 : 0) + (isBakedSkipped ? 2 : 0);
 		let list = instanceBuffer.pointLightLists[listIndex];
 		if (list === null) {
-			list = { buffer: webGL2RenderingContext.createBuffer(), pointLights: null, limit: -1, generation: -1, offset: [0, 0, 0], values: new System.Float32Array(0), cellCount: -1, instanceCount: 0, maximumCount: 0 };
+			list = { buffer: webGL2RenderingContext.createBuffer(), pointLights: null, limit: -1, generation: -1, mapGeneration: -1, offset: [0, 0, 0], values: new System.Float32Array(0), cellCount: -1, instanceCount: 0, maximumCount: 0 };
 			instanceBuffer.pointLightLists[listIndex] = list;
 		}
 		const offset = cells.offset;
@@ -9717,6 +9732,25 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
+	// 버퍼 전체로 고르는 그리기의 버텍스 어레이에서 번호 버퍼 떼기. (구역으로 고르다 만 버퍼가 커지면 앞의 번호 버퍼가 모자란다)
+	//==============================================================================
+	/**
+	 * @param { object } draw - applyDrawPointLights 의 draw. (instanceBuffer 가 있는 것)
+	 * @private
+	 */
+	releaseCellPointLights(draw) {
+		const vertexArrays = draw.instanceBuffer.vertexArrays.get(draw.mesh);
+		if (vertexArrays === undefined || vertexArrays.pointLightBuffer === null) {
+			return;
+		}
+		vertexArrays.pointLightBuffer = null;
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		webGL2RenderingContext.bindVertexArray(draw.vertexArray);
+		webGL2RenderingContext.disableVertexAttribArray(draw.instanceBuffer.layout.getPointLightLocation());
+		webGL2RenderingContext.bindVertexArray(null);
+	}
+
+	//==============================================================================
 	// 칸마다 점광을 고르고 달라졌으면 번호 버퍼 올리기. (applyCellPointLights 가 부른다)
 	//==============================================================================
 	/**
@@ -9734,7 +9768,10 @@ export class ToonRenderer extends Renderer3D {
 		const shiftX = cells.offset[0] - record.renderOrigin[0];
 		const shiftY = cells.offset[1] - record.renderOrigin[1];
 		const shiftZ = cells.offset[2] - record.renderOrigin[2];
-		let isChanged = list.cellCount !== cellCount;
+		const instanceCells = cells.instanceCells !== undefined ? cells.instanceCells : null; // 인스턴스마다의 구역 번호. (뿌리기는 버퍼가 칸의 차례라 없다)
+		const mapGeneration = instanceCells !== null ? cells.mapGeneration : -1;
+		let isChanged = list.cellCount !== cellCount || list.mapGeneration !== mapGeneration;
+		list.mapGeneration = mapGeneration;
 		if (list.values.length < cellCount * POINT_LIGHT_CELL_VALUE_COUNT) {
 			list.values = new System.Float32Array(cellCount * POINT_LIGHT_CELL_VALUE_COUNT * 2);
 		}
@@ -9763,7 +9800,14 @@ export class ToonRenderer extends Renderer3D {
 		}
 		const listData = this.#pointLightListData;
 		let writeOffset = 0;
-		for (let offset = 0; offset < cellCount * POINT_LIGHT_CELL_VALUE_COUNT; offset += POINT_LIGHT_CELL_VALUE_COUNT) {
+		for (let index = 0; instanceCells !== null && index < cells.instanceCount; ++index) {
+			const offset = instanceCells[index] * POINT_LIGHT_CELL_VALUE_COUNT;
+			for (let component = 0; component < 4; ++component) {
+				listData[writeOffset + component] = values[offset + component];
+			}
+			writeOffset += 4;
+		}
+		for (let offset = 0; instanceCells === null && offset < cellCount * POINT_LIGHT_CELL_VALUE_COUNT; offset += POINT_LIGHT_CELL_VALUE_COUNT) {
 			for (let index = 0; index < values[offset + 4]; ++index) {
 				listData[writeOffset] = values[offset];
 				listData[writeOffset + 1] = values[offset + 1];

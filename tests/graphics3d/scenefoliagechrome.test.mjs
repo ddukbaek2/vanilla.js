@@ -109,7 +109,9 @@ try {
 	}
 	check(strokeCountList[5] < strokeCountList[4] * 1.1, `같은 자리에 되풀이해 칠해도 끝없이 늘지 않는다 (${strokeCountList.join()})`);
 	for (let strokeIndex = 1; strokeIndex < strokeCountList.length; ++strokeIndex) {
-		await execute(page, "undo");
+		if (strokeCountList[strokeIndex] !== strokeCountList[strokeIndex - 1]) { // 자리가 다 차서 아무것도 심지 않은 붓질은 되돌리기에 남지 않는다.
+			await execute(page, "undo");
+		}
 	}
 	checkEqual((await readFoliage(page)).mark, planted.mark, "붓질 하나를 한 번에 되돌린다");
 	await execute(page, "undo");
