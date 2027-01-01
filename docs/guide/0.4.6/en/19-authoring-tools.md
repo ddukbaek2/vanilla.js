@@ -472,7 +472,13 @@ Select a prefab instance and turn on "Level Streaming" in the Inspector to read 
 
 In the "Lightmap" group of an object's Inspector set "Lightmap Static" (Inherit from Parent, On, Off), "Scale in Lightmap" and "Receive Lightmap". With nothing selected, the "Lightmap" and "Lightmap Details" groups of the scene settings hold the bake settings such as texels per meter, samples, bounces and light probes.
 
-Save the data with "Save Lightmap Bake Data", put it next to the scene file and bake it on the command line.
+"Bake Lightmap" bakes inside the browser and applies the result to the scene. It is in the Edit menu as well. The progress is shown at the bottom with a cancel button, and you can keep editing while it bakes. One bake is one undo step, and the baked files are saved with the scene.
+
+- The time depends heavily on the texels per meter and the samples. Preview with low values and raise them at the end.
+- If the tool reports that memory ran out, lower the texels per meter or the maximum atlas size.
+- For textures in scene materials, the colors of PNG and JPEG files go into the bounced light. For other formats only the base color of the material does.
+
+Large scenes bake faster on the command line, with more memory. Save the data with "Save Lightmap Bake Data", put it next to the scene file and bake it. The files are the same as those baked in the browser.
 
 ```bash
 node tools/lightbaker.mjs <bake.json> --out baked
